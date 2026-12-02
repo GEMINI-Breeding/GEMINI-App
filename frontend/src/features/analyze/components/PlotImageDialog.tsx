@@ -2,7 +2,8 @@
  * PlotImageDialog — shows the per-plot PNG for a plot clicked on the
  * Analyze map, alongside that plot's properties.
  *
- * The images come from SPLIT_ORTHOMOSAIC (see usePlotImages). The download
+ * The images come from SPLIT_ORTHOMOSAIC or, for runs split from the raw
+ * frames, the plot's top-down frame view (see plotImagesForDate). The download
  * endpoint requires bearer auth, so an <img src> can't point at it
  * directly — fetch into a blob and render an object URL, revoking it on
  * unmount. Same approach as PlotImageGrid.
@@ -32,6 +33,47 @@ export interface PlotImageDialogProps {
   properties?: Record<string, unknown>
   /** True while the plot-image listing is still loading. */
   loading?: boolean
+}
+
+/** Geometry-side bookkeeping, not worth showing. */
+const HIDDEN = new Set(["cellId", "role", "blockId"])
+
+/** `Plot`, `plot` and `plot_number` (or `accession` and `accession_name`)
+ *  name the same thing: one key per name. */
+function sameName(k: string): string {
+  return k
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .replace(/(number|name|id)$/, "")
+}
+
+/**
+ * The plot's identity and trait values as one list. Boundary files often
+ * carry the same field under several spellings, so each is shown once;
+ * the other traits the map attached for its tooltip (`_hover`) are listed
+ * as values, not as an object.
+ */
+export function plotFacts(
+  properties: Record<string, unknown> | undefined,
+): [string, string | number][] {
+  const out: [string, string | number][] = []
+  const seen = new Set<string>()
+  const add = (k: string, v: unknown) => {
+    if (HIDDEN.has(k) || k.startsWith("_")) return
+    if (v === null || v === undefined || v === "") return
+    if (typeof v !== "number" && typeof v !== "string") return
+    const n = sameName(k)
+    if (seen.has(n)) return
+    seen.add(n)
+    out.push([k, v])
+  }
+  const props = properties ?? {}
+  for (const [k, v] of Object.entries(props)) add(k, v)
+  const hover = props._hover
+  if (hover && typeof hover === "object")
+    for (const [k, v] of Object.entries(hover as Record<string, unknown>))
+      add(k, v)
+  return out
 }
 
 export function PlotImageDialog({
@@ -81,15 +123,7 @@ export function PlotImageDialog({
     }
   }, [open, objectPath])
 
-  // Only the identity/trait fields are worth showing; the geometry-side
-  // bookkeeping (cellId, role, blockId) is noise here.
-  const shown = Object.entries(properties ?? {}).filter(
-    ([k, v]) =>
-      v !== null &&
-      v !== undefined &&
-      v !== "" &&
-      !["cellId", "role", "blockId"].includes(k),
-  )
+  const shown = plotFacts(properties)
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -97,7 +131,9 @@ export function PlotImageDialog({
         <DialogHeader>
           <DialogTitle>{plot != null ? `Plot ${plot}` : "Plot"}</DialogTitle>
           <DialogDescription>
-            Per-plot image cut from the orthomosaic by the Split step.
+            {objectPath?.includes("/PlotFrames/")
+              ? "Top-down view of this plot from the flight's raw frames."
+              : "Per-plot image cut from the orthomosaic by the Split step."}
           </DialogDescription>
         </DialogHeader>
 
@@ -108,8 +144,8 @@ export function PlotImageDialog({
             className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-800 text-sm"
             data-testid="plot-image-missing"
           >
-            No image for this plot yet. Run “Split Into Plot Images” on the
-            processing run for this field, then reopen this plot.
+            No image for this plot yet. Run “Split Into Plot Images” on this
+            date’s processing run, then reopen this plot.
           </p>
         ) : failed ? (
           <p
