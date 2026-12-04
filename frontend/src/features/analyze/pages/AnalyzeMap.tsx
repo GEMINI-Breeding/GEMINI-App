@@ -16,6 +16,7 @@
  */
 
 import { useQueries, useQuery } from "@tanstack/react-query"
+import { useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useState } from "react"
 import { PlotGeometryService, type TraitOutput, TraitsService } from "@/client"
 import { Label } from "@/components/ui/label"
@@ -41,10 +42,9 @@ import { processedPopulationPrefix } from "@/features/process/lib/paths"
 import { useAllRuns } from "@/features/process/lib/runStore"
 import { traitLabel } from "@/lib/traitName"
 import { PlotImageDialog } from "../components/PlotImageDialog"
-import {
-  usePopulationListing,
-  usePopulationOrthos,
-} from "../hooks/usePlotImages"
+import { useLinkedScope } from "../hooks/useLinkedScope"
+import { usePlotImageListing } from "../hooks/usePlotImageListing"
+import { useOrthoListing, usePopulationOrthos } from "../hooks/usePlotImages"
 import { usePlotPolygons } from "../hooks/usePlotPolygons"
 import { usePlotTraitValues } from "../hooks/usePlotTraitValues"
 import {
@@ -88,6 +88,14 @@ const HOVER_TRAIT_LIMIT = 12
 
 export function AnalyzeMap() {
   const ctx = useAerialScopeContext()
+  // A link (Home's field card) names the scope to show.
+  const linkedScope = useSearch({ strict: false }) as {
+    experiment?: string
+    season?: string
+    site?: string
+    population?: string
+  }
+  useLinkedScope(linkedScope)
   const [fields, setFields] = useState<LocalFields>(loadLocalFields)
 
   useEffect(() => {
@@ -115,8 +123,16 @@ export function AnalyzeMap() {
     ctx.seasonName && ctx.experimentName && ctx.siteName
       ? `Processed/${ctx.seasonName}/${ctx.experimentName}/${ctx.siteName}/`
       : null
-  const listing = usePopulationListing(plotImagesPrefix ?? sitePrefix)
+  // The orthomosaics (a quick walk of the flight folders) and the plot
+  // images (a longer one) are listed separately, so the underlay never
+  // waits for the plot images.
+  const listing = useOrthoListing(plotImagesPrefix ?? sitePrefix)
   const files = useMemo(() => listing.data ?? [], [listing.data])
+  const plotImageListing = usePlotImageListing(plotImagesPrefix ?? sitePrefix)
+  const plotImageFiles = useMemo(
+    () => plotImageListing.data ?? [],
+    [plotImageListing.data],
+  )
   const orthosQuery = usePopulationOrthos(
     plotImagesPrefix ?? sitePrefix,
     !plotImagesPrefix,
@@ -257,14 +273,55 @@ export function AnalyzeMap() {
   const datePlotImages = useMemo(
     () =>
       date
-        ? plotImagesForDate(files, date)
+        ? plotImagesForDate(plotImageFiles, date)
         : new Map<number | string, string>(),
-    [files, date],
+    [plotImageFiles, date],
   )
   const [clickedPlot, setClickedPlot] = useState<{
     plot: number
     props: Record<string, unknown>
   } | null>(null)
+
+  // Opened from a link (Home's field card): that date and trait, then the
+  // plot's popup once the plots are drawn. Once per link.
+  const linked = useSearch({ strict: false }) as {
+    trait?: string
+    date?: string
+    plot?: string
+  }
+  const [linkDone, setLinkDone] = useState({ fields: false, plot: false })
+  useEffect(() => {
+    if (linkDone.fields || (!linked.date && !linked.trait)) return
+    const t = linked.trait
+      ? ((traitsQuery.data as TraitOutput[] | null) ?? []).find(
+          (x) => x.trait_name === linked.trait,
+        )
+      : undefined
+    if (linked.trait && !t) return
+    setFields((f) => ({
+      traitId: t ? idAsString(t.id) : f.traitId,
+      date: linked.date ?? f.date,
+    }))
+    setLinkDone((d) => ({ ...d, fields: true }))
+  }, [linked.date, linked.trait, traitsQuery.data, linkDone.fields])
+  useEffect(() => {
+    if (
+      linkDone.plot ||
+      !linked.plot ||
+      !polygonsFc ||
+      date !== (linked.date ?? date)
+    )
+      return
+    const f = polygonsFc.features.find(
+      (x) => String(x.properties?.plot_number ?? "") === linked.plot,
+    )
+    if (!f) return
+    setClickedPlot({
+      plot: f.properties?.plot_number as number,
+      props: (f.properties ?? {}) as Record<string, unknown>,
+    })
+    setLinkDone((d) => ({ ...d, plot: true }))
+  }, [linked.plot, linked.date, polygonsFc, date, linkDone.plot])
 
   // Hover: the other traits of this date, per plot, so the tooltip can list
   // them while the colour shows one. Capped so it stays readable.
@@ -582,7 +639,7 @@ export function AnalyzeMap() {
         objectPath={
           clickedPlot ? (datePlotImages.get(clickedPlot.plot) ?? null) : null
         }
-        loading={listing.isLoading}
+        loading={plotImageListing.isLoading}
       />
     </div>
   )

@@ -17,6 +17,7 @@
  * Train → a YOLO model fine-tuned on it (TrainModelDialog, TRAIN_MODEL).
  */
 import { useMutation, useQuery } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import {
   BoxSelect,
   ChevronLeft,
@@ -40,7 +41,6 @@ import {
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-
 import { type JobOutput, JobsService, PlotGeometryService } from "@/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -83,6 +83,11 @@ import {
   promptClasses,
   ZERO_SHOT_PRESETS,
 } from "@/features/process/lib/zeroShot"
+import {
+  familyKey,
+  parseSetDirectory,
+  summarizeSet,
+} from "@/features/training/lib/sets"
 import { useCredentials } from "@/lib/credentials"
 
 type Tool = "select" | "box" | "point"
@@ -1115,6 +1120,7 @@ function LabelingSession({
           </Button>
         </span>
       </div>
+      <SavedWhere directory={directory} set={set} />
 
       {pseudoOpen && (
         <div
@@ -1890,5 +1896,39 @@ function PartsMap({
         />
       ))}
     </div>
+  )
+}
+
+/** Where these labels are kept and what training will take from them,
+ *  with the way to the set in the Training tab. */
+function SavedWhere({ directory, set }: { directory: string; set: LabelSet }) {
+  const scope = parseSetDirectory(directory)
+  if (!scope) return null
+  const s = summarizeSet(set)
+  if (!s.images && !s.sources.unanswered) return null
+  const parts = [
+    s.sources.drawn && `${s.sources.drawn} drawn`,
+    s.sources.confirmed && `${s.sources.confirmed} confirmed`,
+    s.sources.autoKept && `${s.sources.autoKept} kept without asking`,
+  ].filter(Boolean)
+  return (
+    <p
+      className="text-muted-foreground text-xs"
+      data-testid="labeling-saved-where"
+    >
+      Saved to the set "{scope.name}" for {scope.date}: {s.objects} labels
+      {parts.length ? ` (${parts.join(", ")})` : ""}
+      {s.sources.unanswered
+        ? `, ${s.sources.unanswered} still waiting for yes / no`
+        : ""}
+      {s.role === "test" ? ". Held out for testing: never trained on" : ""}.{" "}
+      <Link
+        to="/training"
+        search={{ tab: "labels", set: familyKey(scope) }}
+        className="underline underline-offset-2"
+      >
+        See it in Training
+      </Link>
+    </p>
   )
 }

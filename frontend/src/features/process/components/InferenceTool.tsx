@@ -90,6 +90,7 @@ import {
   summaryCsv,
   summaryRows,
 } from "@/features/process/lib/inferenceSummary"
+import { useKnownModels } from "@/features/process/lib/knownModels"
 import type { AerialScope } from "@/features/process/lib/paths"
 import {
   plotFramesPrefix,
@@ -243,6 +244,9 @@ interface InferenceToolProps {
   initialTask?: string
   /** Open "Run a model" straight away. */
   openRun?: boolean
+  /** Pick this model (its key) in "Run a model"; added to the pipeline
+   *  first when it is a model set up elsewhere (Training tab). */
+  initialModel?: string
 }
 
 export function InferenceTool({
@@ -253,6 +257,7 @@ export function InferenceTool({
   onCancel,
   initialTask,
   openRun = false,
+  initialModel,
 }: InferenceToolProps) {
   const queryClient = useQueryClient()
   const { showErrorToast, showSuccessToast } = useCustomToast()
@@ -279,6 +284,31 @@ export function InferenceTool({
   const { groups: jobGroups } = useInferenceGroups(run)
   const [activeModelIdx, setActiveModelIdx] = useState(0)
   const activeModel = models[activeModelIdx]
+  // A model chosen elsewhere (Training): on the pipeline already, pick it;
+  // else add it from the models known anywhere, then pick it.
+  const known = useKnownModels()
+  const [picked, setPicked] = useState(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per chosen model
+  useEffect(() => {
+    if (!initialModel || picked) return
+    const i = models.findIndex((m) => modelKey(m) === initialModel)
+    if (i >= 0) {
+      setActiveModelIdx(i)
+      setPicked(true)
+      return
+    }
+    const k = known.find((x) => modelKey(x.model) === initialModel)
+    if (k)
+      updatePipeline(pipeline.id, {
+        params: {
+          ...pipeline.params,
+          roboflow_models: [
+            ...((pipeline.params.roboflow_models as unknown[]) ?? []),
+            k.model,
+          ],
+        },
+      })
+  }, [initialModel, models, known])
   // The threshold training chose for this model (its validation labels), if any.
   const trainedThresholds = useTrainedThresholds(
     activeModel?.source === "local_weights" ? activeModel.weights_path : null,
@@ -600,10 +630,10 @@ export function InferenceTool({
       variant="outline"
       className="h-7"
       disabled={plotImageNames.length === 0}
-      title="Label objects on the plot images (by hand, by example or by description) and train a model from them"
+      title="Draw every box yourself (by hand, by example or by description). Quicker: run a model and say yes or no to what it finds."
       onClick={() => setTask({ mode: "blank" })}
     >
-      Label &amp; train
+      Draw labels by hand
     </Button>
   )
   const results = (

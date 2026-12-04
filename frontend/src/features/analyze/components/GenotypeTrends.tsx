@@ -8,6 +8,7 @@
  * searchable; clicking one adds it to the chart or takes it off, hovering
  * previews it. It opens with the three highest genotypes picked.
  */
+
 import { useMemo, useState } from "react"
 import {
   CartesianGrid,
@@ -18,8 +19,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
-
 import type { TraitRecordOutput } from "@/client"
+import { useTheme } from "@/components/theme-provider"
 import { Input } from "@/components/ui/input"
 import { chartTooltip } from "@/lib/chartTheme"
 import { recordAccession, recordDate } from "../lib/seasonTraits"
@@ -141,6 +142,7 @@ export function GenotypeTrends({
   /** A small preview: the chart only (top three named), no list. */
   compact?: boolean
 }) {
+  const { resolvedTheme } = useTheme()
   const { dates, rows, median } = useMemo(
     () => genotypeSeries(records),
     [records],
@@ -268,9 +270,9 @@ export function GenotypeTrends({
       <div className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
           <span className="text-muted-foreground">
-            Each gray line is one genotype (the mean of its plots); the black
-            line is the field median. Pick genotypes on the right to compare
-            them.
+            Each gray line is one genotype (the mean of its plots); the{" "}
+            {resolvedTheme === "dark" ? "white" : "black"} line is the field
+            median. Pick genotypes on the right to compare them.
           </span>
           {chosen.map((a) => (
             <button

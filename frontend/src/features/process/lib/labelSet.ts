@@ -37,6 +37,9 @@ export interface LabelledImage {
 export interface LabelSet {
   classes: string[]
   images: Record<string, LabelledImage>
+  /** "test": held out to score models on, never trained on (Training tab).
+   *  Unset: a training set. */
+  role?: "train" | "test"
 }
 
 export const newId = () => Math.random().toString(36).slice(2, 10)

@@ -172,9 +172,9 @@ export function InferenceTaskView({
               </SelectGroup>
             )}
             <SelectGroup>
-              <SelectLabel className="text-xs">Label</SelectLabel>
+              <SelectLabel className="text-xs">More ways</SelectLabel>
               <SelectItem value="blank">
-                From scratch (by hand, example or description)
+                Draw every box by hand (advanced)
               </SelectItem>
             </SelectGroup>
           </SelectContent>

@@ -33,6 +33,7 @@ import { onLogout } from "@/lib/auth"
 import { autoSignIn } from "@/lib/autoSignIn"
 import { checkBackend } from "@/lib/connection"
 import { useCredentials } from "@/lib/credentials"
+import { loadExperimentAliases } from "@/lib/experimentAlias"
 import { openUrl } from "@/lib/platform"
 
 /** Loads the person's saved keys once, so job submissions can use them. */
@@ -62,6 +63,9 @@ export const Route = createFileRoute("/_layout")({
       if (!(await checkBackend())) return
       throw redirect({ to: "/login" })
     }
+    // Experiments this stack merges (lib/experimentAlias), before any page
+    // lists experiments.
+    await loadExperimentAliases()
   },
 })
 

@@ -250,6 +250,8 @@ export function TrainModelDialog({
         .filter((x): x is { directory: string; set: LabelSet } =>
           Boolean(
             x.set &&
+              // A test set only ever scores models: never trained on.
+              x.set.role !== "test" &&
               Object.values(x.set.images ?? {}).some((i) => i.done || i.pseudo),
           ),
         )
@@ -275,6 +277,8 @@ export function TrainModelDialog({
   const joined = (others.data ?? []).filter((o) =>
     o.cross ? added.has(o.directory) : !left.has(o.directory),
   )
+  // This set is held out for testing: it scores models, never trains them.
+  const isTest = ownSet.role === "test"
   const set = mergeSets([ownSet, ...joined.map((o) => o.set)])
   const images = Object.values(set.images).filter((i) => i.done || i.pseudo)
   const objects = images.reduce(
@@ -343,6 +347,10 @@ export function TrainModelDialog({
           job_type: "TRAIN_MODEL",
           parameters: {
             coco_path: objectName,
+            label_sets: [
+              ...(directory ? [directory] : []),
+              ...joined.map((o) => o.directory),
+            ],
             name,
             preset,
             ...(fromStorage ? { base_weights_path: base } : { base }),
@@ -667,11 +675,23 @@ export function TrainModelDialog({
           </div>
         )}
 
+        {isTest && (
+          <p
+            className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs"
+            data-testid="train-test-set"
+          >
+            This set is held out for testing: it scores models and is never
+            trained on. Switch it to a training set in Training → Labels to
+            train from it.
+          </p>
+        )}
         <DialogFooter>
           {!jobId ? (
             <Button
               onClick={() => void start()}
-              disabled={starting || !images.length || !objects || !name.trim()}
+              disabled={
+                starting || isTest || !images.length || !objects || !name.trim()
+              }
               data-testid="train-start"
             >
               {starting ? (

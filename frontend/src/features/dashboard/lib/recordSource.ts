@@ -10,6 +10,7 @@ import {
 import type { TraitRecord, TraitsResponse } from "@/features/analyze/api"
 import { fetchMatrix } from "@/features/analyze/lib/multivariate"
 import { processedPopulationPrefix } from "@/features/process/lib/paths"
+import { isHiddenScope } from "@/lib/experimentAlias"
 import {
   type CatalogEntry,
   catalogToRecords,
@@ -21,7 +22,12 @@ import {
 export async function fetchTraitRecords(): Promise<TraitRecord[]> {
   const res =
     await MultivariateAnalysisService.apiMultivariateAnalysisCatalogCatalog()
-  return catalogToRecords((res as CatalogEntry[] | null) ?? [])
+  // A scope another experiment replaces in the app (lib/experimentAlias)
+  // is left out.
+  return catalogToRecords((res as CatalogEntry[] | null) ?? []).filter((r) => {
+    const k = decodeRecordId(r.id)
+    return !k || !isHiddenScope(k.experiment, k.season, k.site)
+  })
 }
 
 export async function fetchRecordGeojson(

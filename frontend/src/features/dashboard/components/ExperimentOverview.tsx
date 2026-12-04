@@ -15,14 +15,22 @@ import { useMemo, useState } from "react"
 import { FilesService, type JobOutput, JobsService } from "@/client"
 import { authHeaders } from "@/components/Common/PlotImage"
 import { useProcess } from "@/contexts/ProcessContext"
+import { FieldGlance } from "@/features/dashboard/components/FieldGlance"
 import { apiUrl } from "@/features/files/lib/download"
 import { InferencePreview } from "@/features/process/components/InferencePreview"
+import {
+  ORTHO,
+  orthoOf,
+  previewSrc,
+  scopeOf,
+} from "@/features/process/lib/runPreview"
 import { type RunTag, runState } from "@/features/process/lib/runStatus"
 import {
   type Run,
   useAllPipelines,
   useAllRuns,
 } from "@/features/process/lib/runStore"
+import { experimentLabel, isHiddenScope } from "@/lib/experimentAlias"
 import { traitLabel } from "@/lib/traitName"
 import { useTraitRecords } from "../hooks/useTraitData"
 import type { AnalysisConfig, AnalysisKind } from "../types"
@@ -82,14 +90,33 @@ function runPrefix(r: Run): string | null {
   return `Processed/${u.year}/${u.experiment}/${u.location}/${u.population}/${u.date}/${u.platform}/${u.sensor}/`
 }
 
-/** One plot photo of a run (the middle one of its plot images), or null. */
+/** A run that has something to show on a date: an orthomosaic, plot
+ *  images or stitched plots, or extracted traits. */
+const SHOWN_STEPS = [
+  "orthomosaic",
+  "stitching",
+  "split_orthomosaic",
+  "associate_boundaries",
+  "trait_extraction",
+  "plot_images",
+  "ground_plot_frames",
+]
+export function runHasData(r: Run): boolean {
+  return SHOWN_STEPS.some(
+    (k) =>
+      (r.steps?.[k] as { status?: string } | undefined)?.status === "completed",
+  )
+}
+
+/** The picture of a run: the middle one of its plot images, else its
+ *  orthomosaic (rendered small by the tile server), else null. */
 function useRunPhoto(r: Run | undefined) {
   const base = r ? runPrefix(r) : null
   return useQuery({
     queryKey: ["home-run-photo", base],
     enabled: Boolean(base),
     staleTime: 10 * 60_000,
-    queryFn: async () => {
+    queryFn: async (): Promise<string | null> => {
       for (const sub of ["PlotImages/", "PlotFrames/straightened/"]) {
         const res = (await FilesService.apiFilesListFilePathListFiles({
           filePath: `gemini/${base}${sub}`,
@@ -104,7 +131,8 @@ function useRunPhoto(r: Run | undefined) {
           .sort()
         if (names.length) return names[Math.floor(names.length / 2)]
       }
-      return null
+      const scope = r ? scopeOf(r) : null
+      return scope ? orthoOf(scope) : null
     },
   })
 }
@@ -116,9 +144,10 @@ function Thumb({
   object: string | null | undefined
   className?: string
 }) {
+  const ortho = Boolean(object?.startsWith(ORTHO))
   const q = useQuery({
     queryKey: ["home-thumb", object],
-    enabled: Boolean(object),
+    enabled: Boolean(object) && !ortho,
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: async () => {
       const r = await fetch(
@@ -128,12 +157,14 @@ function Thumb({
       return r.ok ? URL.createObjectURL(await r.blob()) : null
     },
   })
-  return q.data ? (
+  const src = ortho && object ? previewSrc(object, 360) : q.data
+  return src ? (
     <img
-      src={q.data}
+      src={src}
       alt=""
-      className={`object-cover ${className ?? ""}`}
+      className={`bg-muted object-cover ${className ?? ""}`}
       draggable={false}
+      loading="lazy"
     />
   ) : (
     <div
@@ -154,42 +185,35 @@ interface Choice {
 
 function ExperimentCard({
   c,
-  run,
+  population,
   on,
   traits,
   dates,
   onPick,
 }: {
   c: Choice
-  run?: Run
+  population?: string
   on: boolean
   traits: number
   dates: number
   onPick: () => void
 }) {
-  const photo = useRunPhoto(run)
   return (
     <button
       type="button"
       onClick={onPick}
-      className={`w-56 shrink-0 overflow-hidden rounded-lg border bg-card text-left shadow-sm transition ${
+      className={`max-w-[16rem] shrink-0 rounded-lg border bg-card px-3 py-1.5 text-left shadow-sm transition ${
         on ? "ring-primary ring-2" : "hover:ring-primary/50 hover:ring-2"
       }`}
+      title={`${dates} date${dates === 1 ? "" : "s"} · ${traits} trait${traits === 1 ? "" : "s"} · latest ${fmtDate(c.latest)}`}
       data-testid="home-experiment"
     >
-      <Thumb object={photo.data} className="h-24 w-full" />
-      <div className="space-y-0.5 p-2">
-        <p className="truncate text-sm font-semibold">{c.experiment}</p>
-        <p className="text-muted-foreground truncate text-xs">
-          {[c.season, c.site, run?.uploadScope?.population]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-        <p className="text-muted-foreground text-xs">
-          {dates} date{dates === 1 ? "" : "s"} · {traits} trait
-          {traits === 1 ? "" : "s"} · latest {fmtDate(c.latest)}
-        </p>
-      </div>
+      <p className="truncate text-sm font-semibold">
+        {experimentLabel(c.experiment)}
+      </p>
+      <p className="text-muted-foreground truncate text-xs">
+        {[c.season, c.site, population].filter(Boolean).join(" · ")}
+      </p>
     </button>
   )
 }
@@ -198,11 +222,14 @@ function DateCard({
   run,
   date,
   on,
+  measured,
   onPick,
 }: {
   run?: Run
   date: string
   on: boolean
+  /** Traits measured on this date (none: only images or a map). */
+  measured: boolean
   onPick: () => void
 }) {
   const photo = useRunPhoto(run)
@@ -213,11 +240,22 @@ function DateCard({
       className={`w-24 shrink-0 overflow-hidden rounded-md border text-left ${
         on ? "ring-primary ring-2" : "hover:ring-primary/50 hover:ring-2"
       }`}
-      title={date}
+      title={
+        measured
+          ? date
+          : `${date}: ${photo.data?.startsWith(ORTHO) ? "orthomosaic" : "images"} only, no traits extracted yet`
+      }
       data-testid="home-date"
     >
       <Thumb object={photo.data} className="h-16 w-full" />
-      <p className="px-1.5 py-0.5 text-xs font-medium">{fmtDate(date)}</p>
+      <p className="flex items-center justify-between px-1.5 py-0.5 text-xs font-medium">
+        {fmtDate(date)}
+        {!measured && (
+          <span className="text-muted-foreground text-[10px] font-normal">
+            {photo.data?.startsWith(ORTHO) ? "map" : "no traits"}
+          </span>
+        )}
+      </p>
     </button>
   )
 }
@@ -415,16 +453,30 @@ export function ExperimentOverview() {
       const key = `${r.experiment}|${r.date.slice(0, 4)}|${r.location ?? ""}`
       if ((latest.get(key) ?? "") < r.date) latest.set(key, r.date)
     }
+    // Experiments with only images or orthomosaics so far count too.
+    for (const r of runs) {
+      const u = r.uploadScope
+      if (
+        !u?.experiment ||
+        !u.date ||
+        !runHasData(r) ||
+        isHiddenScope(u.experiment, u.year, u.location)
+      )
+        continue
+      const key = `${u.experiment}|${u.year}|${u.location ?? ""}`
+      if ((latest.get(key) ?? "") < u.date) latest.set(key, u.date)
+    }
     return [...latest.entries()]
       .sort((a, b) => b[1].localeCompare(a[1]))
       .map(([key, d]) => {
         const [experiment, season, site] = key.split("|")
         return { key, experiment, season, site, latest: d }
       })
-  }, [records.data])
+  }, [records.data, runs])
   const [picked, setPicked] = useState<string | null>(readPick)
   const [groupPick, setGroupPick] = useState<string | null>(null)
   const [datePick, setDatePick] = useState<string | null>(null)
+  const [mapTrait, setMapTrait] = useState<string | null>(null)
   // Unless one was picked: the experiment with the most data (dates and
   // traits), not just the latest — a one-date trial says little.
   const richest = useMemo(() => {
@@ -432,7 +484,7 @@ export function ExperimentOverview() {
     let score = -1
     for (const c of choices) {
       const r = experimentRecords(records.data, c.experiment, c.season, c.site)
-      const s = datesOf(r).length * Math.max(1, traitsOf(r).length)
+      const s = (datesOf(r).length || 0.5) * Math.max(1, traitsOf(r).length)
       if (s > score) {
         score = s
         best = c
@@ -451,8 +503,8 @@ export function ExperimentOverview() {
   if (!choice)
     return (
       <div className="text-muted-foreground flex-1 p-6 text-sm">
-        No trait data yet. This page fills itself once a run's traits are
-        extracted (Process) or a trait table is imported (Files).
+        No data yet. This page fills itself once a run has an orthomosaic or
+        plot images, or a trait table is imported (Files).
       </div>
     )
 
@@ -470,7 +522,7 @@ export function ExperimentOverview() {
     : {}
   const recs = inScope(all, scope)
   const traits = traitsOf(recs)
-  const dates = datesOf(recs)
+  const traitDates = datesOf(recs)
   const datesPerTrait = new Map(
     traits.map((t) => [
       t,
@@ -478,19 +530,48 @@ export function ExperimentOverview() {
     ]),
   )
   const { counts, others } = suggestedTraits(traits, datesPerTrait)
-  const runsHere = runs.filter(
+  // A trend through the season needs two dates at least.
+  const trends = (ts: string[]) =>
+    ts.filter((t) => (datesPerTrait.get(t) ?? 0) >= 2)
+  const runsAll = runs.filter(
     (r) =>
+      !isHiddenScope(
+        r.uploadScope?.experiment,
+        r.uploadScope?.year,
+        r.uploadScope?.location,
+      ) &&
       r.uploadScope?.experiment === choice.experiment &&
       r.uploadScope?.year === choice.season &&
-      r.uploadScope?.location === choice.site &&
-      (!group || r.uploadScope?.population === group.population),
+      r.uploadScope?.location === choice.site,
   )
-  const runOf = (d: string) =>
-    runsHere.find(
-      (r) => r.uploadScope?.date === d && r.uploadScope?.platform === "Drone",
-    ) ?? runsHere.find((r) => r.uploadScope?.date === d)
-  const date = datePick && dates.includes(datePick) ? datePick : dates.at(-1)
+  // The population's runs; all of them when runs name the population
+  // differently from the trait records (one flight covers every entry).
+  const ofGroup = group
+    ? runsAll.filter((r) => r.uploadScope?.population === group.population)
+    : runsAll
+  const runsHere = ofGroup.length ? ofGroup : runsAll
+
+  // Every date with data: traits, or a run with an orthomosaic or images.
+  const shown = runsHere.filter(runHasData)
+  const dates = [
+    ...new Set([
+      ...traitDates,
+      ...shown.map((r) => r.uploadScope?.date ?? "").filter(Boolean),
+    ]),
+  ].sort()
+  const runOf = (d: string) => {
+    const on = shown.filter((r) => r.uploadScope?.date === d)
+    const pool = on.length
+      ? on
+      : runsHere.filter((r) => r.uploadScope?.date === d)
+    return pool.find((r) => r.uploadScope?.platform === "Drone") ?? pool[0]
+  }
+  const date =
+    datePick && dates.includes(datePick)
+      ? datePick
+      : (traitDates.at(-1) ?? dates.at(-1))
   const trait = counts[0] ?? traits[0]
+  const mapShown = mapTrait && traits.includes(mapTrait) ? mapTrait : trait
   const where = {
     experiment: choice.experiment,
     season: choice.season,
@@ -535,25 +616,24 @@ export function ExperimentOverview() {
             c.season,
             c.site,
           )
-          const run = runs
-            .filter(
-              (x) =>
-                x.uploadScope?.experiment === c.experiment &&
-                x.uploadScope?.year === c.season &&
-                x.uploadScope?.location === c.site &&
-                // A date with data (a newer run may not be processed yet).
-                datesOf(r).includes(x.uploadScope?.date ?? ""),
-            )
-            .sort((a, b) =>
-              (b.uploadScope?.date ?? "").localeCompare(
-                a.uploadScope?.date ?? "",
-              ),
-            )[0]
+          const pops = [
+            ...new Set(
+              runs
+                .filter(
+                  (x) =>
+                    x.uploadScope?.experiment === c.experiment &&
+                    x.uploadScope?.year === c.season &&
+                    x.uploadScope?.location === c.site,
+                )
+                .map((x) => x.uploadScope?.population)
+                .filter(Boolean),
+            ),
+          ]
           return (
             <ExperimentCard
               key={c.key}
               c={c}
-              run={run}
+              population={pops.length === 1 ? pops[0] : undefined}
               on={c.key === choice.key}
               traits={traitsOf(r).length}
               dates={datesOf(r).length}
@@ -570,7 +650,7 @@ export function ExperimentOverview() {
 
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-lg font-semibold">
-          {choice.experiment}{" "}
+          {experimentLabel(choice.experiment)}{" "}
           <span className="text-muted-foreground font-normal">
             {choice.season} · {choice.site}
           </span>
@@ -591,8 +671,7 @@ export function ExperimentOverview() {
             </button>
           ))}
         <span className="text-muted-foreground text-xs">
-          {dates.length} flight dates · {traits.length} traits ·{" "}
-          {runsHere.length} runs
+          {dates.length} dates · {traits.length} traits · {runsHere.length} runs
         </span>
         {dateRun && (
           <Link
@@ -614,6 +693,7 @@ export function ExperimentOverview() {
             key={d}
             date={d}
             run={runOf(d)}
+            measured={traitDates.includes(d)}
             on={d === date}
             onPick={() => setDatePick(d)}
           />
@@ -626,23 +706,44 @@ export function ExperimentOverview() {
       >
         <NextSteps
           runs={runsHere}
-          counts={counts}
+          counts={trends(counts)}
           onOpenTrait={(t) => openTrait(t, "genotype-trend")}
         />
         <Tile
-          title="Field map"
-          subtitle={`${traitLabel(trait ?? "")} on ${fmtDate(date ?? "")} · open the map`}
-          onOpen={() =>
-            navigate({ to: "/analyze", search: { view: "map", ...where } })
-          }
+          title="Field at a glance"
+          subtitle={`${fmtDate(date ?? "")} · click a plot to open it on the map`}
           testId="tile-map"
         >
-          {trait && date && (
-            <AnalysisWidget
-              key={`${trait}|${date}`}
-              config={{ ...config("field", trait, date), compact: true }}
+          {mapShown && date ? (
+            <FieldGlance
+              key={`${mapShown}|${date}`}
+              config={config("field", mapShown, date)}
+              traits={[...counts, ...others]}
+              trait={mapShown}
+              date={date}
+              boundaryDirs={[
+                ...new Set(
+                  runsHere
+                    .filter((r) => r.uploadScope?.date === date)
+                    .map(runPrefix)
+                    .filter((d): d is string => Boolean(d)),
+                ),
+              ]}
+              onTrait={setMapTrait}
+              onOpenPlot={(plot) =>
+                navigate({
+                  to: "/analyze",
+                  search: {
+                    view: "map",
+                    ...where,
+                    trait: mapShown,
+                    date,
+                    plot,
+                  },
+                })
+              }
             />
-          )}
+          ) : null}
         </Tile>
         <Tile
           title="Latest model results"
@@ -651,19 +752,21 @@ export function ExperimentOverview() {
         >
           <LatestResults runs={runsHere} />
         </Tile>
-        {counts.slice(0, 2).map((t) => (
-          <Tile
-            key={t}
-            title={`Genotypes · ${traitLabel(t)}`}
-            subtitle="top three named, gray: the others · compare genotypes"
-            onOpen={() => openTrait(t, "genotype-trend")}
-            testId="tile-genotypes"
-          >
-            <AnalysisWidget
-              config={{ ...config("genotypes", t), compact: true }}
-            />
-          </Tile>
-        ))}
+        {trends(counts)
+          .slice(0, 2)
+          .map((t) => (
+            <Tile
+              key={t}
+              title={`Genotypes · ${traitLabel(t)}`}
+              subtitle="top three named, gray: the others · compare genotypes"
+              onOpen={() => openTrait(t, "genotype-trend")}
+              testId="tile-genotypes"
+            >
+              <AnalysisWidget
+                config={{ ...config("genotypes", t), compact: true }}
+              />
+            </Tile>
+          ))}
         <Tile
           title="Which traits are heritable"
           subtitle="genetic share of each trait's variation · open heritability"
@@ -672,17 +775,19 @@ export function ExperimentOverview() {
         >
           <AnalysisWidget config={config("heritability")} />
         </Tile>
-        {others.slice(0, 1).map((t) => (
-          <Tile
-            key={t}
-            title={`Through the season · ${traitLabel(t)}`}
-            subtitle="the field's spread per date · open the trait"
-            onOpen={() => openTrait(t, "date-trend")}
-            testId="tile-season"
-          >
-            <AnalysisWidget config={config("trend", t)} />
-          </Tile>
-        ))}
+        {trends(others)
+          .slice(0, 1)
+          .map((t) => (
+            <Tile
+              key={t}
+              title={`Through the season · ${traitLabel(t)}`}
+              subtitle="the field's spread per date · open the trait"
+              onOpen={() => openTrait(t, "date-trend")}
+              testId="tile-season"
+            >
+              <AnalysisWidget config={config("trend", t)} />
+            </Tile>
+          ))}
       </div>
 
       {traits.length > 0 && (
@@ -698,7 +803,9 @@ export function ExperimentOverview() {
               onClick={() =>
                 openTrait(
                   t,
-                  counts.includes(t) ? "genotype-trend" : "date-trend",
+                  counts.includes(t) && (datesPerTrait.get(t) ?? 0) >= 2
+                    ? "genotype-trend"
+                    : "date-trend",
                 )
               }
               className="hover:bg-muted rounded-full border px-2 py-0.5"

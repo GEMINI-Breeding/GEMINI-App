@@ -2,6 +2,7 @@ import {
   ChartSpline,
   Dna,
   Folder,
+  GraduationCap,
   Home,
   type LucideIcon,
   Play,
@@ -47,6 +48,9 @@ export const sidebarItems: NavItem[] = [
     title: "Process",
     path: "/process",
   },
+  // Labeled sets, the models trained from them and how well they do,
+  // across experiments: between processing and analysis in the workflow.
+  { icon: GraduationCap, title: "Training", path: "/training" },
   {
     icon: ChartSpline,
     title: "Analyze",

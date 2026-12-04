@@ -75,6 +75,7 @@ export function RunTool() {
     step,
     task,
     run: runModel,
+    model: initialModel,
   } = useSearch({
     from: "/_layout/process/$workspaceId/tool",
   })
@@ -195,6 +196,7 @@ export function RunTool() {
               scope={scope}
               initialTask={task}
               openRun={runModel === "1"}
+              initialModel={initialModel}
               onSaved={goBack}
               onCancel={goBack}
             />

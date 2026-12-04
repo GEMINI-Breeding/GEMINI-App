@@ -10,6 +10,9 @@ const toolSearchSchema = z.object({
   task: z.string().optional(),
   /** Inference: open "Run a model" straight away. */
   run: z.string().optional(),
+  /** Inference: the model to pick in "Run a model" (its key: weights path,
+   *  Hub id, Roboflow id), added to the pipeline when it is not on it. */
+  model: z.string().optional(),
 })
 
 export const Route = createFileRoute("/_layout/process/$workspaceId/tool")({
