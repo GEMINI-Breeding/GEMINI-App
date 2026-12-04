@@ -6,8 +6,8 @@
  * surroundings to judge it) and the image it came from beside it. Y / → /
  * Enter says yes (kept, confirmed), N / ← says no (dropped and not proposed
  * again), S skips, Z / Backspace undoes the last answer. The answers go into
- * the labelled set as they are given (pseudoLabels.decide); an image whose
- * questions are all answered counts as labelled and joins training.
+ * the labeled set as they are given (pseudoLabels.decide); an image whose
+ * questions are all answered counts as labeled and joins training.
  */
 import { Check, SkipForward, Undo2, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
@@ -155,7 +155,7 @@ export function QuickVerify({
             ? `All answered except ${skipped.size} you were not sure about (they stay as proposals on their images).`
             : "Every question is answered."}{" "}
           The confirmed objects and the confident ones join training; the images
-          count as labelled.
+          count as labeled.
         </div>
       )}
     </div>
@@ -170,7 +170,7 @@ function Kbd({ children }: { children: React.ReactNode }) {
   )
 }
 
-/** The object at the centre of a fixed square, with three times its size of
+/** The object at the center of a fixed square, with three times its size of
  *  surroundings (at least 96 image pixels), and its box drawn. */
 function CloseUp({ image, ann }: { image: string; ann: Ann }) {
   const url = useAuthedBlobUrl(`gemini/${image}`)

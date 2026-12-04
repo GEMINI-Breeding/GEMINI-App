@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  augmentChanges,
   crossSets,
+  DEFAULT_AUGMENT,
   mergeSets,
   nextVersionName,
   setDates,
@@ -87,5 +89,14 @@ describe("versions, other experiments and dates", () => {
         },
       }),
     ).toEqual(["2026-08-31", "2026-09-01"])
+  })
+})
+
+describe("augmentation settings", () => {
+  it("sends only what differs from the defaults", () => {
+    expect(augmentChanges({ ...DEFAULT_AUGMENT })).toEqual({})
+    expect(augmentChanges({ ...DEFAULT_AUGMENT, degrees: 30 })).toEqual({
+      degrees: 30,
+    })
   })
 })

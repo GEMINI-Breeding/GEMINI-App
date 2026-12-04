@@ -138,12 +138,19 @@ export function InferenceJobView({
   modelName,
   onClose,
   startLabeling = false,
+  autoPseudo = false,
+  trainSignal,
 }: {
   job: JobOutput
   modelName: string
   onClose: () => void
-  /** Open in labelling mode, its detections as proposals ("Label & train" → from this model). */
+  /** Open in labeling mode, its detections as proposals ("Label & train" → from this model). */
   startLabeling?: boolean
+  /** Labeling starts by pseudo-labeling the images from these detections
+   *  (confident ones kept, uncertain ones asked yes / no). */
+  autoPseudo?: boolean
+  /** Changes when the guide's "Train" is pressed: opens training. */
+  trainSignal?: number
 }) {
   const params = (job.parameters ?? {}) as JobParams
   const result = ((job as { result?: unknown }).result ?? {}) as {
@@ -185,7 +192,7 @@ export function InferenceJobView({
   )
   const [sortByCount, setSortByCount] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
-  // Labelling these images by hand (for training), from this model's results.
+  // Labeling these images by hand (for training), from this model's results.
   const [labeling, setLabeling] = useState(startLabeling)
   // The image's own size (for detections that fall outside it).
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
@@ -300,6 +307,8 @@ export function InferenceJobView({
               .experiment_id ?? undefined) as string | undefined
           }
           onClose={() => setLabeling(false)}
+          autoPseudo={autoPseudo}
+          trainSignal={trainSignal}
         />
       </div>
     )
@@ -362,7 +371,7 @@ export function InferenceJobView({
             className="h-7"
             onClick={() => setLabeling(true)}
             disabled={rows.length === 0}
-            title="Correct these detections by hand and build a labelled set for training"
+            title="Correct these detections by hand and build a labeled set for training"
             data-testid="inference-label"
           >
             <PenLine className="mr-1 h-3.5 w-3.5" /> Label

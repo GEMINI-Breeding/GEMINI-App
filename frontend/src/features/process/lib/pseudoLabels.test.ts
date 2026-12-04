@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest"
 import { type LabelSet, toCoco } from "./labelSet"
 import {
   decide,
+  describeDifference,
   imageScope,
   imagesPrefix,
+  novelty,
   pickByLight,
   predictionsByImage,
   pseudoLabelSet,
+  statsOf,
+  suggestNext,
   undecide,
   verifyQueue,
 } from "./pseudoLabels"
@@ -36,7 +40,7 @@ describe("pseudo-labels", () => {
     expect(r.set.classes).toEqual(["flower"])
   })
 
-  it("leaves hand-labelled images alone and keeps what the person drew", () => {
+  it("leaves hand-labeled images alone and keeps what the person drew", () => {
     const set: LabelSet = {
       classes: ["flower"],
       images: {
@@ -104,7 +108,7 @@ describe("pseudo-labels", () => {
     ])
   })
 
-  it("trains on a pseudo-labelled image before its questions are answered", () => {
+  it("trains on a pseudo-labeled image before its questions are answered", () => {
     const set = pseudoLabelSet(
       { classes: [], images: {} },
       { a: [det(10, 0.9), det(40, 0.4)] },
@@ -143,5 +147,59 @@ describe("helpers", () => {
     expect(imagesPrefix({ ...s!, date: "2026-08-31" })).toBe(
       "Processed/2026/Trial-A/Davis/Cowpea/2026-08-31/Drone/RGB/PlotFrames/straightened/",
     )
+  })
+})
+
+describe("next date to label", () => {
+  const st = (brightness: number, highlights = 0.01, greenness = 0.1) => ({
+    brightness,
+    contrast: 40,
+    saturation: 0.3,
+    highlights,
+    shadows: 0.02,
+    greenness,
+  })
+  const d = (
+    date: string,
+    labeled: boolean,
+    stats?: ReturnType<typeof st>,
+  ) => ({
+    key: date,
+    date,
+    labeled,
+    stats,
+  })
+  it("starts mid-season without statistics", () => {
+    expect(
+      suggestNext([
+        d("2026-07-01", false),
+        d("2026-08-01", false),
+        d("2026-09-01", false),
+      ])?.date,
+    ).toBe("2026-08-01")
+  })
+  it("picks the date that looks least like the labeled ones, and says why", () => {
+    const all = [
+      d("2026-07-01", true, st(100)),
+      d("2026-07-08", true, st(105)),
+      d("2026-07-15", false, st(102)),
+      d("2026-09-01", false, st(170, 0.2, 0.02)),
+    ]
+    expect(suggestNext(all)?.date).toBe("2026-09-01")
+    const why = novelty(all).get("2026-09-01")?.differs ?? []
+    expect(describeDifference(why)).toMatch(/glare|brighter|less green/)
+  })
+  it("has nothing to suggest when every date is labeled", () => {
+    expect(suggestNext([d("2026-07-01", true)])).toBeNull()
+  })
+})
+
+describe("image statistics", () => {
+  it("measures brightness, glare and green from pixels", () => {
+    const px = [255, 255, 255, 255, 0, 200, 0, 255] // one white, one green pixel
+    const s = statsOf(px)
+    expect(s.highlights).toBeCloseTo(0.5)
+    expect(s.greenness).toBeGreaterThan(0)
+    expect(s.brightness).toBeGreaterThan(100)
   })
 })

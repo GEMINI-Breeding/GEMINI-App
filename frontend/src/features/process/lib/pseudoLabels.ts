@@ -5,7 +5,7 @@
  * without anyone looking); uncertain ones are put to the person as quick
  * yes / no questions (QuickVerify), and only what they confirm is kept.
  * What they reject is remembered on the image, so the same box is not
- * proposed again when the set is pseudo-labelled anew (another model, other
+ * proposed again when the set is pseudo-labeled anew (another model, other
  * thresholds). An image whose questions are all answered counts as done and
  * goes into training with the rest.
  */
@@ -28,7 +28,7 @@ export interface PseudoOptions {
 
 export const DEFAULT_PSEUDO: PseudoOptions = { keepAt: 0.6, askAt: 0.25 }
 
-/** One image pseudo-labelled from its detections. What a person drew or
+/** One image pseudo-labeled from its detections. What a person drew or
  *  confirmed stays; earlier unconfirmed pseudo-labels are replaced; boxes
  *  the person rejected are not proposed again. */
 export function pseudoLabelImage(
@@ -66,7 +66,7 @@ export function pseudoLabelImage(
   }
 }
 
-/** Every image of `predsByImage` pseudo-labelled; how many objects were
+/** Every image of `predsByImage` pseudo-labeled; how many objects were
  *  kept outright and how many are questions. */
 export function pseudoLabelSet(
   set: LabelSet,
@@ -80,7 +80,7 @@ export function pseudoLabelSet(
   let n = 0
   for (const [name, preds] of Object.entries(predsByImage)) {
     const before = images[name]
-    // An image the person labelled by hand (no model involved) is left alone.
+    // An image the person labeled by hand (no model involved) is left alone.
     if (before?.done && !before.pseudo) continue
     const img = pseudoLabelImage(before, preds, o)
     images[name] = img
@@ -241,4 +241,188 @@ export function imageScope(path: string): ImageScope | null {
 /** The folder of the same kind of images in another scope. */
 export function imagesPrefix(s: ImageScope): string {
   return `Processed/${s.year}/${s.experiment}/${s.site}/${s.crop}/${s.date}/${s.platform}/${s.sensor}/${s.folder}/`
+}
+
+/** What a set of frames looks like, from their pixels: enough to tell a
+ *  day's images apart from another's whatever the camera or field. */
+export interface ImageStats {
+  /** Mean luminance, 0-255. */
+  brightness: number
+  /** Spread of luminance (standard deviation). */
+  contrast: number
+  /** Mean color saturation, 0-1. */
+  saturation: number
+  /** Share of near-white pixels (glare, blown highlights). */
+  highlights: number
+  /** Share of near-black pixels (deep shadow). */
+  shadows: number
+  /** Mean excess green (2G - R - B, scaled 0-1): plant cover and color. */
+  greenness: number
+}
+
+export const STAT_KEYS: (keyof ImageStats)[] = [
+  "brightness",
+  "contrast",
+  "saturation",
+  "highlights",
+  "shadows",
+  "greenness",
+]
+
+/** Statistics of RGBA pixels (a canvas's getImageData). */
+export function statsOf(d: ArrayLike<number>): ImageStats {
+  const n = Math.max(1, Math.floor(d.length / 4))
+  let sum = 0
+  let sum2 = 0
+  let sat = 0
+  let hi = 0
+  let lo = 0
+  let exg = 0
+  for (let i = 0; i < n * 4; i += 4) {
+    const r = d[i]
+    const g = d[i + 1]
+    const b = d[i + 2]
+    const y = 0.299 * r + 0.587 * g + 0.114 * b
+    sum += y
+    sum2 += y * y
+    const mx = Math.max(r, g, b)
+    const mn = Math.min(r, g, b)
+    sat += mx ? (mx - mn) / mx : 0
+    if (y > 235) hi += 1
+    if (y < 25) lo += 1
+    exg += (2 * g - r - b) / 510
+  }
+  const mean = sum / n
+  return {
+    brightness: mean,
+    contrast: Math.sqrt(Math.max(0, sum2 / n - mean * mean)),
+    saturation: sat / n,
+    highlights: hi / n,
+    shadows: lo / n,
+    greenness: exg / n,
+  }
+}
+
+/** The mean of several frames' statistics. */
+export function meanStats(list: ImageStats[]): ImageStats | undefined {
+  if (!list.length) return undefined
+  const out = {} as ImageStats
+  for (const k of STAT_KEYS)
+    out[k] = list.reduce((a, x) => a + x[k], 0) / list.length
+  return out
+}
+
+export interface DateChoice {
+  key: string
+  date: string
+  labeled: boolean
+  /** What its frames look like (unknown: undefined). */
+  stats?: ImageStats
+}
+
+/** Each date's statistics as z-scores against all the dates here: the
+ *  scale is the experiment's own, so it holds for any camera or field. */
+function zScores(
+  all: DateChoice[],
+): Map<string, Record<keyof ImageStats, number>> {
+  const withStats = all.filter((d) => d.stats)
+  const out = new Map<string, Record<keyof ImageStats, number>>()
+  if (withStats.length < 2) return out
+  const mu = {} as Record<keyof ImageStats, number>
+  const sd = {} as Record<keyof ImageStats, number>
+  for (const k of STAT_KEYS) {
+    const v = withStats.map((d) => d.stats?.[k] ?? 0)
+    mu[k] = v.reduce((a, x) => a + x, 0) / v.length
+    sd[k] =
+      Math.sqrt(v.reduce((a, x) => a + (x - mu[k]) ** 2, 0) / v.length) || 1
+  }
+  for (const d of withStats) {
+    const z = {} as Record<keyof ImageStats, number>
+    for (const k of STAT_KEYS) z[k] = ((d.stats?.[k] ?? 0) - mu[k]) / sd[k]
+    out.set(d.key, z)
+  }
+  return out
+}
+
+/** How unlike the labeled dates each date's frames look (distance in
+ *  z-scores to the nearest labeled date; with nothing labeled, to the
+ *  average date), and which statistics differ most from that date. */
+export function novelty(
+  all: DateChoice[],
+): Map<
+  string,
+  { score: number; differs: { key: keyof ImageStats; by: number }[] }
+> {
+  const z = zScores(all)
+  const done = all.filter((d) => d.labeled && z.has(d.key))
+  const zero = Object.fromEntries(STAT_KEYS.map((k) => [k, 0])) as Record<
+    keyof ImageStats,
+    number
+  >
+  const refs = done.length ? done.map((d) => z.get(d.key) ?? zero) : [zero]
+  const out = new Map<
+    string,
+    { score: number; differs: { key: keyof ImageStats; by: number }[] }
+  >()
+  for (const d of all) {
+    const me = z.get(d.key)
+    if (!me) continue
+    let best = Number.POSITIVE_INFINITY
+    let nearest = refs[0]
+    for (const r of refs) {
+      const dist = Math.sqrt(
+        STAT_KEYS.reduce((a, k) => a + (me[k] - r[k]) ** 2, 0),
+      )
+      if (dist < best) {
+        best = dist
+        nearest = r
+      }
+    }
+    const differs = STAT_KEYS.map((k) => ({ key: k, by: me[k] - nearest[k] }))
+      .filter((x) => Math.abs(x.by) >= 1)
+      .sort((a, b) => Math.abs(b.by) - Math.abs(a.by))
+      .slice(0, 2)
+    out.set(d.key, { score: best, differs })
+  }
+  return out
+}
+
+const WORDS: Record<keyof ImageStats, [string, string]> = {
+  brightness: ["brighter", "darker"],
+  contrast: ["more contrast", "flatter light"],
+  saturation: ["more saturated color", "duller color"],
+  highlights: ["more glare", "less glare"],
+  shadows: ["more shadow", "less shadow"],
+  greenness: ["greener", "less green"],
+}
+
+/** "more glare and less green" for the statistics that stand out. */
+export function describeDifference(
+  differs: { key: keyof ImageStats; by: number }[],
+): string {
+  return differs.map((d) => WORDS[d.key][d.by > 0 ? 0 : 1]).join(" and ")
+}
+
+/** The date to label next: the one whose frames look least like any
+ *  labeled date's (other light, other growth). Without image statistics:
+ *  the date furthest in time from the labeled ones; with nothing labeled
+ *  and no statistics, mid-season. */
+export function suggestNext(all: DateChoice[]): DateChoice | null {
+  const open = all.filter((d) => !d.labeled)
+  if (!open.length) return null
+  const nov = novelty(all)
+  const scored = open.filter((d) => nov.has(d.key))
+  if (scored.length)
+    return [...scored].sort(
+      (a, b) => (nov.get(b.key)?.score ?? 0) - (nov.get(a.key)?.score ?? 0),
+    )[0]
+  const done = all.filter((d) => d.labeled)
+  const day = (d: DateChoice) => Date.parse(d.date) / 86_400_000
+  if (!done.length) {
+    const sorted = [...open].sort((a, b) => a.date.localeCompare(b.date))
+    return sorted[Math.floor(sorted.length / 2)]
+  }
+  const gap = (d: DateChoice) =>
+    Math.min(...done.map((x) => Math.abs(day(x) - day(d))))
+  return [...open].sort((a, b) => gap(b) - gap(a))[0]
 }

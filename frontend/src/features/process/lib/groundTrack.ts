@@ -293,7 +293,7 @@ export function withGps(
 /** Farther than this and a marker is left alone rather than snapped. */
 const MAX_SNAP_M = 50
 
-function metres(aLat: number, aLon: number, bLat: number, bLon: number) {
+function meters(aLat: number, aLon: number, bLat: number, bLon: number) {
   const k = 111_320
   const dy = (aLat - bLat) * k
   const dx = (aLon - bLon) * k * Math.cos((aLat * Math.PI) / 180)
@@ -319,7 +319,7 @@ export function translateMarkings(
     let best: string | null = null
     let bestD = Number.POSITIVE_INFINITY
     for (const p of located) {
-      const d = metres(lat, lon, p.lat, p.lon)
+      const d = meters(lat, lon, p.lat, p.lon)
       if (d < bestD) {
         bestD = d
         best = p.image

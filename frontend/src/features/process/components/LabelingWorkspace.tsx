@@ -69,6 +69,7 @@ import {
 import {
   DEFAULT_PSEUDO,
   decide,
+  evenly,
   type PseudoOptions,
   pseudoLabelSet,
   type QueueItem,
@@ -158,9 +159,11 @@ interface WorkspaceProps {
   onUseTrained?: (m: InferenceModel) => void
   /** Pseudo-label the images from `initial` as soon as the set is loaded. */
   autoPseudo?: boolean
+  /** Changes when the person asks to train (the guide's "Train"). */
+  trainSignal?: number
 }
 
-/** The labelled sets these images already have (one per object, e.g.
+/** The labeled sets these images already have (one per object, e.g.
  *  "flowers", "pods"; made here or by the agent), and which one is open. A
  *  new set is started by naming it. Switching opens that set afresh. */
 export function LabelingWorkspace(outer: WorkspaceProps) {
@@ -202,13 +205,29 @@ export function LabelingWorkspace(outer: WorkspaceProps) {
   })
   const [chosen, setChosen] = useState<string | null>(null)
   const names = sets.data ?? []
+  // Starting from a model's detections: the set of that object ("pods" for
+  // a pod model), never another object's set.
+  const detected = [
+    ...new Set(
+      Object.values(props.initial ?? {}).flatMap((ps) =>
+        ps.map((p) => p.class),
+      ),
+    ),
+  ]
+  const forObject =
+    detected.length === 1
+      ? (names.find((n) =>
+          n.toLowerCase().startsWith(detected[0].toLowerCase()),
+        ) ?? `${detected[0].toLowerCase()}s`)
+      : null
   const current =
     chosen ??
+    forObject ??
     (names.length === 0 || names.includes("default") ? "default" : names[0])
   if (sets.isLoading)
     return (
       <p className="text-muted-foreground flex items-center gap-1 p-2 text-xs">
-        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Finding labelled sets…
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Finding labeled sets…
       </p>
     )
   return (
@@ -222,7 +241,7 @@ export function LabelingWorkspace(outer: WorkspaceProps) {
       />
       {elsewhere && (
         <div className="border-primary/40 bg-primary/5 flex items-center gap-2 rounded-md border px-2 py-1 text-xs">
-          Labelling {elsewhere.images.length} frames of {elsewhere.where}
+          Labeling {elsewhere.images.length} frames of {elsewhere.where}
           {elsewhere.initial ? ", started from the model's detections" : ""}.
           <Button
             size="sm"
@@ -252,6 +271,7 @@ function LabelingSession({
   onClose,
   onUseTrained,
   autoPseudo,
+  trainSignal,
   setName,
   setNames,
   onSetName,
@@ -648,8 +668,33 @@ function LabelingSession({
   const queue = useMemo(() => verifyQueue(set, images), [set, images])
   const hasDetections = Object.values(initial ?? {}).some((p) => p.length > 0)
   const applyPseudo = useCallback(
-    (opts: PseudoOptions) => {
-      const r = pseudoLabelSet(set, initial ?? {}, opts)
+    (opts: PseudoOptions, sample?: number) => {
+      // A sample (the guide's "Check"): a few images not labeled yet, spread
+      // over the run, so the questions stay a few minutes' work.
+      const all = initial ?? {}
+      const names = Object.keys(all).filter((n) => !set.images[n]?.done)
+      // Dense objects (pods) ask many questions per frame: take frames, spread
+      // over the run, until there are about 120 questions (at least 3 frames).
+      let chosenNames = Object.keys(all)
+      if (sample) {
+        const spread = evenly(names, sample)
+        chosenNames = []
+        let asked = 0
+        for (const n of spread) {
+          if (chosenNames.length >= 3 && asked >= 120) break
+          chosenNames.push(n)
+          asked += all[n].filter(
+            (p) =>
+              (p.confidence ?? 0) >= opts.askAt &&
+              (p.confidence ?? 0) < opts.keepAt,
+          ).length
+        }
+      }
+      const r = pseudoLabelSet(
+        set,
+        Object.fromEntries(chosenNames.map((n) => [n, all[n]])),
+        opts,
+      )
       setSet(r.set)
       save.mutate(r.set)
       toast.success(
@@ -663,11 +708,18 @@ function LabelingSession({
     },
     [set, initial, save],
   )
+  // The guide's "Train": save, then open training.
+  const lastSignal = useRef(0)
+  useEffect(() => {
+    if (!trainSignal || trainSignal === lastSignal.current) return
+    lastSignal.current = trainSignal
+    setTrainOpen(true)
+  }, [trainSignal])
   const autoDone = useRef(false)
   useEffect(() => {
     if (!autoPseudo || !loaded || autoDone.current) return
     autoDone.current = true
-    applyPseudo(pseudoOpts)
+    applyPseudo(pseudoOpts, 12)
   }, [autoPseudo, loaded, applyPseudo, pseudoOpts])
   // Answers save in small batches (and on leaving), not on every key.
   const unsaved = useRef(0)
@@ -900,7 +952,7 @@ function LabelingSession({
             className="bg-background h-7 rounded border px-1 text-foreground"
             value={setName}
             data-testid="labeling-set"
-            title="Labelled sets of these images: one per object (flowers, pods…). Pick one, or start a new one."
+            title="Labeled sets of these images: one per object (flowers, pods…). Pick one, or start a new one."
             onChange={(e) => {
               if (
                 dirty &&
@@ -926,7 +978,7 @@ function LabelingSession({
           </select>
         </label>
         <span className="text-muted-foreground">
-          {doneCount} labelled · {kept} kept
+          {doneCount} labeled · {kept} kept
           {proposed ? ` · ${proposed} proposed` : ""}
         </span>
         {busy && (
@@ -1056,7 +1108,7 @@ function LabelingSession({
             Apply
           </Button>
           <span className="text-muted-foreground">
-            Images you labelled by hand are left as they are; boxes you said no
+            Images you labeled by hand are left as they are; boxes you said no
             to are not asked again.
           </span>
         </div>
@@ -1172,7 +1224,7 @@ function LabelingSession({
             className="h-7 px-2"
             disabled={Boolean(busy)}
             onClick={() => void findSimilar()}
-            title={`Propose every object like the examples (F). Examples: every kept ${activeClass || "object"} box on this image, or, with none here yet, those of the latest image you labelled. One is enough to start; a few varied ones find more.`}
+            title={`Propose every object like the examples (F). Examples: every kept ${activeClass || "object"} box on this image, or, with none here yet, those of the latest image you labeled. One is enough to start; a few varied ones find more.`}
             data-testid="labeling-find-similar"
           >
             <Sparkles className="mr-1 h-3.5 w-3.5" /> Find similar
@@ -1385,7 +1437,7 @@ function LabelingSession({
           }}
         >
           {url ? (
-            // m-auto centres the image while it is smaller than the view, and
+            // m-auto centers the image while it is smaller than the view, and
             // lets it scroll from its edge once it is larger.
             <div className="relative m-auto shrink-0">
               <img
@@ -1444,7 +1496,7 @@ function LabelingSession({
               >
                 <title>Labels</title>
                 {anns.map((a) => {
-                  const colour = classColour(a.cls)
+                  const color = classColour(a.cls)
                   const [x1, y1, x2, y2] = a.box.map((v) => v * scale)
                   const isSel = a.id === selected
                   return (
@@ -1475,7 +1527,7 @@ function LabelingSession({
                           points={a.points
                             .map(([px, py]) => `${px * scale},${py * scale}`)
                             .join(" ")}
-                          fill={colour}
+                          fill={color}
                           fillOpacity={a.status === "kept" ? 0.3 : 0.12}
                           stroke="none"
                         />
@@ -1486,7 +1538,7 @@ function LabelingSession({
                         width={x2 - x1}
                         height={y2 - y1}
                         fill="transparent"
-                        stroke={colour}
+                        stroke={color}
                         strokeWidth={isSel ? 3 : 2}
                         strokeDasharray={
                           a.status === "proposed" ? "5 4" : undefined
@@ -1551,12 +1603,12 @@ function LabelingSession({
         data-testid="labeling-help"
       >
         <summary className="text-foreground cursor-pointer font-medium">
-          How labelling works
+          How labeling works
         </summary>
         <ol className="mt-2 list-decimal space-y-1.5 pl-4">
           <li>
             <span className="text-foreground">Class.</span> Pick the class you
-            are labelling (or add one; keys 1–9 switch). Find similar and the
+            are labeling (or add one; keys 1–9 switch). Find similar and the
             examples work per class.
           </li>
           <li>
@@ -1570,7 +1622,7 @@ function LabelingSession({
             angles, light), box one or two of those as well and run it again:
             more varied examples find more. With no example on this image yet,
             it uses the kept boxes of the class from the latest image you
-            labelled. The button shows which it will use.
+            labeled. The button shows which it will use.
           </li>
           <li>
             <span className="text-foreground">Review.</span> Proposals are

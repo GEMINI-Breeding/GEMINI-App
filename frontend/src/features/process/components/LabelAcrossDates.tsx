@@ -1,12 +1,11 @@
 /**
- * LabelAcrossDates — guides the person through labelling the same objects on
+ * LabelAcrossDates — guides the person through labeling the same objects on
  * the experiment's other dates (and, to test how far a model carries, other
  * experiments with the same crop), so a model trained from the set holds up
  * in other light and growth stages.
  *
- * For each date it shows how much of the set is labelled there. "Label N
- * frames" picks N of that date's plot images spread over their brightness
- * (dull and bright frames both), takes a model's detections on them as
+ * For each date it shows how much of the set is labeled there. "Label N
+ * frames" picks N of that date's plot images spread over their brightness, takes a model's detections on them as
  * pseudo-labels when that date has a predictions file, and opens them here:
  * the confident detections are labels already, the uncertain ones are yes /
  * no questions (Quick verify).
@@ -24,21 +23,29 @@ import {
   labelSetDirectory,
 } from "@/features/process/lib/labelSet"
 import {
+  type DateChoice,
+  describeDifference,
   evenly,
   type ImageScope,
+  type ImageStats,
   imageScope,
   imagesPrefix,
+  meanStats,
+  novelty,
   type Prediction,
   pickByLight,
   predictionsByImage,
+  statsOf,
+  suggestNext,
 } from "@/features/process/lib/pseudoLabels"
 import { useAllRuns } from "@/features/process/lib/runStore"
 import { getToken } from "@/lib/auth"
 
 const IMAGE = /\.(png|jpe?g|tiff?)$/i
 
-/** Mean brightness (0-255) of an image, from a small thumbnail. */
-async function brightness(objectName: string): Promise<number> {
+/** What a frame looks like (brightness, contrast, color, glare, shadow,
+ *  green), from a small thumbnail. */
+async function thumbStats(objectName: string): Promise<ImageStats> {
   const r = await fetch(
     apiUrl(`/api/files/thumbnail/gemini/${objectName}?size=48`),
     { headers: { Authorization: `Bearer ${getToken()}` } },
@@ -49,14 +56,14 @@ async function brightness(objectName: string): Promise<number> {
   c.width = bmp.width
   c.height = bmp.height
   const g = c.getContext("2d")
-  if (!g) return 128
+  if (!g) throw new Error("no canvas")
   g.drawImage(bmp, 0, 0)
-  const d = g.getImageData(0, 0, c.width, c.height).data
-  let sum = 0
-  for (let i = 0; i < d.length; i += 4)
-    sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]
-  return sum / Math.max(1, d.length / 4)
+  return statsOf(g.getImageData(0, 0, c.width, c.height).data)
 }
+
+/** Mean brightness of a frame (to spread the frames picked on one date). */
+const brightness = async (objectName: string) =>
+  (await thumbStats(objectName)).brightness
 
 async function listNames(prefix: string): Promise<string[]> {
   const res = (await FilesService.apiFilesListFilePathListFiles({
@@ -93,7 +100,7 @@ export function LabelAcrossDates({
 }) {
   const here = imageScope(currentImage)
   const runs = useAllRuns()
-  // Open while few dates are labelled (the guidance matters then); a click away after.
+  // Open while few dates are labeled (the guidance matters then); a click away after.
   const [openChoice, setOpen] = useState<boolean | null>(null)
   const [count, setCount] = useState(8)
   const [busy, setBusy] = useState<string | null>(null)
@@ -189,12 +196,55 @@ export function LabelAcrossDates({
             .filter((n) => n.endsWith(".json"))
         : [],
   })
+  // What each date's frames look like: statistics of a few of them.
+  const light = useQuery({
+    queryKey: ["label-across-light", scopes.mine.map(imagesPrefix).join("|")],
+    enabled: Boolean(here) && scopes.mine.length > 0,
+    staleTime: 30 * 60_000,
+    queryFn: async () => {
+      const out: Record<string, ImageStats> = {}
+      for (const s of scopes.mine) {
+        try {
+          const names = (await listNames(imagesPrefix(s))).filter((n) =>
+            IMAGE.test(n),
+          )
+          const b = await Promise.all(
+            evenly(names, 4).map((n) => thumbStats(n).catch(() => null)),
+          )
+          const m = meanStats(b.filter((x): x is ImageStats => x !== null))
+          if (m) out[imagesPrefix(s)] = m
+        } catch {
+          // a date without images: no light shown
+        }
+      }
+      return out
+    },
+  })
+  const [picked, setPicked] = useState<string | null>(null)
   const guess =
     (files.data ?? []).find((f) =>
       f.toLowerCase().includes(setName.toLowerCase().replace(/s$/, "")),
     ) ?? ""
   const [model, setModel] = useState<string | null>(null)
   const chosenFile = model ?? guess
+  // Which dates the chosen model has detections on (its predictions file).
+  const withDetections = useQuery({
+    queryKey: ["label-across-has", chosenFile, scopes.mine.length],
+    enabled: Boolean(here) && scopes.mine.length > 0,
+    staleTime: 10 * 60_000,
+    queryFn: async () => {
+      const f = chosenFile
+      const out: Record<string, boolean> = {}
+      if (!f) return out
+      await Promise.all(
+        scopes.mine.map(async (s) => {
+          const names = await listNames(predictionsPrefix(s)).catch(() => [])
+          out[imagesPrefix(s)] = names.some((n) => n.endsWith(`/${f}`))
+        }),
+      )
+      return out
+    },
+  })
 
   if (!here) return null
 
@@ -247,56 +297,10 @@ export function LabelAcrossDates({
     }
   }
 
-  const row = (s: ImageScope) => {
-    const key = imagesPrefix(s)
-    const st = status.data?.[key]
-    const isHere = key === imagesPrefix(here)
-    return (
-      <li
-        key={key}
-        className="flex items-center gap-2"
-        data-testid="across-date"
-      >
-        <span className={`w-44 truncate ${isHere ? "font-medium" : ""}`}>
-          {s.experiment !== here.experiment ? `${s.experiment} · ` : ""}
-          {s.date}
-          {isHere ? " (open)" : ""}
-        </span>
-        <span className="text-muted-foreground w-40">
-          {st
-            ? st.done || st.open
-              ? [
-                  st.done ? `${st.done} labelled` : "",
-                  st.open ? `${st.open} to verify` : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
-              : "not labelled"
-            : "…"}
-        </span>
-        {!isHere && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 px-2 text-xs"
-            disabled={busy !== null}
-            onClick={() => void label(s)}
-            data-testid="across-label"
-          >
-            {busy === key ? (
-              <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-            ) : null}
-            {st?.done ? `Label ${count} more` : `Label ${count} frames`}
-          </Button>
-        )}
-      </li>
-    )
-  }
-
-  const labelled = scopes.mine.filter(
+  const labeled = scopes.mine.filter(
     (s) => (status.data?.[imagesPrefix(s)]?.done ?? 0) > 0,
   ).length
-  const open = openChoice ?? labelled < 3
+  const open = openChoice ?? labeled < 3
 
   return (
     <div
@@ -314,80 +318,293 @@ export function LabelAcrossDates({
           <ChevronRight className="h-3.5 w-3.5" />
         )}
         <Sun className="h-3.5 w-3.5 text-amber-500" />
-        Other dates · {labelled} of {scopes.mine.length} labelled
+        Other dates · {labeled} of {scopes.mine.length} labeled
         <span className="text-muted-foreground ml-2 font-normal">
           A model learns to ignore the light only from labels taken in many
           lights.
         </span>
       </button>
       {open && (
-        <div className="mt-2 space-y-2">
-          <ol className="text-muted-foreground list-decimal space-y-0.5 pl-5">
-            <li>
-              Label a few frames on each date, dull and sunny days alike: the
-              frames are picked across each date&rsquo;s brightness.
-            </li>
-            <li>
-              With a model&rsquo;s detections, the confident ones are labels
-              already; answer the uncertain ones in <b>Quick verify</b>.
-            </li>
-            <li>
-              <b>Train</b> a new version from your current model, with{" "}
-              <i>Even out the light</i> on, and hold out one or two dates to see
-              how it does on days it has not seen.
-            </li>
-          </ol>
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-1">
-              Frames per date
-              <select
-                className="bg-background h-6 rounded border px-1"
-                value={count}
-                onChange={(e) => setCount(Number(e.target.value))}
-              >
-                {[4, 8, 12, 16, 24].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center gap-1">
-              Start from detections of
-              <select
-                className="bg-background h-6 max-w-64 rounded border px-1"
-                value={chosenFile}
-                onChange={(e) => setModel(e.target.value)}
-                data-testid="across-model"
-              >
-                <option value="">no model (label by hand)</option>
-                {(files.data ?? []).map((f) => (
-                  <option key={f} value={f}>
-                    {f.replace(/-v\d+\.json$/, "").replace(/\.json$/, "")}
-                  </option>
-                ))}
-              </select>
-            </label>
+        <SeasonStrip
+          here={here}
+          scopes={scopes}
+          status={status.data}
+          light={light.data}
+          hasDetections={model === "" ? undefined : withDetections.data}
+          picked={picked}
+          onPick={setPicked}
+          busy={busy}
+          count={count}
+          onCount={setCount}
+          files={files.data ?? []}
+          chosenFile={chosenFile}
+          onFile={setModel}
+          others={others}
+          onOthers={() => setOthers((v) => !v)}
+          onLabel={(s) => void label(s)}
+        />
+      )}
+    </div>
+  )
+}
+
+const fmtDate = (d: string) => {
+  const t = new Date(`${d}T12:00:00`)
+  return Number.isNaN(t.getTime())
+    ? d
+    : t.toLocaleDateString(undefined, { day: "numeric", month: "short" })
+}
+
+/** The season as a line of dates: green labeled, amber with questions to
+ *  answer, gray not yet; a sun or a cloud for the day's light. One date is
+ *  suggested next (the light the labels lack, far from labeled days);
+ *  clicking any date offers to label it. */
+function SeasonStrip({
+  here,
+  scopes,
+  status,
+  light,
+  hasDetections,
+  picked,
+  onPick,
+  busy,
+  count,
+  onCount,
+  files,
+  chosenFile,
+  onFile,
+  others,
+  onOthers,
+  onLabel,
+}: {
+  here: ImageScope
+  scopes: { mine: ImageScope[]; theirs: ImageScope[] }
+  status?: Record<string, { done: number; open: number }>
+  light?: Record<string, ImageStats>
+  /** Dates the chosen model has detections on (suggestions keep to them). */
+  hasDetections?: Record<string, boolean>
+  picked: string | null
+  onPick: (k: string | null) => void
+  busy: string | null
+  count: number
+  onCount: (n: number) => void
+  files: string[]
+  chosenFile: string
+  onFile: (f: string) => void
+  others: boolean
+  onOthers: () => void
+  onLabel: (s: ImageScope) => void
+}) {
+  const hereKey = imagesPrefix(here)
+  const choices: DateChoice[] = scopes.mine.map((s) => ({
+    key: imagesPrefix(s),
+    date: s.date,
+    labeled:
+      (status?.[imagesPrefix(s)]?.done ?? 0) > 0 || imagesPrefix(s) === hereKey,
+    stats: light?.[imagesPrefix(s)],
+  }))
+  // Suggest only dates where the model finds the object (no pods in June).
+  const found = hasDetections && Object.values(hasDetections).some(Boolean)
+  const next = suggestNext(
+    found
+      ? choices.filter((c) => c.labeled || hasDetections?.[c.key])
+      : choices,
+  )
+  const byKey = new Map(scopes.mine.map((s) => [imagesPrefix(s), s]))
+  const t = (d: string) => Date.parse(d)
+  const t0 = Math.min(...scopes.mine.map((s) => t(s.date)))
+  const t1 = Math.max(...scopes.mine.map((s) => t(s.date)))
+  const pos = (d: string) => (t1 > t0 ? ((t(d) - t0) / (t1 - t0)) * 100 : 50)
+  const focus = picked
+    ? byKey.get(picked)
+    : next
+      ? byKey.get(next.key)
+      : undefined
+  const focusChoice = focus
+    ? choices.find((c) => c.key === imagesPrefix(focus))
+    : undefined
+  const focusSt = focus ? status?.[imagesPrefix(focus)] : undefined
+  // How unlike the labeled dates each date's frames look, and why.
+  const nov = novelty(choices)
+  const top = Math.max(1e-9, ...[...nov.values()].map((v) => v.score))
+  const focusNov = focusChoice ? nov.get(focusChoice.key) : undefined
+  const why = focusNov?.differs.length
+    ? describeDifference(focusNov.differs)
+    : ""
+  return (
+    <div className="mt-2 space-y-3" data-testid="season-strip">
+      <div className="relative mx-3 h-14">
+        <div className="bg-border absolute top-5 right-0 left-0 h-0.5" />
+        {choices.map((c, i) => {
+          const prev = choices[i - 1]
+          const crowded = prev ? pos(c.date) - pos(prev.date) < 5 : false
+          const st = status?.[c.key]
+          const isHere = c.key === hereKey
+          const color = isHere
+            ? "bg-primary border-primary"
+            : (st?.done ?? 0) > 0
+              ? "bg-green-600 border-green-600"
+              : (st?.open ?? 0) > 0
+                ? "bg-amber-500 border-amber-500"
+                : "bg-background border-muted-foreground/50"
+          const n = nov.get(c.key)
+          // Unlabelled dates whose frames look unlike the labeled ones.
+          const stands = !c.labeled && n ? n.score / top : 0
+          const isNext = next?.key === c.key
+          const isFocus = focus && imagesPrefix(focus) === c.key
+          return (
+            <button
+              key={c.key}
+              type="button"
+              className="absolute flex -translate-x-1/2 flex-col items-center"
+              style={{ left: `${pos(c.date)}%` }}
+              onClick={() => onPick(c.key)}
+              title={`${c.date}${isHere ? " (open)" : ""}`}
+              data-testid="season-date"
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-full bg-amber-400"
+                style={{ opacity: stands >= 0.5 ? stands : 0 }}
+                title={
+                  n?.differs.length
+                    ? `Its frames look different: ${describeDifference(n.differs)} than the labeled days`
+                    : undefined
+                }
+              />
+              <span
+                className={`mt-0.5 h-3.5 w-3.5 rounded-full border-2 ${color} ${
+                  isFocus ? "ring-primary ring-2 ring-offset-1" : ""
+                } ${isNext && !isFocus ? "animate-pulse" : ""}`}
+              />
+              <span className="text-muted-foreground mt-0.5 whitespace-nowrap text-[10px]">
+                {crowded && !isFocus ? "" : fmtDate(c.date)}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      <div className="text-muted-foreground flex flex-wrap items-center gap-3 text-[11px]">
+        <span className="flex items-center gap-1">
+          <span className="bg-green-600 h-2 w-2 rounded-full" /> labeled
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="bg-amber-500 h-2 w-2 rounded-full" /> to check
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="border-muted-foreground/50 h-2 w-2 rounded-full border" />{" "}
+          not yet
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-amber-400" /> frames look
+          unlike the labeled days
+        </span>
+      </div>
+
+      {focus && imagesPrefix(focus) !== hereKey ? (
+        <div
+          className="bg-background flex flex-wrap items-center gap-3 rounded-md border p-2"
+          data-testid="season-focus"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="font-medium">
+              {!picked && next ? "Suggested next: " : ""}
+              {fmtDate(focus.date)}
+              {why ? ` · ${why} than the labeled days` : ""}
+            </p>
+            <p className="text-muted-foreground">
+              {focusSt?.done
+                ? `${focusSt.done} frames labeled here${focusSt.open ? `, ${focusSt.open} detections to check` : ""}.`
+                : focusSt?.open
+                  ? `${focusSt.open} detections to check.`
+                  : !picked && next
+                    ? "Its frames look the least like any labeled day (brightness, contrast, color, glare, shadow, green): labels here teach the model what it has not seen."
+                    : "Nothing labeled here yet."}
+            </p>
           </div>
-          <ul className="space-y-1">{scopes.mine.map(row)}</ul>
-          {scopes.theirs.length > 0 && (
-            <div>
-              <button
-                type="button"
-                className="text-muted-foreground flex items-center gap-1 hover:text-foreground"
-                onClick={() => setOthers((v) => !v)}
-              >
-                {others ? (
-                  <ChevronDown className="h-3 w-3" />
-                ) : (
-                  <ChevronRight className="h-3 w-3" />
-                )}
-                Other experiments with {here.crop} ({scopes.theirs.length}{" "}
-                flights): to test whether the model carries over
-              </button>
-              {others && (
-                <ul className="mt-1 space-y-1">{scopes.theirs.map(row)}</ul>
-              )}
+          <Button
+            size="sm"
+            className="h-8"
+            disabled={busy !== null}
+            onClick={() => onLabel(focus)}
+            data-testid="across-label"
+          >
+            {busy === imagesPrefix(focus) && (
+              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+            )}
+            Label {count} frames of {fmtDate(focus.date)}
+          </Button>
+        </div>
+      ) : (
+        <p className="text-muted-foreground">
+          {next
+            ? "Pick a date on the line to label a few of its frames."
+            : "Every date has labels: train a new version."}
+        </p>
+      )}
+
+      <details className="text-muted-foreground">
+        <summary className="cursor-pointer">How frames are picked</summary>
+        <div className="mt-1 flex flex-wrap items-center gap-3">
+          <span>
+            {count} frames per date, spread over its brightness, starting from
+            the detections of
+          </span>
+          <select
+            className="bg-background h-6 max-w-64 rounded border px-1 text-foreground"
+            value={chosenFile}
+            onChange={(e) => onFile(e.target.value)}
+            data-testid="across-model"
+          >
+            <option value="">no model (label by hand)</option>
+            {files.map((f) => (
+              <option key={f} value={f}>
+                {f.replace(/-v\d+\.json$/, "").replace(/\.json$/, "")}
+              </option>
+            ))}
+          </select>
+          <select
+            className="bg-background h-6 rounded border px-1 text-foreground"
+            value={count}
+            onChange={(e) => onCount(Number(e.target.value))}
+            aria-label="Frames per date"
+          >
+            {[4, 8, 12, 16, 24].map((n) => (
+              <option key={n} value={n}>
+                {n} frames
+              </option>
+            ))}
+          </select>
+        </div>
+      </details>
+
+      {scopes.theirs.length > 0 && (
+        <div>
+          <button
+            type="button"
+            className="text-muted-foreground flex items-center gap-1 hover:text-foreground"
+            onClick={onOthers}
+          >
+            {others ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+            Test on other experiments with {here.crop} ({scopes.theirs.length})
+          </button>
+          {others && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {scopes.theirs.map((s) => (
+                <Button
+                  key={imagesPrefix(s)}
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-xs"
+                  disabled={busy !== null}
+                  onClick={() => onLabel(s)}
+                >
+                  {s.experiment} · {fmtDate(s.date)}
+                </Button>
+              ))}
             </div>
           )}
         </div>

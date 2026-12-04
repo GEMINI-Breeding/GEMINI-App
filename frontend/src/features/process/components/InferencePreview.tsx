@@ -93,13 +93,13 @@ export function busiestWindow(
   const boxes = preds.filter(hasBox)
   if (!boxes.length || w === h) return [(w - side) / 2, (h - side) / 2, side]
   const along = w > h
-  const centres = boxes.map((p) => (along ? p.x : p.y))
+  const centers = boxes.map((p) => (along ? p.x : p.y))
   const span = along ? w : h
   let best = (span - side) / 2
   let bestN = -1
   const step = Math.max(1, side / 8)
   for (let s = 0; s <= span - side; s += step) {
-    const k = centres.filter((c) => c >= s && c < s + side).length
+    const k = centers.filter((c) => c >= s && c < s + side).length
     if (k > bestN) {
       bestN = k
       best = s

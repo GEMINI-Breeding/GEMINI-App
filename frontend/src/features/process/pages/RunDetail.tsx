@@ -662,7 +662,7 @@ function StepRow(props: StepRowProps) {
   const isActive = status === "running"
   const isInteractive = step.kind === "interactive" || step.kind === "optional"
   // "unavailable" is deliberately absent: there is nothing to run, and
-  // offering a button that silently does nothing is the behaviour this
+  // offering a button that silently does nothing is the behavior this
   // status exists to remove.
   const canRun =
     (status === "ready" || status === "completed" || status === "failed") &&
@@ -1098,7 +1098,7 @@ function DatasetMultiSelect({
   available: string[]
   selected: string[]
   onChange: (next: string[]) => void
-  /** Short id → "run 2 · drought", for batches labelled at upload. */
+  /** Short id → "run 2 · drought", for batches labeled at upload. */
   labels?: Record<string, string>
 }) {
   if (available.length <= 1) {
@@ -1757,7 +1757,7 @@ export function RunDetail() {
   const hasOrtho =
     pipeline?.type !== "ground" &&
     buildOrthoVersions(run, scope, orthoFiles).length > 0
-  // This run's raw-frame plot images (a labelled run of the day has its own folder).
+  // This run's raw-frame plot images (a labeled run of the day has its own folder).
   const framesManifest = scope
     ? `${plotFramesPrefix(scope, run?.uploadScope?.batchLabel)}manifest.json`
     : ""
@@ -2612,11 +2612,11 @@ export function RunDetail() {
       }
 
       // A date flown in parts (one flight per treatment): one job per
-      // treatment's orthomosaic, each with the plots nearest its centre
+      // treatment's orthomosaic, each with the plots nearest its center
       // and its own elevation model for plant height.
       const parts = treatmentParts
       if (parts.length > 1) {
-        const centres = await Promise.all(
+        const centers = await Promise.all(
           parts.map(async ({ o }) => {
             const url = `s3://${DEFAULT_BUCKET}/${o.cogPath ?? o.path}`
             const res = await fetch(
@@ -2632,7 +2632,7 @@ export function RunDetail() {
             return tj.bounds
           }),
         )
-        const groups = assignCovering(fc.features as GeoJSON.Feature[], centres)
+        const groups = assignCovering(fc.features as GeoJSON.Feature[], centers)
         const inputs = []
         for (let i = 0; i < parts.length; i++) {
           const { t, o } = parts[i]

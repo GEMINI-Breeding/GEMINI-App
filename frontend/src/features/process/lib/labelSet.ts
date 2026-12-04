@@ -1,10 +1,10 @@
 /**
- * A labelled set: objects the person drew or confirmed on plot images, for
+ * A labeled set: objects the person drew or confirmed on plot images, for
  * training or fine-tuning a model later. Kept as versions next to the plot
  * images (…/labels/{name}), exported as COCO JSON.
  */
 
-/** One labelled object. Coordinates in image pixels. */
+/** One labeled object. Coordinates in image pixels. */
 export interface Ann {
   id: string
   cls: string
@@ -25,10 +25,10 @@ export interface LabelledImage {
   width: number
   height: number
   annotations: Ann[]
-  /** The person has looked at this image and saved it, or (pseudo-labelled)
+  /** The person has looked at this image and saved it, or (pseudo-labeled)
    *  every question on it is answered. */
   done: boolean
-  /** Labelled from a model's detections (pseudo-labels), not by hand. */
+  /** Labeled from a model's detections (pseudo-labels), not by hand. */
   pseudo?: boolean
   /** Boxes the person said no to: not proposed again. */
   rejected?: [number, number, number, number][]
@@ -41,7 +41,7 @@ export interface LabelSet {
 
 export const newId = () => Math.random().toString(36).slice(2, 10)
 
-/** The app's prediction shape (centre + size) → a box annotation. */
+/** The app's prediction shape (center + size) → a box annotation. */
 export function fromPrediction(
   p: {
     class: string
@@ -100,7 +100,7 @@ export function newProposals(existing: Ann[], proposed: Ann[]): Ann[] {
 }
 
 /** COCO JSON of the kept objects on the images the person saved (and on
- *  pseudo-labelled images, with their open questions as ignore boxes). */
+ *  pseudo-labeled images, with their open questions as ignore boxes). */
 export function toCoco(set: LabelSet): object {
   const categories = set.classes.map((name, i) => ({ id: i + 1, name }))
   const catId = new Map(set.classes.map((c, i) => [c, i + 1]))
@@ -109,7 +109,7 @@ export function toCoco(set: LabelSet): object {
   let imgId = 0
   let annId = 0
   for (const [path, img] of Object.entries(set.images)) {
-    // Pseudo-labelled images train before every question is answered: the
+    // Pseudo-labeled images train before every question is answered: the
     // open questions go as "ignore" boxes (their tiles are left out).
     if (!img.done && !img.pseudo) continue
     imgId += 1

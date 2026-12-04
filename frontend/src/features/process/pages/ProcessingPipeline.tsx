@@ -54,10 +54,8 @@ import {
   newCropRule,
 } from "@/features/process/components/CropRuleList"
 import { EdgeCropTool } from "@/features/process/components/EdgeCropTool"
-import {
-  InferenceModelEditor,
-  ReuseModelPicker,
-} from "@/features/process/components/InferenceModelEditor"
+import { ReuseModelPicker } from "@/features/process/components/InferenceModelEditor"
+import { InferenceModelList } from "@/features/process/components/InferenceModelList"
 import {
   emptyModel,
   type InferenceModel,
@@ -265,6 +263,8 @@ export function ProcessingPipeline() {
   }))
   const [aerialConfig, setAerialConfig] = useState(AERIAL_DEFAULT_CONFIG)
   const [models, setModels] = useState<InferenceModel[]>([emptyModel()])
+  // The model open for editing in the list (one at a time).
+  const [openModel, setOpenModel] = useState<number | null>(null)
   const configuredModels = models.filter((m) => modelKey(m))
   const knownModels = useKnownModels()
   // A picked model fills an untouched blank entry, or is added below.
@@ -932,30 +932,21 @@ export function ProcessingPipeline() {
                 </p>
 
                 <div className="space-y-3">
-                  {models.map((model, idx) => (
-                    <InferenceModelEditor
-                      key={idx}
-                      index={idx}
-                      model={model}
-                      onChange={(next) =>
-                        setModels((prev) =>
-                          prev.map((m, i) => (i === idx ? next : m)),
-                        )
-                      }
-                      onRemove={() =>
-                        setModels((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      canRemove={models.length > 1}
-                    />
-                  ))}
+                  <InferenceModelList
+                    models={models}
+                    onChange={setModels}
+                    open={openModel}
+                    onOpen={setOpenModel}
+                  />
 
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() =>
+                      onClick={() => {
                         setModels((prev) => [...prev, emptyModel()])
-                      }
+                        setOpenModel(models.length)
+                      }}
                     >
                       <Plus className="mr-1 h-4 w-4" />
                       Add Model
