@@ -32,6 +32,23 @@ export interface LabelledImage {
   pseudo?: boolean
   /** Boxes the person said no to: not proposed again. */
   rejected?: [number, number, number, number][]
+  /** Every object on the image is marked: the person looked at the whole
+   *  image (and drew what the model missed). Only then can its unmarked
+   *  parts train as background; on other images a missed object would
+   *  teach the model to miss it. */
+  complete?: boolean
+}
+
+/** Every object marked: checked for missed objects, or (sets saved before
+ *  this flag) saved by hand. */
+export function isComplete(img: LabelledImage | undefined): boolean {
+  if (!img) return false
+  return Boolean(img.complete) || (img.done && !img.pseudo)
+}
+
+/** Pseudo-labeled images nobody has checked for missed objects yet. */
+export function needsMissedCheck(img: LabelledImage | undefined): boolean {
+  return Boolean(img?.pseudo) && !isComplete(img)
 }
 
 export interface LabelSet {
@@ -104,7 +121,10 @@ export function newProposals(existing: Ann[], proposed: Ann[]): Ann[] {
 
 /** COCO JSON of the kept objects on the images the person saved (and on
  *  pseudo-labeled images, with their open questions as ignore boxes). */
-export function toCoco(set: LabelSet): object {
+export function toCoco(
+  set: LabelSet,
+  opts: { completeOnly?: boolean } = {},
+): object {
   const categories = set.classes.map((name, i) => ({ id: i + 1, name }))
   const catId = new Map(set.classes.map((c, i) => [c, i + 1]))
   const images: object[] = []
@@ -115,6 +135,7 @@ export function toCoco(set: LabelSet): object {
     // Pseudo-labeled images train before every question is answered: the
     // open questions go as "ignore" boxes (their tiles are left out).
     if (!img.done && !img.pseudo) continue
+    if (opts.completeOnly && !isComplete(img)) continue
     imgId += 1
     images.push({
       id: imgId,

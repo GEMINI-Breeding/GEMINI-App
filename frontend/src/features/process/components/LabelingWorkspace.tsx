@@ -61,8 +61,10 @@ import { useUploadedWeights } from "@/features/process/lib/knownModels"
 import {
   type Ann,
   fromPrediction,
+  isComplete,
   type LabelSet,
   labelSetDirectory,
+  needsMissedCheck,
   newId,
   newProposals,
   toCoco,
@@ -657,18 +659,48 @@ function LabelingSession({
       fail(e instanceof Error ? e.message : "Could not save labels"),
   })
 
+  // Missed check: the pseudo-labeled images, one by one, whole, for the
+  // objects the model missed (drawn by hand) before "All marked".
+  const [missedMode, setMissedMode] = useState(false)
+  const missedList = useMemo(
+    () => images.filter((p) => needsMissedCheck(set.images[p])),
+    [images, set],
+  )
   const markDoneAndGo = (d: number) => {
     let next = set
     if (img) {
+      // Moving on from an image is saying it is fully marked (going back
+      // is not).
+      const complete = d > 0 ? true : img.complete
       next = {
         ...set,
-        images: { ...set.images, [image]: { ...img, done: true } },
+        images: { ...set.images, [image]: { ...img, done: true, complete } },
       }
       setSet(next)
     }
     if (dirty || img) save.mutate(next)
     setSelected(null)
+    if (missedMode && d > 0) {
+      const rest = images.filter(
+        (p) => p !== image && needsMissedCheck(next.images[p]),
+      )
+      if (!rest.length) {
+        setMissedMode(false)
+        toast.success("Every checked image is fully marked")
+        return
+      }
+      const after = rest.find((p) => images.indexOf(p) > idx) ?? rest[0]
+      setIdx(images.indexOf(after))
+      return
+    }
     setIdx((i) => Math.max(0, Math.min(images.length - 1, i + d)))
+  }
+  const startMissedCheck = () => {
+    const first =
+      missedList.find((p) => images.indexOf(p) >= idx) ?? missedList[0]
+    if (!first) return
+    setMissedMode(true)
+    setIdx(images.indexOf(first))
   }
 
   const queue = useMemo(() => verifyQueue(set, images), [set, images])
@@ -755,7 +787,19 @@ function LabelingSession({
       return s
     })
     setVerifying(false)
+    // Next: the objects the model missed, on the same images.
+    setMissedMode(true)
   }, [save])
+  // Missed mode with nothing left to check, or on an image that needs no
+  // check: go to the first one that does, or leave the mode.
+  useEffect(() => {
+    if (!missedMode) return
+    if (!missedList.length) {
+      setMissedMode(false)
+      return
+    }
+    if (!missedList.includes(image)) setIdx(images.indexOf(missedList[0]))
+  }, [missedMode, missedList, image, images])
 
   // Keyboard: the whole flow without the mouse leaving the image.
   useEffect(() => {
@@ -1074,6 +1118,22 @@ function LabelingSession({
               <Sparkles className="mr-1 h-3.5 w-3.5" /> Pseudo-label
             </Button>
           )}
+          {missedList.length > 0 && !verifying && (
+            <Button
+              size="sm"
+              variant={missedMode ? "default" : "outline"}
+              className="h-7"
+              onClick={() =>
+                missedMode ? setMissedMode(false) : startMissedCheck()
+              }
+              title="Look at each proposal-labeled image whole and draw a box on every object the model missed; unmarked objects would teach the next model to miss them"
+              data-testid="labeling-missed"
+            >
+              {missedMode
+                ? "Stop missed check"
+                : `Missed check (${missedList.length})`}
+            </Button>
+          )}
           <Button
             size="sm"
             variant={queue.length ? "default" : "outline"}
@@ -1121,6 +1181,37 @@ function LabelingSession({
         </span>
       </div>
       <SavedWhere directory={directory} set={set} />
+      {missedMode && !verifying && (
+        <div
+          className="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs"
+          data-testid="labeling-missed-banner"
+        >
+          <p className="font-medium">
+            Missed check · {missedList.length} image
+            {missedList.length === 1 ? "" : "s"} left
+          </p>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-4">
+            <li>
+              Look over the whole image (zoom with the wheel). Solid boxes are
+              kept labels.
+            </li>
+            <li>
+              Every {activeClass} without a box: draw one (B, then drag). Find
+              similar (F) proposes look-alikes; keep them with Enter.
+            </li>
+            <li>
+              A box on something that is not a {activeClass}: right-click it to
+              drop it.
+            </li>
+            <li>
+              Press → or <span className="font-medium">All marked</span>. A
+              large image opens in parts: → goes through each part first, and
+              after the last one the image counts as complete (it then trains
+              with its background) and the next image to check opens.
+            </li>
+          </ol>
+        </div>
+      )}
 
       {pseudoOpen && (
         <div
@@ -1717,11 +1808,17 @@ function LabelingSession({
           <Button
             size="sm"
             className="h-7"
-            disabled={idx >= images.length - 1}
+            disabled={!missedMode && idx >= images.length - 1}
             onClick={() => markDoneAndGo(1)}
+            data-testid="labeling-next"
           >
-            Save &amp; next <ChevronRight className="ml-1 h-3.5 w-3.5" />
+            {missedMode ? "All marked" : "Save & next"}{" "}
+            <ChevronRight className="ml-1 h-3.5 w-3.5" />
           </Button>
+          <span className="text-muted-foreground">
+            {Object.values(set.images).filter(isComplete).length} of {doneCount}{" "}
+            labeled images fully marked
+          </span>
         </div>
       </div>
       {trainOpen && (

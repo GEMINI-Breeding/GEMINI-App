@@ -13,7 +13,7 @@
  *   unanswered a proposal still waiting for yes / no (masked in training)
  *   rejected   proposals the person said no to (never proposed again)
  */
-import type { LabelSet } from "@/features/process/lib/labelSet"
+import { isComplete, type LabelSet } from "@/features/process/lib/labelSet"
 
 export interface SetScope {
   directory: string
@@ -64,6 +64,8 @@ export interface SourceCounts {
 export interface SetSummary {
   /** Images with labels a model can learn from. */
   images: number
+  /** Of those, fully marked (checked for missed objects, or saved by hand). */
+  complete: number
   /** Objects training uses (drawn + confirmed + autoKept). */
   objects: number
   sources: SourceCounts
@@ -84,9 +86,11 @@ export const emptySources = (): SourceCounts => ({
 export function summarizeSet(set: LabelSet): SetSummary {
   const sources = emptySources()
   let images = 0
+  let complete = 0
   for (const img of Object.values(set.images ?? {})) {
     if (!img.done && !img.pseudo) continue
     images += 1
+    if (isComplete(img)) complete += 1
     sources.rejected += img.rejected?.length ?? 0
     for (const a of img.annotations) {
       if (a.status === "proposed") {
@@ -102,6 +106,7 @@ export function summarizeSet(set: LabelSet): SetSummary {
   const objects = sources.drawn + sources.confirmed + sources.autoKept
   return {
     images,
+    complete,
     objects,
     sources,
     classes: [...(set.classes ?? [])],
@@ -136,6 +141,8 @@ export interface SetFamily {
   parts: SetPart[]
   dates: string[]
   images: number
+  /** Fully marked images (see SetSummary.complete). */
+  complete: number
   objects: number
   sources: SourceCounts
   classes: string[]
@@ -170,6 +177,7 @@ export function groupFamilies(parts: SetPart[]): SetFamily[] {
       parts: list,
       dates: [...new Set(list.map((p) => p.scope.date))],
       images: list.reduce((n, p) => n + p.summary.images, 0),
+      complete: list.reduce((n, p) => n + p.summary.complete, 0),
       objects,
       sources,
       classes: [...new Set(list.flatMap((p) => p.summary.classes))],

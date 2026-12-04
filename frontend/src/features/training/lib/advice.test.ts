@@ -16,6 +16,7 @@ const family = (over: Partial<SetFamily>): SetFamily => ({
   parts: [],
   dates: ["2026-07-27"],
   images: 30,
+  complete: 30,
   objects: 300,
   sources: {
     drawn: 0,
@@ -143,5 +144,16 @@ describe("advice", () => {
       { testFamilies: [tf] },
     )
     expect(a.map((x) => x.id)).toContain("leak")
+  })
+})
+
+describe("missed objects", () => {
+  it("asks for a missed check when most images were never looked at whole", () => {
+    const a = adviseFamily(family({ images: 20, complete: 4 }))
+    expect(a.map((x) => x.id)).toContain("missed")
+  })
+  it("stays quiet once most images are fully marked", () => {
+    const a = adviseFamily(family({ images: 20, complete: 15 }))
+    expect(a.map((x) => x.id)).not.toContain("missed")
   })
 })

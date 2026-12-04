@@ -39,7 +39,15 @@ import {
   useUploadedWeights,
   weightsName,
 } from "@/features/process/lib/knownModels"
-import { type LabelSet, toCoco } from "@/features/process/lib/labelSet"
+import {
+  isComplete,
+  type LabelSet,
+  toCoco,
+} from "@/features/process/lib/labelSet"
+
+/** Fully marked images needed before training on them alone is the default. */
+const COMPLETE_ENOUGH = 10
+
 import { uploadFileChunked } from "@/lib/chunkedUpload"
 
 const BASES = [
@@ -280,7 +288,14 @@ export function TrainModelDialog({
   // This set is held out for testing: it scores models, never trains them.
   const isTest = ownSet.role === "test"
   const set = mergeSets([ownSet, ...joined.map((o) => o.set)])
-  const images = Object.values(set.images).filter((i) => i.done || i.pseudo)
+  const labeled = Object.values(set.images).filter((i) => i.done || i.pseudo)
+  // Only fully marked images (checked for missed objects): on the others an
+  // object nobody marked trains as background. On by default once there
+  // are enough of them.
+  const completeCount = labeled.filter(isComplete).length
+  const [completePick, setCompletePick] = useState<boolean | null>(null)
+  const completeOnly = completePick ?? completeCount >= COMPLETE_ENOUGH
+  const images = completeOnly ? labeled.filter(isComplete) : labeled
   const objects = images.reduce(
     (n, i) => n + i.annotations.filter((a) => a.status === "kept").length,
     0,
@@ -333,7 +348,7 @@ export function TrainModelDialog({
       const stamp = Date.now()
       const safe = name.replace(/[^A-Za-z0-9._-]+/g, "_") || "labels"
       const objectName = `Models/training/sets/${stamp}-${safe}.json`
-      const blob = new Blob([JSON.stringify(toCoco(set))], {
+      const blob = new Blob([JSON.stringify(toCoco(set, { completeOnly }))], {
         type: "application/json",
       })
       await uploadFileChunked({
@@ -462,6 +477,28 @@ export function TrainModelDialog({
                 ? ` Includes ${joined.length} other date${joined.length === 1 ? "" : "s"}.`
                 : ""}
             </p>
+            <label
+              className="flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs"
+              data-testid="train-complete-only"
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={completeOnly}
+                disabled={!completeCount}
+                onChange={(e) => setCompletePick(e.target.checked)}
+              />
+              <span>
+                <span className="font-medium">
+                  Only fully marked images ({completeCount} of {labeled.length})
+                </span>
+                : images checked for missed objects (Missed check, or saved by
+                hand). On the others, an object nobody marked teaches the model
+                to miss it.
+                {completeCount < COMPLETE_ENOUGH &&
+                  ` Run Missed check on a few more images (${COMPLETE_ENOUGH} or more) to train on these alone.`}
+              </span>
+            </label>
             <details
               className="rounded-md border px-2 py-1.5"
               data-testid="train-advanced"

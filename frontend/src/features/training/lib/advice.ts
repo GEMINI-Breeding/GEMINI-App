@@ -53,6 +53,18 @@ export function adviseFamily(f: SetFamily, experimentDates = 0): Advice[] {
         "A model trained mostly on its own detections repeats its mistakes and can drift toward finding only what it already finds. Check some of the sure ones too, or keep fewer without asking.",
       action: { kind: "verify", family: f.key, label: "Check 50 more" },
     })
+  // Images labeled from proposals but never looked at whole: the objects
+  // the model missed on them train as background (false negatives).
+  const unchecked = f.images - f.complete
+  if (f.role !== "test" && f.images >= 5 && unchecked / f.images > 0.5)
+    out.push({
+      id: "missed",
+      level: "warn",
+      title: `${unchecked} of ${f.images} images not checked for missed objects`,
+      detail:
+        "On these, any object the model missed is unmarked and trains as background, so the next model misses it too. Open the set, press Missed check, draw a box on each missed object, then All marked. Training can then use only fully marked images.",
+      action: { kind: "verify", family: f.key, label: "Missed check" },
+    })
   if (f.role !== "test" && f.objects < ENOUGH_OBJECTS)
     out.push({
       id: "few",
