@@ -55,6 +55,7 @@ import {
   QuickVerify,
 } from "@/features/process/components/QuickVerify"
 import { TrainModelDialog } from "@/features/process/components/TrainModelDialog"
+import { useFillHeight } from "@/features/process/components/ZoomableOverlay"
 import type { InferenceModel } from "@/features/process/lib/inferenceModels"
 import { useUploadedWeights } from "@/features/process/lib/knownModels"
 import {
@@ -780,8 +781,10 @@ function LabelingSession({
       else if ((e.key === "Delete" || e.key === "Backspace") && selected) {
         setAnns((a) => a.filter((x) => x.id !== selected))
         setSelected(null)
-      } else if (e.key === "ArrowRight") markDoneAndGo(1)
-      else if (e.key === "ArrowLeft") markDoneAndGo(-1)
+      } else if (e.key === "ArrowRight")
+        parts && chunk < parts.n - 1 ? showChunk(chunk + 1) : markDoneAndGo(1)
+      else if (e.key === "ArrowLeft")
+        parts && chunk > 0 ? showChunk(chunk - 1) : markDoneAndGo(-1)
       else if (e.key === "+" || e.key === "=") zoomTo(scale * 1.5)
       else if (e.key === "-" || e.key === "_") zoomTo(scale / 1.5)
       else if (e.key === "0") zoomTo(null)
@@ -799,6 +802,7 @@ function LabelingSession({
   const url = useAuthedBlobUrl(image ? `gemini/${image}` : null)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const viewRef = useRef<HTMLDivElement | null>(null)
+  const [fillRef, fillHeight] = useFillHeight<HTMLDivElement>(12, 320)
   const [natural, setNatural] = useState<[number, number] | null>(null)
   const [fit, setFit] = useState(1)
   // null: fit the whole image in the view; else image pixels per screen pixel.
@@ -874,6 +878,56 @@ function LabelingSession({
     },
     [fit, scale],
   )
+  // A whole plot is labeled in parts, each filling the view at a zoom where
+  // objects are big enough to box (at least 1:1 and twice the fitted size,
+  // at most 4x): no zooming or scrolling while drawing. ← / → step through
+  // the parts (then to the next image); "Whole plot" shows it fitted.
+  const [chunkMode, setChunkMode] = useState(true)
+  const [chunk, setChunk] = useState(0)
+  const [visited, setVisited] = useState<Set<number>>(new Set())
+  const chunkGrid = useMemo(
+    () =>
+      natural && viewRef.current
+        ? chunkLayout(natural, viewRef.current, fit)
+        : null,
+    [natural, fit],
+  )
+  const parts = chunkMode ? chunkGrid : null
+  const showChunk = useCallback(
+    (i: number) => {
+      const g = chunkGrid
+      const v = viewRef.current
+      if (!g || !v) return
+      const k = Math.max(0, Math.min(g.n - 1, i))
+      setChunk(k)
+      setVisited((cur) => new Set(cur).add(k))
+      setZoom(g.z)
+      const c = k % g.cols
+      const r = Math.floor(k / g.cols)
+      requestAnimationFrame(() => {
+        v.scrollLeft = Math.max(
+          0,
+          c * g.cw * g.z - (v.clientWidth - g.cw * g.z) / 2,
+        )
+        v.scrollTop = Math.max(
+          0,
+          r * g.ch * g.z - (v.clientHeight - g.ch * g.z) / 2,
+        )
+      })
+    },
+    [chunkGrid],
+  )
+  // A new image starts at its first part.
+  const chunkedFor = useRef<string | null>(null)
+  useEffect(() => {
+    // Keyed by the image and its size: the size arrives when it has loaded.
+    const key = `${image}:${natural?.join("x")}:${fit.toFixed(4)}`
+    if (!chunkMode || !chunkGrid || chunkedFor.current === key) return
+    chunkedFor.current = key
+    setVisited(new Set())
+    showChunk(0)
+  }, [chunkMode, chunkGrid, image, natural, fit, showChunk])
+
   // Ctrl/⌘ + wheel (or trackpad pinch) zooms at the pointer; a plain wheel scrolls.
   useEffect(() => {
     const v = viewRef.current
@@ -1406,12 +1460,89 @@ function LabelingSession({
           </span>
         </div>
 
+        {chunkGrid && (
+          <div
+            className="flex flex-wrap items-center gap-2 text-xs"
+            data-testid="labeling-parts"
+          >
+            {parts ? (
+              <>
+                <PartsMap
+                  url={url}
+                  natural={natural}
+                  grid={parts}
+                  current={chunk}
+                  visited={visited}
+                  onPick={showChunk}
+                />
+                <span className="font-medium">
+                  Part {chunk + 1} of {parts.n}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 w-7 p-0"
+                  aria-label="Previous part"
+                  disabled={chunk === 0}
+                  onClick={() => showChunk(chunk - 1)}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 w-7 p-0"
+                  aria-label="Next part"
+                  disabled={chunk >= parts.n - 1}
+                  onClick={() => showChunk(chunk + 1)}
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+                <span className="text-muted-foreground">
+                  Box everything in this part, then → for the next (after the
+                  last, → saves the plot and opens the next one).
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto h-7"
+                  onClick={() => {
+                    setChunkMode(false)
+                    zoomTo(null)
+                  }}
+                >
+                  Whole plot
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7"
+                onClick={() => {
+                  setChunkMode(true)
+                  chunkedFor.current = `${image}:${natural?.join("x")}:${fit.toFixed(4)}`
+                  showChunk(chunk)
+                }}
+                data-testid="labeling-parts-on"
+              >
+                Label in parts ({chunkGrid.n})
+              </Button>
+            )}
+          </div>
+        )}
+
         {/* biome-ignore lint/a11y/noStaticElementInteractions: Space-drag panning; the view also scrolls by keyboard and scrollbars */}
         <div
-          ref={viewRef}
+          ref={(el) => {
+            viewRef.current = el
+            fillRef(el)
+          }}
           className="flex h-[70vh] overflow-auto rounded border bg-black"
           style={{
             cursor: spaceHeld ? (pan.current ? "grabbing" : "grab") : undefined,
+            // To the window's bottom: a part is seen whole without scrolling the page.
+            ...(fillHeight ? { height: fillHeight } : {}),
           }}
           onMouseDownCapture={(e) => {
             if (!spaceHeld || !viewRef.current) return
@@ -1660,6 +1791,104 @@ function LabelingSession({
           boxes (drawn, deleted, kept or dropped); ⇧⌘Z / Ctrl+Y redoes it.
         </p>
       </details>
+    </div>
+  )
+}
+
+interface PartsGrid {
+  /** Zoom (screen px per image px) each part is shown at. */
+  z: number
+  cols: number
+  rows: number
+  /** A part's size in image pixels. */
+  cw: number
+  ch: number
+  n: number
+}
+
+/** How to cut an image into parts that each fill the view at a zoom where
+ *  objects can be boxed: at least 1:1 and twice the fitted size, at most 4x.
+ *  Null when the whole image already shows at three quarters of its size. */
+export function chunkLayout(
+  natural: [number, number],
+  view: { clientWidth: number; clientHeight: number },
+  _fit?: number,
+): PartsGrid | null {
+  const vw = view.clientWidth - 2
+  const vh = view.clientHeight - 2
+  if (vw <= 0 || vh <= 0) return null
+  const fitNow = Math.min(vw / natural[0], vh / natural[1])
+  // Shown at three quarters of its size or more already: no parts needed.
+  if (fitNow >= 0.75) return null
+  const z = Math.min(4, Math.max(2 * fitNow, 1))
+  const cols = Math.max(1, Math.ceil((natural[0] * z) / vw))
+  const rows = Math.max(1, Math.ceil((natural[1] * z) / vh))
+  if (cols * rows <= 1) return null
+  return {
+    z,
+    cols,
+    rows,
+    cw: natural[0] / cols,
+    ch: natural[1] / rows,
+    n: cols * rows,
+  }
+}
+
+/** The whole plot, small, with its parts: the one shown, those seen. */
+function PartsMap({
+  url,
+  natural,
+  grid,
+  current,
+  visited,
+  onPick,
+}: {
+  url: string | null
+  natural: [number, number] | null
+  grid: PartsGrid
+  current: number
+  visited: Set<number>
+  onPick: (i: number) => void
+}) {
+  if (!natural) return null
+  const h = 44
+  const w = Math.max(24, Math.min(220, (h * natural[0]) / natural[1]))
+  const hh = Math.min(h, (w * natural[1]) / natural[0])
+  return (
+    <div
+      className="relative shrink-0 overflow-hidden rounded border bg-black"
+      style={{ width: w, height: hh }}
+      data-testid="labeling-parts-map"
+    >
+      {url && (
+        <img
+          src={url}
+          alt=""
+          className="absolute inset-0 h-full w-full opacity-70"
+          draggable={false}
+        />
+      )}
+      {Array.from({ length: grid.n }, (_, i) => (
+        <button
+          key={i}
+          type="button"
+          aria-label={`Part ${i + 1}`}
+          className={`absolute border ${
+            i === current
+              ? "border-primary bg-primary/30"
+              : visited.has(i)
+                ? "border-white/40 bg-green-500/25"
+                : "border-white/30 hover:bg-white/20"
+          }`}
+          style={{
+            left: `${((i % grid.cols) / grid.cols) * 100}%`,
+            top: `${(Math.floor(i / grid.cols) / grid.rows) * 100}%`,
+            width: `${100 / grid.cols}%`,
+            height: `${100 / grid.rows}%`,
+          }}
+          onClick={() => onPick(i)}
+        />
+      ))}
     </div>
   )
 }

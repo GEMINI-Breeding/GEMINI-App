@@ -34,6 +34,7 @@ import {
 import { recordDate } from "../lib/seasonTraits"
 import { fetchTraitRecords } from "../lib/traitRecords"
 import { AnovaTable } from "./AnovaTable"
+import { GenotypeTrends } from "./GenotypeTrends"
 import { GgeBiplot } from "./GgeBiplot"
 import { HeritabilityPanel } from "./HeritabilityPanel"
 import { SeasonDateTrend, SeasonTable } from "./SeasonViews"
@@ -83,6 +84,7 @@ interface TraitChartsProps {
 export type ChartType =
   | "histogram"
   | "date-trend"
+  | "genotype-trend"
   | "season-table"
   | "forest"
   | "season-trend"
@@ -282,8 +284,10 @@ export function TraitCharts({
   initialChart,
   initialFilters,
 }: TraitChartsProps) {
-  const [chartType, setChartType] = useState<ChartType>(
-    initialChart ?? "date-trend",
+  // The chart picked, else the default: genotypes through the season when
+  // the plots have genotypes, the field's spread per date otherwise.
+  const [chartChoice, setChartType] = useState<ChartType | null>(
+    initialChart ?? null,
   )
   const [groupBy, setGroupBy] = useState<GroupBy>("none")
   const one = (v?: string) => new Set(v ? [v] : [])
@@ -345,6 +349,8 @@ export function TraitCharts({
     () => extractGenotypes(allRecords ?? []).length > 0,
     [allRecords],
   )
+  const chartType: ChartType =
+    chartChoice ?? (hasGenotypes ? "genotype-trend" : "date-trend")
 
   const filtered = useMemo(() => {
     if (!allRecords) return []
@@ -426,7 +432,12 @@ export function TraitCharts({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="date-trend">Through the season</SelectItem>
+              <SelectItem value="genotype-trend" disabled={!hasGenotypes}>
+                Genotypes through the season
+              </SelectItem>
+              <SelectItem value="date-trend">
+                Field through the season
+              </SelectItem>
               <SelectItem value="season-table">Season table</SelectItem>
               <SelectItem value="histogram">Histogram</SelectItem>
               <SelectItem value="forest" disabled={!hasGenotypes}>
@@ -449,6 +460,7 @@ export function TraitCharts({
         {chartType !== "season-trend" &&
           chartType !== "site-trend" &&
           chartType !== "date-trend" &&
+          chartType !== "genotype-trend" &&
           chartType !== "season-table" &&
           chartType !== "spatial" &&
           chartType !== "anova" &&
@@ -546,6 +558,9 @@ export function TraitCharts({
         {filtered.length} of {allRecords.length} records
       </div>
 
+      {chartType === "genotype-trend" && (
+        <GenotypeTrends records={filtered} valueLabel={valueLabel} />
+      )}
       {chartType === "date-trend" && (
         <SeasonDateTrend records={filtered} valueLabel={valueLabel} />
       )}

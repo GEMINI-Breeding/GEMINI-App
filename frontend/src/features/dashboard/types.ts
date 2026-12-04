@@ -162,6 +162,8 @@ export type AnalysisKind =
   | "correlation"
   | "heritability"
   | "field"
+  /** One trait through the season, genotype by genotype. */
+  | "genotypes"
 
 export interface AnalysisConfig {
   kind: AnalysisKind
@@ -179,6 +181,8 @@ export interface AnalysisConfig {
   population?: string | null
   /** For "trend": traits the person chose to hide. */
   hiddenTraits?: string[]
+  /** A small preview (the Home overview's tiles). */
+  compact?: boolean
 }
 
 // ── Widget definitions ─────────────────────────────────────────────────────────

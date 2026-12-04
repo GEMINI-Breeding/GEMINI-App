@@ -233,7 +233,7 @@ export function SingleTrait({
           traitId={traitId}
           traitName={selected.trait_name}
           traitUnits={selected.trait_units ?? undefined}
-          initialChart={(linkedHere && link?.chart) || "date-trend"}
+          initialChart={(linkedHere && link?.chart) || undefined}
           initialFilters={{
             experiment: ctx.experimentName || undefined,
             season: ctx.seasonName || undefined,

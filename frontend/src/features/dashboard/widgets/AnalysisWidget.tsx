@@ -18,8 +18,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
+import { TraitsService } from "@/client"
 import type { TraitRecord } from "@/features/analyze/api"
 import { CorrelationHeatmap } from "@/features/analyze/components/CorrelationHeatmap"
+import { GenotypeTrends } from "@/features/analyze/components/GenotypeTrends"
 import { HeritabilityPanel } from "@/features/analyze/components/HeritabilityPanel"
 import { SpatialHeatmap } from "@/features/analyze/components/SpatialHeatmap"
 import {
@@ -30,6 +32,7 @@ import {
   fetchSpatial,
   type MultivariateRequest,
 } from "@/features/analyze/lib/multivariate"
+import { fetchTraitRecords as fetchPlotRecords } from "@/features/analyze/lib/traitRecords"
 import { CHART_PRIMARY, chartActiveDot, chartTooltip } from "@/lib/chartTheme"
 import { traitLabel } from "@/lib/traitName"
 import { useTraitRecords } from "../hooks/useTraitData"
@@ -514,10 +517,12 @@ function Field({
   if (!q.data) return null
   return (
     <div>
-      <Note>
-        {trait} across the field on {date}. Patches of one colour that follow
-        rows or columns rather than genotypes point to field effects.
-      </Note>
+      {!config.compact && (
+        <Note>
+          {trait} across the field on {date}. Patches of one color that follow
+          rows or columns rather than genotypes point to field effects.
+        </Note>
+      )}
       <SpatialHeatmap response={q.data} />
     </div>
   )
@@ -578,5 +583,63 @@ export function AnalysisWidget({
       )
     case "field":
       return <Field config={config} records={records} />
+    case "genotypes":
+      return <Genotypes config={config} records={records} />
   }
+}
+
+/** One trait's plot records in the config's scope (by the trait's name). */
+export function useScopedTraitRecords(
+  config: AnalysisConfig,
+  trait: string | undefined,
+) {
+  const traits = useQuery({
+    queryKey: ["dash-traits-all"],
+    staleTime: 5 * 60_000,
+    queryFn: () =>
+      TraitsService.apiTraitsAllGetAllTraits({ limit: 500, offset: 0 }),
+  })
+  const id = (
+    traits.data as { id?: unknown; trait_name?: string }[] | undefined
+  )?.find((t) => t.trait_name === trait)?.id
+  return useQuery({
+    queryKey: [
+      "dash-trait-records",
+      String(id ?? ""),
+      config.experiment,
+      config.season,
+      config.site,
+      config.population,
+    ],
+    enabled: Boolean(id),
+    staleTime: 60_000,
+    queryFn: () =>
+      fetchPlotRecords(String(id), {
+        experimentName: config.experiment,
+        seasonName: config.season ?? undefined,
+        siteName: config.site ?? undefined,
+        populationName: config.population ?? undefined,
+      }),
+  })
+}
+
+function Genotypes({
+  config,
+  records,
+}: {
+  config: AnalysisConfig
+  records: TraitRecord[]
+}) {
+  const trait = config.traits[0] ?? traitsOf(records)[0]
+  const q = useScopedTraitRecords(config, trait)
+  if (!trait) return <Note>No traits yet.</Note>
+  if (q.isLoading) return <Waiting />
+  if (q.error) return <Failed error={q.error} />
+  return (
+    <GenotypeTrends
+      records={q.data ?? []}
+      valueLabel={traitLabel(trait)}
+      compact={config.compact}
+    />
+  )
 }

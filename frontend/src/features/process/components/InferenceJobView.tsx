@@ -37,6 +37,7 @@ import {
   useAuthedBlobUrl,
 } from "@/features/process/components/predictionView"
 import { SaveThreshold } from "@/features/process/components/SaveThreshold"
+import { SuggestedThreshold } from "@/features/process/components/SuggestedThreshold"
 import {
   useFillHeight,
   ZoomableOverlay,
@@ -344,6 +345,16 @@ export function InferenceJobView({
             </span>
           ))}
         </div>
+        {!classification && (
+          <SuggestedThreshold
+            weightsPath={
+              (job.parameters as { weights_path?: string } | null)?.weights_path
+            }
+            rows={rows}
+            threshold={threshold}
+            onSet={setThreshold}
+          />
+        )}
         {!classification && recountable(job) && (
           <SaveThreshold job={job} threshold={threshold} inline />
         )}

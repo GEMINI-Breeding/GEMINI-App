@@ -10,7 +10,15 @@ const analyzeSearchSchema = z.object({
   /** Single trait opened from a link: the trait (by name), the chart and the scope.
    *  Coerced: the router reads "2026" in the address as a number. */
   trait: z.coerce.string().optional(),
-  chart: z.enum(["date-trend", "season-table", "histogram"]).optional(),
+  chart: z
+    .enum([
+      "genotype-trend",
+      "date-trend",
+      "season-table",
+      "histogram",
+      "heritability",
+    ])
+    .optional(),
   experiment: z.coerce.string().optional(),
   season: z.coerce.string().optional(),
   site: z.coerce.string().optional(),

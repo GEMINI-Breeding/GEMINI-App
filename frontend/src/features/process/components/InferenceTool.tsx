@@ -70,6 +70,7 @@ import {
   readOverlayLook,
   useAuthedBlobUrl,
 } from "@/features/process/components/predictionView"
+import { useTrainedThresholds } from "@/features/process/components/SuggestedThreshold"
 import { ZoomableOverlay } from "@/features/process/components/ZoomableOverlay"
 import { loadActiveBoundaries } from "@/features/process/lib/activeBoundaries"
 import { groundFramesPlots } from "@/features/process/lib/groundFrames"
@@ -278,6 +279,10 @@ export function InferenceTool({
   const { groups: jobGroups } = useInferenceGroups(run)
   const [activeModelIdx, setActiveModelIdx] = useState(0)
   const activeModel = models[activeModelIdx]
+  // The threshold training chose for this model (its validation labels), if any.
+  const trainedThresholds = useTrainedThresholds(
+    activeModel?.source === "local_weights" ? activeModel.weights_path : null,
+  )
   // Zero-shot labels for the next run only, pre-filled from the pipeline's
   // saved prompt — lets a researcher try prompts without editing the pipeline.
   const [promptOverrides, setPromptOverrides] = useState<
@@ -437,6 +442,11 @@ export function InferenceTool({
             prompt: activePrompt,
           }),
           outputPredictionsPath: outputPath,
+          // Count at the threshold chosen when the model was trained (from
+          // its validation labels), else the worker's default.
+          ...(typeof trainedThresholds.data?.count_threshold === "number"
+            ? { confidenceThreshold: trainedThresholds.data.count_threshold }
+            : {}),
         },
       })
       return result.jobId
