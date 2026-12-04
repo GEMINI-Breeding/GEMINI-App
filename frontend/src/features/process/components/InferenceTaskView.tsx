@@ -11,10 +11,12 @@
  *   3 Improve  train a new version from the checked labels
  *   4 Apply    run the new version on every plot, compare in Analyze
  */
+
+import { useQuery } from "@tanstack/react-query"
 import { Check, Play, Search, Sparkles, Wand2 } from "lucide-react"
 import { useState } from "react"
 
-import type { JobOutput } from "@/client"
+import { type JobOutput, JobsService } from "@/client"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -129,15 +131,41 @@ export function InferenceTaskView({
           },
         ]
       : latest
-  const job =
+  const listed =
     task.mode === "blank"
       ? null
       : (groups
           .flatMap((g) => g.jobs)
           .find((j) => String(j.id) === task.jobId) ?? null)
+  // The opened job itself, not waiting for every job of the run to load
+  // (nor for it to be recorded on the run: proposals made elsewhere).
+  const direct = useQuery({
+    queryKey: ["jobs", task.mode === "blank" ? "" : task.jobId],
+    queryFn: async () =>
+      (await JobsService.apiJobsJobIdGetJob({
+        jobId: task.mode === "blank" ? "" : task.jobId,
+      })) as JobOutput,
+    enabled: task.mode !== "blank" && !listed,
+    staleTime: 30_000,
+  })
+  const job = listed ?? (task.mode === "blank" ? null : (direct.data ?? null))
   const jobName =
-    job && groups.find((g) => g.jobs.some((j) => j.id === job.id))?.name
-  const current = activeStep(openable.length > 0)
+    (job && groups.find((g) => g.jobs.some((j) => j.id === job.id))?.name) ||
+    (job
+      ? String(
+          (job.parameters as { count_label?: string } | null)?.count_label ??
+            "",
+        ) || "this model"
+      : undefined)
+  // Fetched by itself (not among the run's jobs): listed too.
+  const shown =
+    job &&
+    !listed &&
+    isOpenable(job) &&
+    !openable.some((x) => x.job.id === job.id)
+      ? [...openable, { name: jobName ?? "This job", job }]
+      : openable
+  const current = activeStep(shown.length > 0)
   const go = (t: Task) => {
     setTrainSignal(0)
     onTask(t)
@@ -146,7 +174,7 @@ export function InferenceTaskView({
   const act = (n: number) => {
     if (n === 1 || n === 4) return onRunModel()
     if (n === 2) {
-      const from = job ?? openable[0]?.job
+      const from = job ?? shown[0]?.job
       return go(
         from ? { mode: "label", jobId: String(from.id) } : { mode: "blank" },
       )
@@ -178,20 +206,20 @@ export function InferenceTaskView({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {openable.length > 0 && (
+            {shown.length > 0 && (
               <SelectGroup>
                 <SelectLabel className="text-xs">Results</SelectLabel>
-                {openable.map(({ name, job: j }) => (
+                {shown.map(({ name, job: j }) => (
                   <SelectItem key={`view:${j.id}`} value={`view:${j.id}`}>
                     {name}
                   </SelectItem>
                 ))}
               </SelectGroup>
             )}
-            {openable.length > 0 && (
+            {shown.length > 0 && (
               <SelectGroup>
                 <SelectLabel className="text-xs">Check &amp; train</SelectLabel>
-                {openable.map(({ name, job: j }) => (
+                {shown.map(({ name, job: j }) => (
                   <SelectItem key={`label:${j.id}`} value={`label:${j.id}`}>
                     {name}: check its detections
                   </SelectItem>
@@ -220,7 +248,7 @@ export function InferenceTaskView({
         <ol className="grid gap-2 sm:grid-cols-4" data-testid="inference-guide">
           {STEPS.map((s) => {
             const on = s.n === current || (task.mode === "label" && s.n === 3)
-            const done = s.n === 1 && openable.length > 0
+            const done = s.n === 1 && shown.length > 0
             const Icon = done ? Check : s.icon
             return (
               <li
@@ -291,7 +319,11 @@ export function InferenceTaskView({
           onClose={onBack}
         />
       ) : (
-        <p className="text-muted-foreground text-sm">Loading this job…</p>
+        <p className="text-muted-foreground text-sm">
+          {direct.isError
+            ? "This job could not be found. Go back and prepare the date again."
+            : "Loading this job…"}
+        </p>
       )}
     </div>
   )
