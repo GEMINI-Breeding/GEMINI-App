@@ -465,6 +465,7 @@ function Heritability({
   const ok = q.data.panels
     .filter((p) => p.h2 != null)
     .sort((a, b) => (b.h2 ?? 0) - (a.h2 ?? 0))
+  if (config.compact) return <HeritabilityTiles panels={ok} />
   return (
     <div>
       <Note>
@@ -481,6 +482,83 @@ function Heritability({
     </div>
   )
 }
+
+/** Heritability bands, for reading at a glance. */
+export function h2Band(h2: number): { label: string; className: string } {
+  if (h2 >= 0.5)
+    return {
+      label: "high",
+      className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+    }
+  if (h2 >= 0.2)
+    return {
+      label: "moderate",
+      className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    }
+  return { label: "low", className: "bg-muted text-muted-foreground" }
+}
+
+/** One small tile per trait: its heritability as a number, a bar and a
+ *  band (high / moderate / low), the most genetic first. A trait estimated
+ *  in several environments shows its mean over them. */
+function HeritabilityTiles({ panels }: { panels: HPanelLite[] }) {
+  const byTrait = new Map<string, number[]>()
+  for (const p of panels)
+    byTrait.set(p.trait_name, [...(byTrait.get(p.trait_name) ?? []), p.h2 ?? 0])
+  const rows = [...byTrait]
+    .map(([t, v]) => ({
+      t,
+      h2: v.reduce((a, b) => a + b, 0) / v.length,
+      n: v.length,
+    }))
+    .sort((a, b) => b.h2 - a.h2)
+  if (!rows.length)
+    return (
+      <Note>
+        Heritability needs replicated genotypes; none could be estimated here.
+      </Note>
+    )
+  return (
+    <div className="space-y-2" data-testid="h2-tiles">
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+        {rows.map((r) => {
+          const band = h2Band(r.h2)
+          return (
+            <div
+              key={r.t}
+              className={`rounded-md px-2 py-1.5 ${band.className}`}
+              title={`${traitLabel(r.t)}: H² ${r.h2.toFixed(2)} (${band.label})${r.n > 1 ? `, mean of ${r.n} environments` : ""}`}
+            >
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-lg font-semibold tabular-nums leading-tight">
+                  {r.h2.toFixed(2)}
+                </span>
+                <span className="text-[10px] uppercase tracking-wide">
+                  {band.label}
+                </span>
+              </div>
+              <div className="bg-foreground/10 my-1 h-1 rounded">
+                <div
+                  className="h-1 rounded bg-current"
+                  style={{ width: `${Math.max(2, Math.min(1, r.h2) * 100)}%` }}
+                />
+              </div>
+              <p className="truncate text-[11px] text-foreground">
+                {traitLabel(r.t)}
+              </p>
+            </div>
+          )
+        })}
+      </div>
+      <p className="text-muted-foreground text-[11px]">
+        H²: the share of a trait's variation that is genetic. Near 0: mostly
+        field or measurement noise.
+      </p>
+    </div>
+  )
+}
+
+type HPanelLite = { trait_name: string; h2: number | null }
 
 function Field({
   config,

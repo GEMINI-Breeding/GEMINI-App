@@ -14,6 +14,13 @@ import { useMemo, useState } from "react"
 
 import { FilesService, type JobOutput, JobsService } from "@/client"
 import { authHeaders } from "@/components/Common/PlotImage"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { useProcess } from "@/contexts/ProcessContext"
 import { FieldGlance } from "@/features/dashboard/components/FieldGlance"
 import { apiUrl } from "@/features/files/lib/download"
@@ -183,38 +190,107 @@ interface Choice {
   latest: string
 }
 
-function ExperimentCard({
-  c,
-  population,
-  on,
-  traits,
-  dates,
+/**
+ * Experiment, season and site, picked where they are named. Experiments
+ * merged in the app (lib/experimentAlias) are listed once. Changing one
+ * box keeps the others when that combination exists, else takes the
+ * latest one that does.
+ */
+const NO_SITE = "__no_site__"
+
+function ScopeSelect({
+  choices,
+  choice,
   onPick,
 }: {
-  c: Choice
-  population?: string
-  on: boolean
-  traits: number
-  dates: number
-  onPick: () => void
+  choices: Choice[]
+  choice: Choice
+  onPick: (key: string) => void
 }) {
+  const label = (c: Choice) => experimentLabel(c.experiment)
+  const exp = label(choice)
+  const experiments = [...new Set(choices.map(label))].sort((a, b) =>
+    a.localeCompare(b),
+  )
+  const ofExp = choices.filter((c) => label(c) === exp)
+  const seasons = [...new Set(ofExp.map((c) => c.season))].sort().reverse()
+  const sites = [
+    ...new Set(
+      ofExp.filter((c) => c.season === choice.season).map((c) => c.site),
+    ),
+  ].sort()
+  // choices are newest first: the first match is the latest.
+  const pick = (want: { exp?: string; season?: string; site?: string }) => {
+    const e = want.exp ?? exp
+    const pool = choices.filter((c) => label(c) === e)
+    const season = want.season ?? (want.exp ? undefined : choice.season)
+    const site =
+      want.site ?? (want.exp || want.season ? choice.site : undefined)
+    const hit =
+      pool.find((c) => c.season === season && c.site === site) ??
+      pool.find((c) => c.season === season) ??
+      pool.find((c) => c.site === site) ??
+      pool[0]
+    if (hit) onPick(hit.key)
+  }
+  const box = "h-8 w-auto gap-1.5 text-sm"
   return (
-    <button
-      type="button"
-      onClick={onPick}
-      className={`max-w-[16rem] shrink-0 rounded-lg border bg-card px-3 py-1.5 text-left shadow-sm transition ${
-        on ? "ring-primary ring-2" : "hover:ring-primary/50 hover:ring-2"
-      }`}
-      title={`${dates} date${dates === 1 ? "" : "s"} · ${traits} trait${traits === 1 ? "" : "s"} · latest ${fmtDate(c.latest)}`}
-      data-testid="home-experiment"
+    <div
+      className="flex flex-wrap items-center gap-1.5"
+      data-testid="home-scope"
     >
-      <p className="truncate text-sm font-semibold">
-        {experimentLabel(c.experiment)}
-      </p>
-      <p className="text-muted-foreground truncate text-xs">
-        {[c.season, c.site, population].filter(Boolean).join(" · ")}
-      </p>
-    </button>
+      <Select value={exp} onValueChange={(v) => pick({ exp: v })}>
+        <SelectTrigger
+          className={`${box} max-w-[16rem] font-semibold`}
+          data-testid="home-experiment-select"
+          aria-label="Experiment"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {experiments.map((e) => (
+            <SelectItem key={e} value={e}>
+              {e}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select value={choice.season} onValueChange={(v) => pick({ season: v })}>
+        <SelectTrigger
+          className={box}
+          data-testid="home-season-select"
+          aria-label="Season"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {seasons.map((x) => (
+            <SelectItem key={x} value={x}>
+              {x}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select
+        value={choice.site || NO_SITE}
+        onValueChange={(v) => pick({ site: v === NO_SITE ? "" : v })}
+      >
+        <SelectTrigger
+          className={box}
+          data-testid="home-site-select"
+          aria-label="Site"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {sites.map((x) => (
+            <SelectItem key={x || NO_SITE} value={x || NO_SITE}>
+              {x || "(no site)"}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   )
 }
 
@@ -608,53 +684,17 @@ export function ExperimentOverview() {
       className="flex-1 space-y-4 overflow-auto p-6"
       data-testid="home-overview"
     >
-      <div className="flex gap-3 overflow-x-auto pb-1">
-        {choices.map((c) => {
-          const r = experimentRecords(
-            records.data,
-            c.experiment,
-            c.season,
-            c.site,
-          )
-          const pops = [
-            ...new Set(
-              runs
-                .filter(
-                  (x) =>
-                    x.uploadScope?.experiment === c.experiment &&
-                    x.uploadScope?.year === c.season &&
-                    x.uploadScope?.location === c.site,
-                )
-                .map((x) => x.uploadScope?.population)
-                .filter(Boolean),
-            ),
-          ]
-          return (
-            <ExperimentCard
-              key={c.key}
-              c={c}
-              population={pops.length === 1 ? pops[0] : undefined}
-              on={c.key === choice.key}
-              traits={traitsOf(r).length}
-              dates={datesOf(r).length}
-              onPick={() => {
-                setPicked(c.key)
-                writePick(c.key)
-                setDatePick(null)
-                setGroupPick(null)
-              }}
-            />
-          )
-        })}
-      </div>
-
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">
-          {experimentLabel(choice.experiment)}{" "}
-          <span className="text-muted-foreground font-normal">
-            {choice.season} · {choice.site}
-          </span>
-        </h2>
+        <ScopeSelect
+          choices={choices}
+          choice={choice}
+          onPick={(k) => {
+            setPicked(k)
+            writePick(k)
+            setDatePick(null)
+            setGroupPick(null)
+          }}
+        />
         {groups.length > 1 &&
           groups.map((g) => (
             <button
@@ -769,11 +809,13 @@ export function ExperimentOverview() {
           ))}
         <Tile
           title="Which traits are heritable"
-          subtitle="genetic share of each trait's variation · open heritability"
+          subtitle="genetic share of each trait's variation, highest first · open heritability"
           onOpen={() => openTrait(counts[0] ?? traits[0], "heritability")}
           testId="tile-heritability"
         >
-          <AnalysisWidget config={config("heritability")} />
+          <AnalysisWidget
+            config={{ ...config("heritability"), compact: true }}
+          />
         </Tile>
         {trends(others)
           .slice(0, 1)
