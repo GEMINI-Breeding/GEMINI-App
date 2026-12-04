@@ -99,6 +99,12 @@ import {
   rawImagesPrefix,
   rawScopePrefix,
 } from "@/features/process/lib/paths"
+import {
+  designColumns,
+  type Subset,
+  subsetImages,
+  subsetLabel,
+} from "@/features/process/lib/plotSubset"
 import { executeStep } from "@/features/process/lib/runApi"
 import {
   useDeleteRunResults,
@@ -111,6 +117,7 @@ import {
 } from "@/features/process/lib/runStore"
 import useCustomToast from "@/hooks/useCustomToast"
 import { isLoggedIn } from "@/lib/auth"
+import { PlotSubsetPicker } from "./PlotSubsetPicker"
 
 const DEFAULT_BUCKET = "gemini"
 
@@ -389,7 +396,9 @@ export function InferenceTool({
   const activePrefix = sources[sourceIdx].prefix
   // "single" infers the previewed image; "all" hands the whole prefix to
   // one job that loops server-side and keys results by plot number.
-  const [mode, setMode] = useState<"single" | "all">("single")
+  const [mode, setMode] = useState<"single" | "all" | "some">("single")
+  // "some": a treatment (any field design column) or listed plot numbers.
+  const [subset, setSubset] = useState<Subset>({ kind: "plots", text: "" })
 
   const imagesQuery = useQuery<FileMetadata[], Error>({
     queryKey: ["files", "list", activePrefix, "inference"],
@@ -437,6 +446,9 @@ export function InferenceTool({
       if (mode === "all" && images.length === 0) {
         throw new Error("No images at this source to run inference on")
       }
+      if (mode === "some" && chosen.length === 0) {
+        throw new Error("No plots chosen: pick a treatment or list plots")
+      }
       const experimentId = run.uploadScope?.experimentId
       if (!experimentId) {
         throw new Error(
@@ -445,7 +457,11 @@ export function InferenceTool({
       }
       const imagePath = activeImage?.object_name ?? ""
       const stem =
-        mode === "all" ? "all-plots" : activeImageName.replace(/\.[^.]+$/, "")
+        mode === "all"
+          ? "all-plots"
+          : mode === "some"
+            ? `some-plots-${chosen.length}`
+            : activeImageName.replace(/\.[^.]+$/, "")
       const outputPath = `${plotImagesPrefix(scope)}inference/${stem}-${activeModelIdx}-${Date.now()}.json`
       // Batch over per-plot images (cut from the orthomosaic, or from the
       // raw frames): send the active boundary version so the worker can
@@ -453,7 +469,7 @@ export function InferenceTool({
       // numbers of those boundaries. Raw drone frames have no plot
       // identity, so nothing is ingested for them.
       let boundaries: GeoJSON.FeatureCollection | undefined
-      if (mode === "all" && sources[sourceIdx].plots) {
+      if (mode !== "single" && sources[sourceIdx].plots) {
         boundaries = await loadActiveBoundaries(processedPrefix(scope))
         // Ground frames named from a field design (no GPS, no boundaries):
         // the plots' properties come from the frames' manifest.
@@ -469,7 +485,15 @@ export function InferenceTool({
         scope,
         experimentId,
         inference: {
-          ...(mode === "all" ? { imagesPrefix: activePrefix } : { imagePath }),
+          ...(mode === "all"
+            ? { imagesPrefix: activePrefix }
+            : mode === "some"
+              ? {
+                  imagesPrefix: activePrefix,
+                  imageNames: chosen,
+                  subsetLabel: subsetLabel(subset),
+                }
+              : { imagePath }),
           ...(boundaries ? { boundaries } : {}),
           countLabel: modelDisplayName(activeModel),
           model: modelJobParams(activeModel, {
@@ -605,6 +629,29 @@ export function InferenceTool({
   const plotImageNames = sources[sourceIdx].plots
     ? images.map((f) => f.object_name ?? "").filter(Boolean)
     : []
+  // The field design's columns (from the plot boundaries) to choose by.
+  const designQuery = useQuery({
+    queryKey: ["inference-subset-design", processedPrefix(scope)],
+    enabled: mode === "some",
+    staleTime: 60_000,
+    queryFn: async () => {
+      const b = await loadActiveBoundaries(processedPrefix(scope))
+      return (b?.features ?? []).map(
+        (f) => (f.properties ?? {}) as Record<string, unknown>,
+      )
+    },
+  })
+  const subsetColumns = useMemo(
+    () => designColumns(designQuery.data ?? []),
+    [designQuery.data],
+  )
+  const chosen = useMemo(
+    () =>
+      mode === "some"
+        ? subsetImages(plotImageNames, designQuery.data ?? [], subset)
+        : [],
+    [mode, plotImageNames, designQuery.data, subset],
+  )
 
   // Running a model, labeling, model setup: on the results' title line.
   const resultActions = (
@@ -772,7 +819,9 @@ export function InferenceTool({
                   </Label>
                   <Select
                     value={mode}
-                    onValueChange={(v) => setMode(v as "single" | "all")}
+                    onValueChange={(v) =>
+                      setMode(v as "single" | "all" | "some")
+                    }
                   >
                     <SelectTrigger
                       id="inference-mode"
@@ -786,8 +835,22 @@ export function InferenceTool({
                       <SelectItem value="all">
                         Every image at this source
                       </SelectItem>
+                      {sources[sourceIdx].plots && (
+                        <SelectItem value="some">
+                          Some plots (a treatment, or plot numbers)
+                        </SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
+                  {mode === "some" && (
+                    <PlotSubsetPicker
+                      subset={subset}
+                      onChange={setSubset}
+                      columns={subsetColumns}
+                      chosen={chosen.length}
+                      of={plotImageNames.length}
+                    />
+                  )}
                   {mode === "all" && (
                     <p
                       className="text-muted-foreground mt-1 text-xs"
@@ -816,7 +879,9 @@ export function InferenceTool({
                     )}
                     {mode === "all"
                       ? "Run on every image"
-                      : "Run on this image"}
+                      : mode === "some"
+                        ? `Run on ${chosen.length} plot${chosen.length === 1 ? "" : "s"}`
+                        : "Run on this image"}
                   </Button>
                   {submittedJobId && (
                     <span className="text-muted-foreground text-xs">

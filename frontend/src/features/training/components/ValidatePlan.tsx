@@ -21,7 +21,7 @@ import { ArrowRight, CheckCircle2, Loader2, Plus, Wand2 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 
-import { type JobOutput, JobsService } from "@/client"
+import { FilesService, type JobOutput, JobsService } from "@/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -32,11 +32,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { DEFAULT_BUCKET } from "@/features/files/lib/download"
 import {
   modelFromJobParams,
   modelJobParams,
   modelKey,
 } from "@/features/process/lib/inferenceModels"
+import { seededSample } from "@/features/process/lib/plotSubset"
 import {
   appendStepJobId,
   type Run,
@@ -62,6 +64,7 @@ import {
   proposalJob,
   proposalsPath,
   runBase,
+  sampleSize,
   type ValidationMethod,
 } from "../lib/validate"
 
@@ -255,12 +258,29 @@ export function ValidatePlan({
     const id = `${o}:${c.date}`
     setBusy((b) => new Set(b).add(id))
     try {
+      // A random sample of the date's plots (the same for everyone, and for
+      // every model of this object), not all of them.
+      const listed = ((await FilesService.apiFilesListFilePathListFiles({
+        filePath: `${DEFAULT_BUCKET}/${c.imagesPrefix}`,
+      })) ?? []) as { object_name?: string }[]
+      const all = listed
+        .map((f) => f.object_name ?? "")
+        .filter((n) => /\.(png|jpe?g)$/i.test(n))
+        .sort()
+      if (!all.length) throw new Error("no plot images found")
+      const sample = seededSample(
+        all,
+        sampleSize(plan.goal, all.length),
+        `${c.imagesPrefix}|${o}`,
+      )
       const job = (await JobsService.apiJobsSubmitSubmitJob({
         requestBody: {
           job_type: "LOCATE_PLANTS",
           parameters: {
             ...modelJobParams(e.model),
             images_prefix: c.imagesPrefix,
+            image_names: sample,
+            image_subset: true,
             output_predictions_path: proposalsPath(c.base, e.name, plan.method),
             count_label: `${e.name} proposals`,
             confidence_threshold: methodConf(plan.method),
@@ -412,7 +432,7 @@ export function ValidatePlan({
               {first.next.state.validated} of {plan.goal} plots validated ·
               proposals of {nameOf(modelOn(first.plan, first.next.date))}
               {first.next.state.kind === "prepare"
-                ? " need preparing first (a few minutes on the ML worker)"
+                ? ` need preparing first: the model runs on a random ${sampleSize(plan.goal, 1e9)} plots (a minute or two on the ML worker)`
                 : first.next.state.kind === "preparing"
                   ? " are being prepared"
                   : " are ready"}
@@ -617,8 +637,9 @@ export function ValidatePlan({
         each proposal, then the whole plot, where you keep any not-sure ones
         that are right and draw any the model missed, then{" "}
         <span className="font-medium">Plot validated →</span>. Validated plots
-        train with nothing missed. Preparing proposals saves no counts to
-        Analyze.
+        train with nothing missed. Preparing runs the model on a random sample
+        of each date&rsquo;s plots (the same sample for everyone) and saves no
+        counts to Analyze.
       </p>
     </div>
   )

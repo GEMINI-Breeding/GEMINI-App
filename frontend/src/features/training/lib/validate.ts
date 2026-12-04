@@ -35,6 +35,13 @@ export const SURE_CONF = 0.5
 export const WORKER_DEFAULT_CONF = 0.1
 /** Plots to validate per date before moving on. */
 export const DEFAULT_GOAL = 10
+/** Proposals are made on a random sample of a date's plots, not all of
+ *  them: this many (at least twice the goal), sorted then by spreadOrder.
+ *  A retrained model's proposals cost a sample, not a whole flight. */
+export const SAMPLE_PLOTS = 25
+
+export const sampleSize = (goal: number, plots: number) =>
+  Math.min(plots, Math.max(SAMPLE_PLOTS, 2 * goal))
 
 export const methodConf = (m: ValidationMethod) =>
   m === "low" ? LOW_CONF : HAND_CONF

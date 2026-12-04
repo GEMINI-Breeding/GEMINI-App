@@ -86,6 +86,14 @@ export interface InferenceParams {
    */
   imagesPrefix?: string
   /**
+   * Batch mode: only these images under `imagesPrefix` (some of the plots:
+   * a treatment, a sample). Keyed by plot and counted like a whole run.
+   */
+  imageNames?: string[]
+  /** With `imageNames`: names the subset's counts in Analyze ("<model> ·
+   *  <subset>"), so another subset's run does not replace them. */
+  subsetLabel?: string
+  /**
    * Batch mode only: the plot boundaries the images were split with. When
    * set, the worker writes per-plot detection counts to `trait_records` so
    * they appear in Analyze. Boundaries supply the row/col each record needs
@@ -695,6 +703,13 @@ export async function executeStep(
         // on which key it receives.
         ...(i.imagePath ? { image_path: i.imagePath } : {}),
         ...(i.imagesPrefix ? { images_prefix: i.imagesPrefix } : {}),
+        ...(i.imagesPrefix && i.imageNames?.length
+          ? {
+              image_names: i.imageNames,
+              image_subset: true,
+              ...(i.subsetLabel ? { subset_label: i.subsetLabel } : {}),
+            }
+          : {}),
         ...(i.imagesPrefix && i.boundaries?.features?.length
           ? { boundaries: i.boundaries }
           : {}),
