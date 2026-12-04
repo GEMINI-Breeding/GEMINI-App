@@ -11,7 +11,7 @@
  *   3 Improve  train a new version from the checked labels
  *   4 Apply    run the new version on every plot, compare in Analyze
  */
-import { ArrowLeft, Check, Play, Search, Sparkles, Wand2 } from "lucide-react"
+import { Check, Play, Search, Sparkles, Wand2 } from "lucide-react"
 import { useState } from "react"
 
 import type { JobOutput } from "@/client"
@@ -140,9 +140,6 @@ export function InferenceTaskView({
   return (
     <div className="space-y-3" data-testid="inference-task">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="ghost" className="h-8" onClick={onBack}>
-          <ArrowLeft className="mr-1 h-4 w-4" /> All results
-        </Button>
         <Select
           value={taskKey(task)}
           onValueChange={(k) => go(parseTaskKey(k))}

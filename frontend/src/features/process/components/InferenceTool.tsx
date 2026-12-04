@@ -59,6 +59,7 @@ import {
 } from "@/features/process/components/InferenceResults"
 import {
   InferenceTaskView,
+  parseTaskKey,
   type Task,
 } from "@/features/process/components/InferenceTaskView"
 import { LabelingWorkspace } from "@/features/process/components/LabelingWorkspace"
@@ -237,6 +238,10 @@ interface InferenceToolProps {
   scope: AerialScope
   onSaved?: () => void
   onCancel?: () => void
+  /** Open this task straight away (from the run page's Inference step). */
+  initialTask?: string
+  /** Open "Run a model" straight away. */
+  openRun?: boolean
 }
 
 export function InferenceTool({
@@ -244,7 +249,9 @@ export function InferenceTool({
   run,
   scope,
   // The page's back arrow leaves the tool; no "Done" at the bottom.
-  onCancel: _onCancel,
+  onCancel,
+  initialTask,
+  openRun = false,
 }: InferenceToolProps) {
   const queryClient = useQueryClient()
   const { showErrorToast, showSuccessToast } = useCustomToast()
@@ -265,7 +272,9 @@ export function InferenceTool({
   const navigate = useNavigate()
   const [labeling, setLabeling] = useState(false)
   // A result or labeling task opened in its own view (InferenceTaskView).
-  const [task, setTask] = useState<Task | null>(null)
+  const [task, setTask] = useState<Task | null>(() =>
+    initialTask ? parseTaskKey(initialTask) : null,
+  )
   const { groups: jobGroups } = useInferenceGroups(run)
   const [activeModelIdx, setActiveModelIdx] = useState(0)
   const activeModel = models[activeModelIdx]
@@ -534,7 +543,7 @@ export function InferenceTool({
   // it opens straight away.
   const [look, setLook] = useState(readOverlayLook)
   const [runPanel, setRunPanel] = useState(
-    () => !(run.steps.inference?.jobIds?.length ?? 0),
+    () => openRun || !(run.steps.inference?.jobIds?.length ?? 0),
   )
 
   const openModelSetup = () =>
@@ -815,6 +824,7 @@ export function InferenceTool({
                     >
                       {activeImageBlob ? (
                         <ZoomableOverlay
+                          autoRotate
                           src={activeImageBlob}
                           alt={activeImageName}
                           predictions={filteredPredictions}
@@ -931,7 +941,7 @@ export function InferenceTool({
           groups={jobGroups}
           task={task}
           onTask={setTask}
-          onBack={() => setTask(null)}
+          onBack={() => (onCancel ? onCancel() : setTask(null))}
           onRunModel={() => setRunPanel(true)}
           plotImages={plotImageNames}
           experimentId={run.uploadScope?.experimentId}

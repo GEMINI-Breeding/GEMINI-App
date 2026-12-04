@@ -79,6 +79,7 @@ import { DataSyncPanel } from "@/features/process/components/DataSyncPanel"
 import { FlightCameras } from "@/features/process/components/FlightCameras"
 import { GroundPlotImagesPanel } from "@/features/process/components/GroundPlotImagesPanel"
 import { ImportOrthoDialog } from "@/features/process/components/ImportOrthoDialog"
+import { InferenceStepPanel } from "@/features/process/components/InferenceStepPanel"
 import { OrthoVersionsPanel } from "@/features/process/components/OrthoVersionsPanel"
 import { PlotImagesStepPanel } from "@/features/process/components/PlotImagesStepPanel"
 import { StepNavigator } from "@/features/process/components/StepNavigator"
@@ -493,7 +494,12 @@ function ProgressLog({ events }: { events: RunProgressEvent[] }) {
 // ── StepRow ─────────────────────────────────────────────────────────────────
 
 /** Steps whose card has its own start buttons (no step-wide "Run Step"). */
-const OWN_RUN_BUTTONS = new Set(["split_orthomosaic", "associate_boundaries"])
+const OWN_RUN_BUTTONS = new Set([
+  "split_orthomosaic",
+  "associate_boundaries",
+  // Results, previews and the ways in are on the step's own panel.
+  "inference",
+])
 
 /** The job each step submits (to find the worker that runs it). */
 const STEP_JOB_TYPE: Record<string, string> = {
@@ -3058,6 +3064,12 @@ export function RunDetail() {
                           <DataSyncPanel
                             jobId={run.steps.data_sync?.jobIds?.at(-1)}
                             status={status}
+                          />
+                        ) : step.key === "inference" && pipeline ? (
+                          <InferenceStepPanel
+                            run={run}
+                            pipeline={pipeline}
+                            workspaceId={workspaceId}
                           />
                         ) : step.key === "associate_boundaries" ? (
                           <GroundPlotImagesPanel

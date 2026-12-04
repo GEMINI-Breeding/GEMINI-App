@@ -9,12 +9,58 @@
  * Wheel zooms at the pointer, drag pans, double-click toggles fit / 2×; the
  * buttons do the same (−, +, Fit, 1:1 = one screen pixel per image pixel).
  */
-import { Maximize, Minus, Plus } from "lucide-react"
+import { Maximize, Minus, Plus, RotateCw } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { classColour, hasBox, type Prediction } from "./predictionView"
 
 const MAX_ZOOM = 24
+/** Starting zoomed: the size (screen px) a typical detection is shown at. */
+const OBJECT_PX = 28
+
+/** Whether a picture fills the view clearly better turned 90° (a tall strip
+ *  in a wide window): at least 1.4 times the size. */
+export function shouldRotate(
+  nw: number,
+  nh: number,
+  vw: number,
+  vh: number,
+): boolean {
+  if (!nw || !nh || !vw || !vh) return false
+  const plain = Math.min(vw / nw, vh / nh)
+  const turned = Math.min(vw / nh, vh / nw)
+  return turned > plain * 1.4
+}
+
+/** Where to start zoomed in: a zoom (relative to fit) at which the median
+ *  detection is about OBJECT_PX on screen, and the point (in displayed image
+ *  units, before fit) whose window holds the most detections. */
+export function startView(
+  centres: [number, number][],
+  sizes: number[],
+  fit: number,
+  view: { w: number; h: number },
+): { z: number; cx: number; cy: number } | null {
+  if (!centres.length || !fit) return null
+  const med =
+    [...sizes].sort((a, b) => a - b)[Math.floor(sizes.length / 2)] || 1
+  const z = Math.min(6, Math.max(1, OBJECT_PX / (med * fit)))
+  if (z <= 1.05) return null
+  const ww = view.w / (fit * z)
+  const wh = view.h / (fit * z)
+  let best = centres[0]
+  let bestN = -1
+  for (const [x, y] of centres) {
+    const n = centres.filter(
+      ([a, b]) => Math.abs(a - x) <= ww / 2 && Math.abs(b - y) <= wh / 2,
+    ).length
+    if (n > bestN) {
+      bestN = n
+      best = [x, y]
+    }
+  }
+  return { z, cx: best[0], cy: best[1] }
+}
 
 /** A height that runs from where the element starts to the window's bottom
  *  (less `bottomGap` px), at least `min`: a panel that fills the page without
@@ -75,6 +121,8 @@ export function ZoomableOverlay({
   fillToBottom = false,
   bottomGap = 64,
   onNaturalSize,
+  autoRotate = false,
+  startZoomed = false,
 }: {
   src: string
   alt: string
@@ -89,6 +137,10 @@ export function ZoomableOverlay({
   fillToBottom?: boolean
   bottomGap?: number
   onNaturalSize?: (width: number, height: number) => void
+  /** Turn the picture 90° when that fills the view clearly better. */
+  autoRotate?: boolean
+  /** Open each image zoomed in on its detections (Fit shows all of it). */
+  startZoomed?: boolean
 }) {
   const viewRef = useRef<HTMLDivElement | null>(null)
   const [view, setView] = useState({ w: 0, h: 0 })
@@ -129,10 +181,19 @@ export function ZoomableOverlay({
     return () => ro.disconnect()
   }, [])
 
-  const fit =
-    nat && view.w && view.h ? Math.min(view.w / nat.w, view.h / nat.h) : 0
-  const baseW = nat ? nat.w * fit : 0
-  const baseH = nat ? nat.h * fit : 0
+  // Turned 90° (clockwise): the person's choice, else automatic.
+  const [turnChoice, setTurnChoice] = useState<boolean | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new image starts automatic again
+  useEffect(() => setTurnChoice(null), [src])
+  const turned =
+    turnChoice ??
+    (autoRotate && nat ? shouldRotate(nat.w, nat.h, view.w, view.h) : false)
+  // The picture as shown: its width and height swap when turned.
+  const dw = nat ? (turned ? nat.h : nat.w) : 0
+  const dh = nat ? (turned ? nat.w : nat.h) : 0
+  const fit = nat && view.w && view.h ? Math.min(view.w / dw, view.h / dh) : 0
+  const baseW = dw * fit
+  const baseH = dh * fit
 
   const fitView = useCallback(() => {
     setT({ z: 1, x: (view.w - baseW) / 2, y: (view.h - baseH) / 2 })
@@ -156,11 +217,29 @@ export function ZoomableOverlay({
     [baseW, baseH, view.w, view.h],
   )
 
-  // A new image, or a resized viewer: fit it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refit on a new image or size only
+  // A new image, or a resized viewer: fit it, or start zoomed in where the
+  // detections are thickest.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refit on a new image, size or turn only
   useEffect(() => {
-    fitView()
-  }, [src, view.w, view.h, nat?.w, nat?.h])
+    if (!startZoomed || !nat) return fitView()
+    const shown = predictions.filter(hasBox)
+    const at = startView(
+      shown.map(
+        (p) => (turned ? [nat.h - p.y, p.x] : [p.x, p.y]) as [number, number],
+      ),
+      shown.map((p) => Math.max(p.width, p.height)),
+      fit,
+      view,
+    )
+    if (!at) return fitView()
+    setT(
+      clamp({
+        z: at.z,
+        x: view.w / 2 - at.cx * fit * at.z,
+        y: view.h / 2 - at.cy * fit * at.z,
+      }),
+    )
+  }, [src, view.w, view.h, nat?.w, nat?.h, turned])
 
   const zoomAt = useCallback(
     (factor: number, px?: number, py?: number) => {
@@ -247,48 +326,63 @@ export function ZoomableOverlay({
           transform: `translate(${t.x}px, ${t.y}px) scale(${t.z})`,
         }}
       >
-        <img
-          src={src}
-          alt={alt}
-          draggable={false}
-          className="block h-full w-full"
-          onLoad={(e) => {
-            const img = e.currentTarget
-            setNat({ w: img.naturalWidth, h: img.naturalHeight })
-            onNaturalSize?.(img.naturalWidth, img.naturalHeight)
-          }}
-        />
-        {nat &&
-          boxes.map((p, i) => {
-            const colour = classColour(p.class)
-            return (
-              <div
-                key={i}
-                className="pointer-events-none absolute"
-                style={{
-                  left: `${((p.x - p.width / 2) / nat.w) * 100}%`,
-                  top: `${((p.y - p.height / 2) / nat.h) * 100}%`,
-                  width: `${(p.width / nat.w) * 100}%`,
-                  height: `${(p.height / nat.h) * 100}%`,
-                  // The same on-screen line width at any zoom.
-                  border: `${2 / t.z}px solid ${colour}`,
-                  opacity,
-                }}
-              >
-                {showLabels && (
-                  <span
-                    className="absolute bottom-full left-0 origin-bottom-left whitespace-nowrap rounded-sm px-1 text-[10px] font-medium text-white"
-                    style={{
-                      background: colour,
-                      transform: `scale(${1 / t.z})`,
-                    }}
-                  >
-                    {p.class} {(p.confidence * 100).toFixed(0)}%
-                  </span>
-                )}
-              </div>
-            )
-          })}
+        {/* The picture and its boxes, turned 90° clockwise when `turned`. */}
+        <div
+          className="absolute top-0 left-0 origin-top-left"
+          style={
+            turned && nat
+              ? {
+                  width: nat.w * fit,
+                  height: nat.h * fit,
+                  transform: `translateX(${nat.h * fit}px) rotate(90deg)`,
+                }
+              : { width: "100%", height: "100%" }
+          }
+        >
+          <img
+            src={src}
+            alt={alt}
+            draggable={false}
+            className="block h-full w-full"
+            onLoad={(e) => {
+              const img = e.currentTarget
+              setNat({ w: img.naturalWidth, h: img.naturalHeight })
+              onNaturalSize?.(img.naturalWidth, img.naturalHeight)
+            }}
+          />
+          {nat &&
+            boxes.map((p, i) => {
+              const colour = classColour(p.class)
+              return (
+                <div
+                  key={i}
+                  className="pointer-events-none absolute"
+                  style={{
+                    left: `${((p.x - p.width / 2) / nat.w) * 100}%`,
+                    top: `${((p.y - p.height / 2) / nat.h) * 100}%`,
+                    width: `${(p.width / nat.w) * 100}%`,
+                    height: `${(p.height / nat.h) * 100}%`,
+                    // The same on-screen line width at any zoom.
+                    border: `${2 / t.z}px solid ${colour}`,
+                    opacity,
+                  }}
+                >
+                  {showLabels && (
+                    <span
+                      className="absolute bottom-full left-0 origin-bottom-left whitespace-nowrap rounded-sm px-1 text-[10px] font-medium text-white"
+                      style={{
+                        background: colour,
+                        // Upright on screen whether or not the picture is turned.
+                        transform: `scale(${1 / t.z})${turned ? " rotate(-90deg)" : ""}`,
+                      }}
+                    >
+                      {p.class} {(p.confidence * 100).toFixed(0)}%
+                    </span>
+                  )}
+                </div>
+              )
+            })}
+        </div>
       </div>
 
       {labels && (
@@ -351,6 +445,20 @@ export function ZoomableOverlay({
           title="One screen pixel per image pixel"
         >
           1:1
+        </button>
+        <button
+          type="button"
+          className={`hover:bg-muted rounded p-1 ${turned ? "text-primary" : ""}`}
+          onClick={() => setTurnChoice(!turned)}
+          aria-pressed={turned}
+          title={
+            turned
+              ? "Shown turned 90° to fit the window: show it upright"
+              : "Turn 90° to fit the window"
+          }
+          data-testid="zoom-rotate"
+        >
+          <RotateCw className="size-3.5" />
         </button>
       </div>
     </div>

@@ -70,7 +70,12 @@ export function RunTool() {
   const { workspaceId } = useParams({
     from: "/_layout/process/$workspaceId/tool",
   })
-  const { runId, step } = useSearch({
+  const {
+    runId,
+    step,
+    task,
+    run: runModel,
+  } = useSearch({
     from: "/_layout/process/$workspaceId/tool",
   })
   const run = useRun(runId)
@@ -188,6 +193,8 @@ export function RunTool() {
               pipeline={pipeline}
               run={run}
               scope={scope}
+              initialTask={task}
+              openRun={runModel === "1"}
               onSaved={goBack}
               onCancel={goBack}
             />

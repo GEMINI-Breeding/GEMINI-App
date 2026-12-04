@@ -556,6 +556,8 @@ export function InferenceJobView({
                     src={imageUrl}
                     alt={`Plot ${plotLabel(current.plot)}`}
                     className="min-h-0 flex-1 rounded border"
+                    autoRotate
+                    startZoomed
                     onNaturalSize={(w, h) => setNatural({ w, h })}
                     showBoxes={look.showBoxes}
                     showLabels={look.showLabels}
