@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
+import { FitImage } from "@/features/process/components/ZoomableOverlay"
 import { getToken } from "@/lib/auth"
 import { traitLabel } from "@/lib/traitName"
 
@@ -127,7 +128,7 @@ export function PlotImageDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl" data-testid="plot-image-dialog">
+      <DialogContent className="max-w-4xl" data-testid="plot-image-dialog">
         <DialogHeader>
           <DialogTitle>{plot != null ? `Plot ${plot}` : "Plot"}</DialogTitle>
           <DialogDescription>
@@ -155,11 +156,11 @@ export function PlotImageDialog({
             Couldn’t load this plot’s image.
           </p>
         ) : url ? (
-          <img
+          <FitImage
             src={url}
             alt={plot != null ? `Plot ${plot}` : "Plot image"}
-            className="max-h-[60vh] w-full rounded-md border object-contain"
-            data-testid="plot-image-img"
+            className="h-[60vh] w-full rounded-md border"
+            testId="plot-image-img"
           />
         ) : (
           <Skeleton className="h-64 w-full" />

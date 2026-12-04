@@ -464,3 +464,70 @@ export function ZoomableOverlay({
     </div>
   )
 }
+
+/** A picture fitted in its box, turned a quarter when it fills the box
+ *  clearly better so (shouldRotate): a tall plot in a wide box. */
+export function FitImage({
+  src,
+  alt,
+  className,
+  testId,
+}: {
+  src: string
+  alt: string
+  /** The box (give it a size, e.g. h-[60vh] w-full). */
+  className?: string
+  testId?: string
+}) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const [box, setBox] = useState<[number, number] | null>(null)
+  const [nat, setNatSize] = useState<[number, number] | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const ro = new ResizeObserver(([e]) =>
+      setBox([e.contentRect.width, e.contentRect.height]),
+    )
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const turn = Boolean(
+    box && nat && shouldRotate(nat[0], nat[1], box[0], box[1]),
+  )
+  // Turned: the picture's width runs down the box, its height across.
+  const z =
+    box && nat
+      ? turn
+        ? Math.min(box[0] / nat[1], box[1] / nat[0])
+        : Math.min(box[0] / nat[0], box[1] / nat[1])
+      : 0
+  return (
+    <div
+      ref={ref}
+      className={`relative flex items-center justify-center overflow-hidden ${className ?? ""}`}
+    >
+      <img
+        src={src}
+        alt={alt}
+        data-testid={testId}
+        onLoad={(e) =>
+          setNatSize([
+            e.currentTarget.naturalWidth,
+            e.currentTarget.naturalHeight,
+          ])
+        }
+        className="max-w-none shrink-0"
+        style={
+          nat && z
+            ? {
+                width: nat[0] * z,
+                height: nat[1] * z,
+                transform: turn ? "rotate(90deg)" : undefined,
+              }
+            : { maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }
+        }
+        title={turn ? "Turned a quarter to fit (top to the right)" : undefined}
+      />
+    </div>
+  )
+}

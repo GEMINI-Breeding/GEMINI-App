@@ -55,7 +55,10 @@ import {
   QuickVerify,
 } from "@/features/process/components/QuickVerify"
 import { TrainModelDialog } from "@/features/process/components/TrainModelDialog"
-import { useFillHeight } from "@/features/process/components/ZoomableOverlay"
+import {
+  shouldRotate,
+  useFillHeight,
+} from "@/features/process/components/ZoomableOverlay"
 import type { InferenceModel } from "@/features/process/lib/inferenceModels"
 import { useUploadedWeights } from "@/features/process/lib/knownModels"
 import {
@@ -101,6 +104,17 @@ import {
 import { useCredentials } from "@/lib/credentials"
 
 type Tool = "select" | "box" | "point"
+
+/** "plot_100_accession_IT84S-2049.png" → "Plot 100 · IT84S-2049". */
+export function plotName(path: string | undefined): string {
+  const f =
+    (path ?? "")
+      .split("/")
+      .pop()
+      ?.replace(/\.[a-z]+$/i, "") ?? ""
+  const m = /^plot_([^_]+)(?:_accession_(.+))?$/.exec(f)
+  return m ? `Plot ${m[1]}${m[2] ? ` · ${m[2]}` : ""}` : f
+}
 
 /** Submit a prompted job and wait for its predictions (about a second
  *  once the worker has the model loaded). */
@@ -315,6 +329,13 @@ function LabelingSession({
   const goal = search.goal ?? DEFAULT_GOAL
   const [goalReached, setGoalReached] = useState(false)
   const [moreTools, setMoreTools] = useState(false)
+  // Validating a plot: yes / no / not sure on each proposal, then the whole
+  // plot (not-sure ones dashed); or, the other way, clicking boxes on the
+  // plot part by part.
+  const [validateBy, setValidateBy] = useState<"questions" | "boxes">(
+    "questions",
+  )
+  const [phase, setPhase] = useState<"ask" | "review">("ask")
   // Boxes dropped on each plot while validating (remembered as "no").
   const dropped = useRef(new Map<string, Ann[]>())
   const saved = useQuery({
@@ -453,9 +474,16 @@ function LabelingSession({
   // detections from the method's confidence, sure ones solid, the rest
   // dashed (boxes said no to before are not shown again).
   const seeded = useRef(new Set<string>())
+  // The plot whose proposals are in place (its questions can be asked).
+  const [seededImage, setSeededImage] = useState<string | null>(null)
   useEffect(() => {
-    if (!validate || !loaded || !image || seeded.current.has(image)) return
+    if (!validate || !loaded || !image) return
+    if (seeded.current.has(image)) {
+      setSeededImage(image)
+      return
+    }
     seeded.current.add(image)
+    setSeededImage(image)
     if (isComplete(set.images[image])) return
     const preds = (initial?.[image] ?? []).filter(
       (p) => (p.confidence ?? 0) >= methodConf(method),
@@ -464,13 +492,15 @@ function LabelingSession({
       ...s,
       images: {
         ...s.images,
+        // Answering yes / no: every proposal is a question. Clicking boxes:
+        // sure ones start solid.
         [image]: pseudoLabelImage(s.images[image], preds, {
-          keepAt: SURE_CONF,
+          keepAt: validateBy === "questions" ? 2 : SURE_CONF,
           askAt: methodConf(method),
         }),
       },
     }))
-  }, [validate, loaded, image, initial, set.images, method])
+  }, [validate, loaded, image, initial, set.images, method, validateBy])
 
   // First visit: the model's detections, as proposals.
   useEffect(() => {
@@ -738,6 +768,14 @@ function LabelingSession({
     [images, set],
   )
   const validatedCount = images.filter((p) => isComplete(set.images[p])).length
+  // Each plot starts with its questions.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset per plot
+  useEffect(() => setPhase("ask"), [image])
+  const asking = validate && validateBy === "questions" && phase === "ask"
+  const plotQueue = useMemo(
+    () => (asking ? verifyQueue(set, [image]) : []),
+    [asking, set, image],
+  )
   const markDoneAndGo = (d: number) => {
     if (validate && d > 0 && img) {
       const done = validatePlot(
@@ -915,7 +953,7 @@ function LabelingSession({
   // Keyboard: the whole flow without the mouse leaving the image.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (verifying) return
+      if (verifying || asking) return
       const t = e.target as HTMLElement | null
       if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return
       const k = e.key.toLowerCase()
@@ -971,15 +1009,21 @@ function LabelingSession({
   const [drag, setDrag] = useState<[number, number, number, number] | null>(
     null,
   )
+  // A tall plot in a wide view is shown turned a quarter (top to the
+  // right), so it fills the width; labels stay in the image's own axes.
+  const [turned, setTurned] = useState(false)
+  const shown: [number, number] | null = natural
+    ? turned
+      ? [natural[1], natural[0]]
+      : natural
+    : null
   const refit = useCallback(() => {
     const v = viewRef.current
     if (!v || !natural) return
-    setFit(
-      Math.min(
-        (v.clientWidth - 2) / natural[0],
-        (v.clientHeight - 2) / natural[1],
-      ),
-    )
+    const turn = isTurned(natural, [v.clientWidth, v.clientHeight])
+    setTurned(turn)
+    const [w, h] = turn ? [natural[1], natural[0]] : natural
+    setFit(Math.min((v.clientWidth - 2) / w, (v.clientHeight - 2) / h))
   }, [natural])
   useEffect(() => {
     refit()
@@ -1047,10 +1091,11 @@ function LabelingSession({
   const [visited, setVisited] = useState<Set<number>>(new Set())
   const chunkGrid = useMemo(
     () =>
-      natural && viewRef.current
-        ? chunkLayout(natural, viewRef.current, fit)
+      shown && viewRef.current
+        ? chunkLayout(shown, viewRef.current, fit)
         : null,
-    [natural, fit],
+    // biome-ignore lint/correctness/useExhaustiveDependencies: shown follows natural and turned
+    [natural, turned, fit],
   )
   const parts = chunkMode ? chunkGrid : null
   const showChunk = useCallback(
@@ -1077,6 +1122,10 @@ function LabelingSession({
     },
     [chunkGrid],
   )
+  // Validating by questions ends on the whole plot; by boxes, in parts.
+  useEffect(() => {
+    if (validate) setChunkMode(validateBy === "boxes")
+  }, [validate, validateBy])
   // A new image starts at its first part.
   const chunkedFor = useRef<string | null>(null)
   useEffect(() => {
@@ -1131,7 +1180,12 @@ function LabelingSession({
   }, [])
   const toImage = (e: React.MouseEvent) => {
     const r = (e.currentTarget as SVGElement).getBoundingClientRect()
-    return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale] as const
+    const X = e.clientX - r.left
+    const Y = e.clientY - r.top
+    // Turned: screen right is the image's top.
+    return turned
+      ? ([Y / scale, (r.width - X) / scale] as const)
+      : ([X / scale, Y / scale] as const)
   }
 
   // Validating: a click on a dashed box keeps it, on a solid one drops it.
@@ -1161,6 +1215,35 @@ function LabelingSession({
     a.click()
     setTimeout(() => URL.revokeObjectURL(href), 1000)
   }
+
+  // Validating: back, and on through the plot's parts, then validated.
+  const morePartsLeft = Boolean(parts && chunk < parts.n - 1)
+  const validateNav = (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        className="h-7"
+        disabled={idx === 0}
+        onClick={() => markDoneAndGo(-1)}
+      >
+        <ChevronLeft className="mr-1 h-3.5 w-3.5" /> Previous plot
+      </Button>
+      <Button
+        size="sm"
+        className="h-7"
+        onClick={() =>
+          morePartsLeft ? showChunk(chunk + 1) : markDoneAndGo(1)
+        }
+        data-testid="labeling-validated-top"
+      >
+        {morePartsLeft && parts
+          ? `Next part (${chunk + 2} of ${parts.n})`
+          : "Plot validated"}
+        <ChevronRight className="ml-1 h-3.5 w-3.5" />
+      </Button>
+    </>
+  )
 
   return (
     <div className="flex flex-col gap-2" data-testid="labeling">
@@ -1338,38 +1421,64 @@ function LabelingSession({
                 Keep validating here
               </Button>
             </div>
-          ) : (
-            <>
+          ) : asking ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <p className="font-medium">
-                Validate this whole plot · {validatedCount} of {goal} validated
-                on this date ({images.length} plots)
+                {plotName(image)} · {validatedCount} of {goal} validated on this
+                date
               </p>
-              <p className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5">
-                <span>
-                  <span className="font-medium">Solid</span>: the model is sure.
-                  Wrong? Click it to drop it.
-                </span>
-                <span>
-                  <span className="font-medium">Dashed</span>: not sure. Right?
-                  Click it to keep it; left alone it counts as no.
-                </span>
-                <span>
-                  <span className="font-medium">Missed one?</span> Drag a box
-                  around it.
-                </span>
-                <span>
-                  Tall plots open in parts:{" "}
-                  <span className="font-medium">Next part</span> until the end,
-                  then <span className="font-medium">Plot validated →</span>.
-                </span>
+              <span>
+                Yes, no or not sure on each of the model&rsquo;s{" "}
+                {plotQueue.length} proposals here; then you see the whole plot.
+              </span>
+              <button
+                type="button"
+                className="text-muted-foreground ml-auto underline underline-offset-2"
+                onClick={() => setValidateBy("boxes")}
+                data-testid="validate-by-boxes"
+              >
+                Click boxes on the plot instead
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <p className="font-medium">
+                {plotName(image)} · {validatedCount} of {goal} validated
               </p>
+              {validateBy === "questions" ? (
+                <span>
+                  The whole plot: solid boxes are your yeses.{" "}
+                  <span className="font-medium">Dashed</span> ones you were not
+                  sure about: click to keep, or leave them as background. Missed
+                  one? Drag a box around it.
+                </span>
+              ) : (
+                <span>
+                  <span className="font-medium">Solid</span>: the model is sure;
+                  click if wrong to drop it.{" "}
+                  <span className="font-medium">Dashed</span>: click if right to
+                  keep it. Missed one? Drag a box.
+                </span>
+              )}
+              <span className="ml-auto flex items-center gap-1">
+                {validateBy === "boxes" && (
+                  <button
+                    type="button"
+                    className="text-muted-foreground mr-2 underline underline-offset-2"
+                    onClick={() => setValidateBy("questions")}
+                  >
+                    Answer yes / no instead
+                  </button>
+                )}
+                {validateNav}
+              </span>
               {method === "hand" && (
-                <p className="text-muted-foreground mt-1">
+                <p className="text-muted-foreground basis-full">
                   Proposals start at {Math.round(methodConf(method) * 100)}%:
                   look for {activeClass}s without a box and draw them.
                 </p>
               )}
-            </>
+            </div>
           )}
         </div>
       )}
@@ -1458,6 +1567,18 @@ function LabelingSession({
         </div>
       )}
 
+      {asking && seededImage === image && (
+        <QuickVerify
+          key={image}
+          queue={plotQueue}
+          answered={answered.filter((x) => x.item.image === image)}
+          onAnswer={answer}
+          onUndo={unanswer}
+          onDone={() => setPhase("review")}
+          autoDone
+        />
+      )}
+
       {verifying && (
         <QuickVerify
           queue={queue}
@@ -1468,7 +1589,7 @@ function LabelingSession({
         />
       )}
 
-      <div hidden={verifying} className="flex flex-col gap-2">
+      <div hidden={verifying || asking} className="flex flex-col gap-2">
         {describeOpen && (
           <form
             className="bg-muted/40 flex flex-wrap items-start gap-2 rounded-md border p-2 text-xs"
@@ -1809,6 +1930,7 @@ function LabelingSession({
                 <PartsMap
                   url={url}
                   natural={natural}
+                  turned={turned}
                   grid={parts}
                   current={chunk}
                   visited={visited}
@@ -1909,137 +2031,166 @@ function LabelingSession({
           {url ? (
             // m-auto centers the image while it is smaller than the view, and
             // lets it scroll from its edge once it is larger.
-            <div className="relative m-auto shrink-0">
-              <img
-                ref={imgRef}
-                src={url}
-                alt=""
-                onLoad={onImgLoad}
-                className="block max-w-none"
+            <div
+              className="relative m-auto shrink-0"
+              style={
+                shown
+                  ? { width: shown[0] * scale, height: shown[1] * scale }
+                  : undefined
+              }
+            >
+              <div
+                className="absolute top-0 left-0"
                 style={
-                  natural
-                    ? { width: natural[0] * scale, height: natural[1] * scale }
-                    : { maxWidth: "100%", maxHeight: "100%" }
+                  natural && turned
+                    ? {
+                        width: natural[0] * scale,
+                        height: natural[1] * scale,
+                        transformOrigin: "0 0",
+                        transform: `translateX(${natural[1] * scale}px) rotate(90deg)`,
+                      }
+                    : { position: natural ? "absolute" : "relative" }
                 }
-                draggable={false}
-              />
-              {/* biome-ignore lint/a11y/useKeyWithClickEvents: drawing surface; every action has a key (B, P, F, M, Enter, arrows) */}
-              <svg
-                className="absolute inset-0 h-full w-full"
-                style={{ cursor: tool === "select" ? "default" : "crosshair" }}
-                onMouseDown={(e) => {
-                  if (tool !== "box" || busy) return
-                  const [x, y] = toImage(e)
-                  setDrag([x, y, x, y])
-                }}
-                onMouseMove={(e) => {
-                  if (!drag) return
-                  const [x, y] = toImage(e)
-                  setDrag([drag[0], drag[1], x, y])
-                }}
-                onMouseUp={() => {
-                  if (!drag) return
-                  const [x1, y1, x2, y2] = drag
-                  setDrag(null)
-                  if (Math.abs(x2 - x1) < 4 || Math.abs(y2 - y1) < 4) return
-                  setAnns((a) => [
-                    ...a,
-                    {
-                      id: newId(),
-                      cls: activeClass,
-                      box: [
-                        Math.min(x1, x2),
-                        Math.min(y1, y2),
-                        Math.max(x1, x2),
-                        Math.max(y1, y2),
-                      ],
-                      status: "kept",
-                      source: "hand",
-                    },
-                  ])
-                }}
-                onClick={(e) => {
-                  if (tool !== "point" || busy) return
-                  const [x, y] = toImage(e)
-                  void segmentPoint(x, y)
-                }}
               >
-                <title>Labels</title>
-                {anns.map((a) => {
-                  const color = classColour(a.cls)
-                  const [x1, y1, x2, y2] = a.box.map((v) => v * scale)
-                  const isSel = a.id === selected
-                  return (
-                    // biome-ignore lint/a11y/noStaticElementInteractions: SVG shapes; the keyboard flow covers the same actions
-                    <g
-                      key={a.id}
-                      onMouseDown={(e) => {
-                        // Validating: a click on a box is an answer, not
-                        // the start of a new box.
-                        if (validate) e.stopPropagation()
-                      }}
-                      onClick={(e) => {
-                        if (validate) {
+                <img
+                  ref={imgRef}
+                  src={url}
+                  alt=""
+                  onLoad={onImgLoad}
+                  className="block max-w-none"
+                  style={
+                    natural
+                      ? {
+                          width: natural[0] * scale,
+                          height: natural[1] * scale,
+                        }
+                      : { maxWidth: "100%", maxHeight: "100%" }
+                  }
+                  draggable={false}
+                />
+                {/* biome-ignore lint/a11y/useKeyWithClickEvents: drawing surface; every action has a key (B, P, F, M, Enter, arrows) */}
+                <svg
+                  className="absolute inset-0 h-full w-full"
+                  style={{
+                    cursor: tool === "select" ? "default" : "crosshair",
+                  }}
+                  onMouseDown={(e) => {
+                    if (tool !== "box" || busy) return
+                    const [x, y] = toImage(e)
+                    setDrag([x, y, x, y])
+                  }}
+                  onMouseMove={(e) => {
+                    if (!drag) return
+                    const [x, y] = toImage(e)
+                    setDrag([drag[0], drag[1], x, y])
+                  }}
+                  onMouseUp={() => {
+                    if (!drag) return
+                    const [x1, y1, x2, y2] = drag
+                    setDrag(null)
+                    if (Math.abs(x2 - x1) < 4 || Math.abs(y2 - y1) < 4) return
+                    setAnns((a) => [
+                      ...a,
+                      {
+                        id: newId(),
+                        cls: activeClass,
+                        box: [
+                          Math.min(x1, x2),
+                          Math.min(y1, y2),
+                          Math.max(x1, x2),
+                          Math.max(y1, y2),
+                        ],
+                        status: "kept",
+                        source: "hand",
+                      },
+                    ])
+                  }}
+                  onClick={(e) => {
+                    if (tool !== "point" || busy) return
+                    const [x, y] = toImage(e)
+                    void segmentPoint(x, y)
+                  }}
+                >
+                  <title>Labels</title>
+                  {anns.map((a) => {
+                    const color = classColour(a.cls)
+                    const [x1, y1, x2, y2] = a.box.map((v) => v * scale)
+                    const isSel = a.id === selected
+                    return (
+                      // biome-ignore lint/a11y/noStaticElementInteractions: SVG shapes; the keyboard flow covers the same actions
+                      <g
+                        key={a.id}
+                        onMouseDown={(e) => {
+                          // Validating: a click on a box is an answer, not
+                          // the start of a new box.
+                          if (validate) e.stopPropagation()
+                        }}
+                        onClick={(e) => {
+                          if (validate) {
+                            e.stopPropagation()
+                            return toggleBox(a)
+                          }
+                          if (tool !== "select") return
                           e.stopPropagation()
-                          return toggleBox(a)
-                        }
-                        if (tool !== "select") return
-                        e.stopPropagation()
-                        if (a.status === "proposed")
-                          setAnns((all) =>
-                            all.map((x) =>
-                              x.id === a.id ? { ...x, status: "kept" } : x,
-                            ),
-                          )
-                        else setSelected(isSel ? null : a.id)
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault()
-                        if (validate && a.status === "kept") return toggleBox(a)
-                        setAnns((all) => all.filter((x) => x.id !== a.id))
-                      }}
-                      style={{
-                        cursor:
-                          validate || tool === "select" ? "pointer" : undefined,
-                      }}
-                    >
-                      {a.points && (
-                        <polygon
-                          points={a.points
-                            .map(([px, py]) => `${px * scale},${py * scale}`)
-                            .join(" ")}
-                          fill={color}
-                          fillOpacity={a.status === "kept" ? 0.3 : 0.12}
-                          stroke="none"
+                          if (a.status === "proposed")
+                            setAnns((all) =>
+                              all.map((x) =>
+                                x.id === a.id ? { ...x, status: "kept" } : x,
+                              ),
+                            )
+                          else setSelected(isSel ? null : a.id)
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault()
+                          if (validate && a.status === "kept")
+                            return toggleBox(a)
+                          setAnns((all) => all.filter((x) => x.id !== a.id))
+                        }}
+                        style={{
+                          cursor:
+                            validate || tool === "select"
+                              ? "pointer"
+                              : undefined,
+                        }}
+                      >
+                        {a.points && (
+                          <polygon
+                            points={a.points
+                              .map(([px, py]) => `${px * scale},${py * scale}`)
+                              .join(" ")}
+                            fill={color}
+                            fillOpacity={a.status === "kept" ? 0.3 : 0.12}
+                            stroke="none"
+                          />
+                        )}
+                        <rect
+                          x={x1}
+                          y={y1}
+                          width={x2 - x1}
+                          height={y2 - y1}
+                          fill="transparent"
+                          stroke={color}
+                          strokeWidth={isSel ? 3 : 2}
+                          strokeDasharray={
+                            a.status === "proposed" ? "5 4" : undefined
+                          }
                         />
-                      )}
-                      <rect
-                        x={x1}
-                        y={y1}
-                        width={x2 - x1}
-                        height={y2 - y1}
-                        fill="transparent"
-                        stroke={color}
-                        strokeWidth={isSel ? 3 : 2}
-                        strokeDasharray={
-                          a.status === "proposed" ? "5 4" : undefined
-                        }
-                      />
-                    </g>
-                  )
-                })}
-                {drag && (
-                  <rect
-                    x={Math.min(drag[0], drag[2]) * scale}
-                    y={Math.min(drag[1], drag[3]) * scale}
-                    width={Math.abs(drag[2] - drag[0]) * scale}
-                    height={Math.abs(drag[3] - drag[1]) * scale}
-                    fill="transparent"
-                    stroke={classColour(activeClass)}
-                    strokeWidth={2}
-                  />
-                )}
-              </svg>
+                      </g>
+                    )
+                  })}
+                  {drag && (
+                    <rect
+                      x={Math.min(drag[0], drag[2]) * scale}
+                      y={Math.min(drag[1], drag[3]) * scale}
+                      width={Math.abs(drag[2] - drag[0]) * scale}
+                      height={Math.abs(drag[3] - drag[1]) * scale}
+                      fill="transparent"
+                      stroke={classColour(activeClass)}
+                      strokeWidth={2}
+                    />
+                  )}
+                </svg>
+              </div>
             </div>
           ) : (
             <div className="flex h-64 items-center justify-center">
@@ -2178,6 +2329,15 @@ interface PartsGrid {
 /** How to cut an image into parts that each fill the view at a zoom where
  *  objects can be boxed: at least 1:1 and twice the fitted size, at most 4x.
  *  Null when the whole image already shows at three quarters of its size. */
+/** Show a plot turned a quarter: it fills the view clearly better so. */
+export function isTurned(
+  natural: [number, number],
+  view: [number, number],
+): boolean {
+  // The same rule as the results view (ZoomableOverlay).
+  return shouldRotate(natural[0], natural[1], view[0] - 2, view[1] - 2)
+}
+
 export function chunkLayout(
   natural: [number, number],
   view: { clientWidth: number; clientHeight: number },
@@ -2206,7 +2366,8 @@ export function chunkLayout(
 /** The whole plot, small, with its parts: the one shown, those seen. */
 function PartsMap({
   url,
-  natural,
+  natural: nat,
+  turned = false,
   grid,
   current,
   visited,
@@ -2214,12 +2375,15 @@ function PartsMap({
 }: {
   url: string | null
   natural: [number, number] | null
+  /** The plot is shown turned a quarter (the grid is in screen axes). */
+  turned?: boolean
   grid: PartsGrid
   current: number
   visited: Set<number>
   onPick: (i: number) => void
 }) {
-  if (!natural) return null
+  if (!nat) return null
+  const natural: [number, number] = turned ? [nat[1], nat[0]] : nat
   const h = 44
   const w = Math.max(24, Math.min(220, (h * natural[0]) / natural[1]))
   const hh = Math.min(h, (w * natural[1]) / natural[0])
@@ -2233,7 +2397,17 @@ function PartsMap({
         <img
           src={url}
           alt=""
-          className="absolute inset-0 h-full w-full opacity-70"
+          className="absolute top-0 left-0 max-w-none opacity-70"
+          style={
+            turned
+              ? {
+                  width: hh,
+                  height: w,
+                  transformOrigin: "0 0",
+                  transform: `translateX(${w}px) rotate(90deg)`,
+                }
+              : { width: w, height: hh }
+          }
           draggable={false}
         />
       )}

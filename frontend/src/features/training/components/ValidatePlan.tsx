@@ -613,11 +613,12 @@ export function ValidatePlan({
         </div>
       )}
       <p className="text-muted-foreground text-xs">
-        Validating opens the date's plots one at a time: click a wrong solid box
-        to drop it, click a right dashed one to keep it, draw any the model
-        missed, then <span className="font-medium">Plot validated →</span>.
-        Validated plots train with nothing missed. Preparing proposals saves no
-        counts to Analyze.
+        Validating opens the date's plots one at a time: yes, no or not sure on
+        each proposal, then the whole plot, where you keep any not-sure ones
+        that are right and draw any the model missed, then{" "}
+        <span className="font-medium">Plot validated →</span>. Validated plots
+        train with nothing missed. Preparing proposals saves no counts to
+        Analyze.
       </p>
     </div>
   )

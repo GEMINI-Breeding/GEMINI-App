@@ -18,6 +18,7 @@
 
 import { ImageOff, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
+import { shouldRotate as turnToFit } from "@/features/process/components/ZoomableOverlay"
 
 // ── Public types ───────────────────────────────────────────────────────────────
 
@@ -90,7 +91,9 @@ export interface PlotImageProps {
    * served via `/api/files/download/{path}` with the standard JWT.
    */
   objectPath?: string
-  /** When true, image is displayed rotated 90° CW (for ground/stitch plots). */
+  /** When true, image is displayed rotated 90° CW (for ground/stitch plots).
+   *  Unset: turned when it fills its box clearly better so (a tall plot in a
+   *  wide box), as in the results view. */
   rotate?: boolean
   predictions?: Prediction[]
   showDetections?: boolean
@@ -102,7 +105,7 @@ export interface PlotImageProps {
 
 export function PlotImage({
   objectPath,
-  rotate = false,
+  rotate,
   predictions = [],
   showDetections = false,
   showLabels = true,
@@ -120,7 +123,13 @@ export function PlotImage({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const shouldRotate = rotateOverride !== null ? rotateOverride : rotate
+  const autoTurn = Boolean(
+    dims &&
+      containerSize &&
+      turnToFit(dims.w, dims.h, containerSize.w, containerSize.h),
+  )
+  const shouldRotate =
+    rotateOverride !== null ? rotateOverride : (rotate ?? autoTurn)
 
   // Reset per-image override whenever the rotate prop changes
   useEffect(() => {
@@ -326,6 +335,7 @@ export function PlotImage({
           />
           {/* Rotation toggle button */}
           <button
+            type="button"
             onClick={() => setRotateOverride(!shouldRotate)}
             title={shouldRotate ? "Reset orientation" : "Rotate 90°"}
             className="absolute top-1 right-1 z-10 bg-black/40 hover:bg-black/60 text-white rounded p-1 transition-colors"
@@ -336,6 +346,7 @@ export function PlotImage({
               fill="none"
               stroke="currentColor"
               strokeWidth="2"
+              aria-hidden="true"
             >
               <path
                 d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"

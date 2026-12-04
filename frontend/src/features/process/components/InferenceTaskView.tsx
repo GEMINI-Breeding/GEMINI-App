@@ -104,9 +104,31 @@ export function InferenceTaskView({
   startWith?: "verify" | "missed" | "validate"
 }) {
   const [trainSignal, setTrainSignal] = useState(0)
-  const openable = groups
+  const latest = groups
     .map((g) => ({ name: g.name, job: g.jobs.find(isOpenable) }))
     .filter((x): x is { name: string; job: JobOutput } => Boolean(x.job))
+  // The job opened (from the Training tab: an earlier run of a model, at
+  // another confidence) is listed too, or the switch shows nothing.
+  const opened =
+    task.mode === "blank"
+      ? null
+      : groups
+          .flatMap((g) => g.jobs.map((j) => ({ g, j })))
+          .find(({ j }) => String(j.id) === task.jobId && isOpenable(j))
+  const openable =
+    opened && !latest.some((x) => x.job.id === opened.j.id)
+      ? [
+          ...latest,
+          {
+            name: `${opened.g.name} (${new Date(String(opened.j.created_at ?? "")).toLocaleDateString()}${
+              typeof opened.j.parameters?.confidence_threshold === "number"
+                ? `, from ${Math.round(Number(opened.j.parameters.confidence_threshold) * 100)}%`
+                : ""
+            })`,
+            job: opened.j,
+          },
+        ]
+      : latest
   const job =
     task.mode === "blank"
       ? null

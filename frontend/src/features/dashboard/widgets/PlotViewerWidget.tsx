@@ -558,8 +558,9 @@ export function PlotViewerWidget({
                           : undefined
                       }
                       rotate={
+                        // Ground stitches turn; others turn when that fits better.
                         allRecords?.find((r) => r.id === p.recordId)
-                          ?.pipeline_type === "ground"
+                          ?.pipeline_type === "ground" || undefined
                       }
                       predictions={predsByPlot[p.plotId] ?? []}
                       showDetections={showDetections}

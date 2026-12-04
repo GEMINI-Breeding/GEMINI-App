@@ -30,6 +30,7 @@ export function QuickVerify({
   onAnswer,
   onUndo,
   onDone,
+  autoDone = false,
 }: {
   /** Open questions, in order. */
   queue: QueueItem[]
@@ -39,6 +40,8 @@ export function QuickVerify({
   onUndo: (last: Answer) => void
   /** Leave (the answers are already in the set). */
   onDone: () => void
+  /** Leave by itself once nothing is left to ask (skipped ones included). */
+  autoDone?: boolean
 }) {
   const [skipped, setSkipped] = useState<Set<string>>(new Set())
   const open = useMemo(
@@ -48,6 +51,9 @@ export function QuickVerify({
   const item = open[0] ?? null
   const total = answered.length + queue.length
   const yes = answered.filter((a) => a.yes).length
+  useEffect(() => {
+    if (autoDone && !item) onDone()
+  }, [autoDone, item, onDone])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
