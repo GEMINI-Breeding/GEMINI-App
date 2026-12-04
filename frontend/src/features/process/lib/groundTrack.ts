@@ -401,9 +401,17 @@ export function stitchVersions(
       manifest: null,
     }
     const file = m[2]
-    const plot = /^full_res_mosaic_temp_plot_(.+)\.png$/.exec(file)
-    if (plot) v.plotImages.push({ plotId: plot[1], path: name })
-    else if (file === "combined_mosaic.tif") v.combinedMosaic = name
+    // Older AgRowStitch named some plots AgRowStitch_plot-id-{id}.png.
+    const plot =
+      /^full_res_mosaic_temp_plot_(.+)\.png$/.exec(file) ??
+      /^AgRowStitch_plot-id-(.+)\.png$/.exec(file)
+    if (plot) {
+      // One image per plot: the current name wins over the older one.
+      const at = v.plotImages.findIndex((x) => x.plotId === plot[1])
+      if (at < 0) v.plotImages.push({ plotId: plot[1], path: name })
+      else if (file.startsWith("full_res_"))
+        v.plotImages[at] = { plotId: plot[1], path: name }
+    } else if (file === "combined_mosaic.tif") v.combinedMosaic = name
     else if (file === "stitch_manifest.json") v.manifest = name
     byVersion.set(version, v)
   }

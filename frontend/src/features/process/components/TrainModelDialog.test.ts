@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest"
 
-import { mergeSets, siblingSets } from "./TrainModelDialog"
+import {
+  crossSets,
+  mergeSets,
+  nextVersionName,
+  setDates,
+  siblingSets,
+} from "./TrainModelDialog"
 
 const dir = (date: string, name = "flowers") =>
   `Processed/2026/E/Davis/Cowpea/${date}/Drone/RGB/PlotFrames/labels/${name}`
@@ -35,5 +41,51 @@ describe("mergeSets", () => {
     ])
     expect(Object.keys(m.images).sort()).toEqual(["a", "c"])
     expect(m.classes.sort()).toEqual(["bud", "flower"])
+  })
+})
+
+describe("versions, other experiments and dates", () => {
+  it("names the next version of a model", () => {
+    expect(nextVersionName("1794453526270-Cowpea_flower_count.pt")).toBe(
+      "Cowpea flower count v2",
+    )
+    expect(nextVersionName("Cowpea flower count v2.pt")).toBe(
+      "Cowpea flower count v3",
+    )
+  })
+
+  it("finds the same set in other experiments of the same crop", () => {
+    const mine =
+      "Processed/2026/Trial-A/Davis/Cowpea/2026-08-31/Drone/RGB/PlotFrames/labels/flowers"
+    const all = [
+      mine,
+      "Processed/2026/Trial-A/Davis/Cowpea/2026-09-01/Drone/RGB/PlotFrames/labels/flowers",
+      "Processed/2025/GEMINI/Kearney/cowpea/2025-08-01/Drone/RGB/PlotFrames/labels/flowers",
+      "Processed/2025/GEMINI/Kearney/Sorghum/2025-08-01/Drone/RGB/PlotFrames/labels/flowers",
+      "Processed/2025/GEMINI/Kearney/Cowpea/2025-08-01/Drone/RGB/PlotFrames/labels/pods",
+    ]
+    expect(crossSets(mine, all)).toEqual([all[2]])
+  })
+
+  it("lists the dates of a set's images", () => {
+    expect(
+      setDates({
+        classes: [],
+        images: {
+          "Processed/a/b/c/d/2026-09-01/x.png": {
+            width: 1,
+            height: 1,
+            annotations: [],
+            done: true,
+          },
+          "Processed/a/b/c/d/2026-08-31/y.png": {
+            width: 1,
+            height: 1,
+            annotations: [],
+            done: true,
+          },
+        },
+      }),
+    ).toEqual(["2026-08-31", "2026-09-01"])
   })
 })

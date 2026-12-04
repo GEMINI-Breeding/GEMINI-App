@@ -201,4 +201,23 @@ describe("stitchVersions", () => {
     expect(nextStitchPrefix(SCOPE, v)).toBe(`${PROC}AgRowStitch_v3/`)
     expect(nextStitchPrefix(SCOPE, [])).toBe(`${PROC}AgRowStitch_v1/`)
   })
+
+  it("takes the older AgRowStitch_plot-id names, one image per plot", () => {
+    const [v] = stitchVersions(
+      [
+        file(`${PROC}AgRowStitch_v0/AgRowStitch_plot-id-3.png`),
+        file(`${PROC}AgRowStitch_v0/AgRowStitch_plot-id-1.png`),
+        file(`${PROC}AgRowStitch_v0/full_res_mosaic_temp_plot_1.png`),
+        file(`${PROC}AgRowStitch_v0/AgRowStitch_plot-id-1.log`),
+      ],
+      SCOPE,
+    )
+    expect(v.plotImages).toEqual([
+      {
+        plotId: "1",
+        path: `${PROC}AgRowStitch_v0/full_res_mosaic_temp_plot_1.png`,
+      },
+      { plotId: "3", path: `${PROC}AgRowStitch_v0/AgRowStitch_plot-id-3.png` },
+    ])
+  })
 })

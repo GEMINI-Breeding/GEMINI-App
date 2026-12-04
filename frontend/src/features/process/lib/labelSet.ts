@@ -14,16 +14,24 @@ export interface Ann {
   points?: [number, number][]
   /** Proposed by a model and not yet confirmed, or kept. */
   status: "proposed" | "kept"
-  source: "model" | "similar" | "sam" | "hand"
+  /** "pseudo": a model's detection used as a label (pseudoLabels.ts). */
+  source: "model" | "similar" | "sam" | "hand" | "pseudo"
   confidence?: number
+  /** A pseudo-label the person confirmed (a yes in Quick verify). */
+  verified?: boolean
 }
 
 export interface LabelledImage {
   width: number
   height: number
   annotations: Ann[]
-  /** The person has looked at this image and saved it. */
+  /** The person has looked at this image and saved it, or (pseudo-labelled)
+   *  every question on it is answered. */
   done: boolean
+  /** Labelled from a model's detections (pseudo-labels), not by hand. */
+  pseudo?: boolean
+  /** Boxes the person said no to: not proposed again. */
+  rejected?: [number, number, number, number][]
 }
 
 export interface LabelSet {
@@ -91,7 +99,8 @@ export function newProposals(existing: Ann[], proposed: Ann[]): Ann[] {
   return proposed.filter((p) => !existing.some((e) => iou(e.box, p.box) > 0.5))
 }
 
-/** COCO JSON of the kept objects on the images the person saved. */
+/** COCO JSON of the kept objects on the images the person saved (and on
+ *  pseudo-labelled images, with their open questions as ignore boxes). */
 export function toCoco(set: LabelSet): object {
   const categories = set.classes.map((name, i) => ({ id: i + 1, name }))
   const catId = new Map(set.classes.map((c, i) => [c, i + 1]))
@@ -100,7 +109,9 @@ export function toCoco(set: LabelSet): object {
   let imgId = 0
   let annId = 0
   for (const [path, img] of Object.entries(set.images)) {
-    if (!img.done) continue
+    // Pseudo-labelled images train before every question is answered: the
+    // open questions go as "ignore" boxes (their tiles are left out).
+    if (!img.done && !img.pseudo) continue
     imgId += 1
     images.push({
       id: imgId,
@@ -109,7 +120,7 @@ export function toCoco(set: LabelSet): object {
       height: img.height,
     })
     for (const a of img.annotations) {
-      if (a.status !== "kept") continue
+      if (a.status !== "kept" && !img.pseudo) continue
       annId += 1
       const [x1, y1, x2, y2] = a.box
       annotations.push({
@@ -120,6 +131,10 @@ export function toCoco(set: LabelSet): object {
         area: (x2 - x1) * (y2 - y1),
         iscrowd: 0,
         segmentation: a.points?.length ? [a.points.flat()] : [],
+        // Training reports how many labels came from where.
+        source:
+          a.source === "pseudo" ? (a.verified ? "verified" : "pseudo") : "hand",
+        ...(a.status === "proposed" ? { ignore: true } : {}),
       })
     }
   }

@@ -2,8 +2,9 @@
  * InferenceResults — every inference job recorded on a run, from this screen
  * or from the agent, grouped by the model that ran it.
  *
- * For each model: how many plots it counted and the average count of its
- * latest finished job, earlier jobs below it, and a button that opens a job's
+ * For each model: a few plots of its latest finished job as close-ups with
+ * the detections drawn (InferencePreview), how many plots it counted and the
+ * average count, earlier jobs below it, and a button that opens a job's
  * results right under it (InferenceJobView). A model the pipeline does not list yet (one
  * the agent chose) can be added to it in one click, so it can be run again
  * by hand.
@@ -31,6 +32,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InferenceJobView } from "@/features/process/components/InferenceJobView"
+import { InferencePreview } from "@/features/process/components/InferencePreview"
 import {
   type InferenceModel,
   modelDisplayName,
@@ -228,6 +230,12 @@ export function InferenceResults({
           const listed = g.model
             ? configured.some((c) => sameModel(c, g.model as InferenceModel))
             : true
+          // A look at the model's latest finished run over the plots.
+          const latest = g.jobs.find(
+            (j) =>
+              j.status === "COMPLETED" &&
+              isBatchInferenceResult((j as { result?: unknown }).result),
+          )
           return (
             <div
               key={`${g.name}-${g.model ? modelKey(g.model) : ""}`}
@@ -254,6 +262,15 @@ export function InferenceResults({
                   </Button>
                 )}
               </div>
+              {latest && open !== String(latest.id) && (
+                <InferencePreview
+                  job={latest}
+                  onOpen={() => {
+                    setLabelFrom(null)
+                    setOpen(String(latest.id))
+                  }}
+                />
+              )}
               <ul className="mt-2 space-y-1">
                 {g.jobs.map((j) => (
                   <li key={j.id}>

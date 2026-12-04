@@ -44,11 +44,16 @@ import { toast } from "sonner"
 import { type JobOutput, JobsService, PlotGeometryService } from "@/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { LabelAcrossDates } from "@/features/process/components/LabelAcrossDates"
 import { LabelingWorker } from "@/features/process/components/LabelingWorker"
 import {
   classColour,
   useAuthedBlobUrl,
 } from "@/features/process/components/predictionView"
+import {
+  type Answer,
+  QuickVerify,
+} from "@/features/process/components/QuickVerify"
 import { TrainModelDialog } from "@/features/process/components/TrainModelDialog"
 import type { InferenceModel } from "@/features/process/lib/inferenceModels"
 import { useUploadedWeights } from "@/features/process/lib/knownModels"
@@ -61,6 +66,15 @@ import {
   newProposals,
   toCoco,
 } from "@/features/process/lib/labelSet"
+import {
+  DEFAULT_PSEUDO,
+  decide,
+  type PseudoOptions,
+  pseudoLabelSet,
+  type QueueItem,
+  undecide,
+  verifyQueue,
+} from "@/features/process/lib/pseudoLabels"
 import { useAllPipelines } from "@/features/process/lib/runStore"
 import {
   PROMPT_TIPS,
@@ -142,12 +156,28 @@ interface WorkspaceProps {
   onClose: () => void
   /** Add a model trained from these labels to the pipeline. */
   onUseTrained?: (m: InferenceModel) => void
+  /** Pseudo-label the images from `initial` as soon as the set is loaded. */
+  autoPseudo?: boolean
 }
 
 /** The labelled sets these images already have (one per object, e.g.
  *  "flowers", "pods"; made here or by the agent), and which one is open. A
  *  new set is started by naming it. Switching opens that set afresh. */
-export function LabelingWorkspace(props: WorkspaceProps) {
+export function LabelingWorkspace(outer: WorkspaceProps) {
+  // Frames of another date (or experiment) opened from "Other dates".
+  const [elsewhere, setElsewhere] = useState<{
+    images: string[]
+    initial?: WorkspaceProps["initial"]
+    where: string
+  } | null>(null)
+  const props: WorkspaceProps = elsewhere
+    ? {
+        ...outer,
+        images: elsewhere.images,
+        initial: elsewhere.initial,
+        autoPseudo: Boolean(elsewhere.initial),
+      }
+    : outer
   const base = labelSetDirectory(props.images[0] ?? "", "")
   const sets = useQuery({
     queryKey: ["label-sets", base],
@@ -182,13 +212,36 @@ export function LabelingWorkspace(props: WorkspaceProps) {
       </p>
     )
   return (
-    <LabelingSession
-      key={current}
-      {...props}
-      setName={current}
-      setNames={names.includes(current) ? names : [...names, current].sort()}
-      onSetName={setChosen}
-    />
+    <div className="flex flex-col gap-2">
+      <LabelAcrossDates
+        currentImage={props.images[0] ?? ""}
+        setName={current}
+        onOpen={(images, initial, where) =>
+          setElsewhere({ images, initial, where })
+        }
+      />
+      {elsewhere && (
+        <div className="border-primary/40 bg-primary/5 flex items-center gap-2 rounded-md border px-2 py-1 text-xs">
+          Labelling {elsewhere.images.length} frames of {elsewhere.where}
+          {elsewhere.initial ? ", started from the model's detections" : ""}.
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-xs"
+            onClick={() => setElsewhere(null)}
+          >
+            Back to this run&rsquo;s images
+          </Button>
+        </div>
+      )}
+      <LabelingSession
+        key={`${base}${current}`}
+        {...props}
+        setName={current}
+        setNames={names.includes(current) ? names : [...names, current].sort()}
+        onSetName={setChosen}
+      />
+    </div>
   )
 }
 
@@ -198,6 +251,7 @@ function LabelingSession({
   experimentId,
   onClose,
   onUseTrained,
+  autoPseudo,
   setName,
   setNames,
   onSetName,
@@ -258,6 +312,11 @@ function LabelingSession({
     [experimentId],
   )
   const [selected, setSelected] = useState<string | null>(null)
+  // Pseudo-labels and quick verification (pseudoLabels.ts, QuickVerify).
+  const [verifying, setVerifying] = useState(false)
+  const [answered, setAnswered] = useState<Answer[]>([])
+  const [pseudoOpen, setPseudoOpen] = useState(false)
+  const [pseudoOpts, setPseudoOpts] = useState<PseudoOptions>(DEFAULT_PSEUDO)
   const [newClass, setNewClass] = useState("")
   const [dirty, setDirty] = useState(false)
 
@@ -586,9 +645,64 @@ function LabelingSession({
     setIdx((i) => Math.max(0, Math.min(images.length - 1, i + d)))
   }
 
+  const queue = useMemo(() => verifyQueue(set, images), [set, images])
+  const hasDetections = Object.values(initial ?? {}).some((p) => p.length > 0)
+  const applyPseudo = useCallback(
+    (opts: PseudoOptions) => {
+      const r = pseudoLabelSet(set, initial ?? {}, opts)
+      setSet(r.set)
+      save.mutate(r.set)
+      toast.success(
+        `${r.images} images: ${r.kept} objects kept as labels, ${r.asked} to verify`,
+      )
+      setPseudoOpen(false)
+      if (r.asked > 0) {
+        setAnswered([])
+        setVerifying(true)
+      }
+    },
+    [set, initial, save],
+  )
+  const autoDone = useRef(false)
+  useEffect(() => {
+    if (!autoPseudo || !loaded || autoDone.current) return
+    autoDone.current = true
+    applyPseudo(pseudoOpts)
+  }, [autoPseudo, loaded, applyPseudo, pseudoOpts])
+  // Answers save in small batches (and on leaving), not on every key.
+  const unsaved = useRef(0)
+  const answer = useCallback(
+    (item: QueueItem, yes: boolean) => {
+      setSet((s) => {
+        const next = decide(s, item.image, item.ann.id, yes)
+        unsaved.current += 1
+        if (unsaved.current >= 10) {
+          unsaved.current = 0
+          save.mutate(next)
+        }
+        return next
+      })
+      setAnswered((a) => [...a, { item, yes }])
+    },
+    [save],
+  )
+  const unanswer = useCallback((last: Answer) => {
+    setSet((s) => undecide(s, last.item.image, last.item.ann, last.yes))
+    setAnswered((a) => a.slice(0, -1))
+  }, [])
+  const leaveVerify = useCallback(() => {
+    unsaved.current = 0
+    setSet((s) => {
+      save.mutate(s)
+      return s
+    })
+    setVerifying(false)
+  }, [save])
+
   // Keyboard: the whole flow without the mouse leaving the image.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (verifying) return
       const t = e.target as HTMLElement | null
       if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return
       const k = e.key.toLowerCase()
@@ -837,6 +951,29 @@ function LabelingSession({
           </span>
         )}
         <span className="ml-auto flex items-center gap-1">
+          {hasDetections && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7"
+              onClick={() => setPseudoOpen((v) => !v)}
+              title="Use the model's detections on all these images as labels: the confident ones kept, the uncertain ones asked yes / no"
+              data-testid="labeling-pseudo"
+            >
+              <Sparkles className="mr-1 h-3.5 w-3.5" /> Pseudo-label
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant={queue.length ? "default" : "outline"}
+            className="h-7"
+            disabled={!queue.length && !verifying}
+            onClick={() => (verifying ? leaveVerify() : setVerifying(true))}
+            title="Answer the proposed objects one by one: yes or no"
+            data-testid="labeling-verify"
+          >
+            {verifying ? "Back to drawing" : `Quick verify (${queue.length})`}
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -873,464 +1010,530 @@ function LabelingSession({
         </span>
       </div>
 
-      {describeOpen && (
-        <form
-          className="bg-muted/40 flex flex-wrap items-start gap-2 rounded-md border p-2 text-xs"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void describe(describeText)
-          }}
-          data-testid="labeling-describe-row"
+      {pseudoOpen && (
+        <div
+          className="bg-muted/40 flex flex-wrap items-center gap-3 rounded-md border p-2 text-xs"
+          data-testid="labeling-pseudo-options"
         >
-          <select
-            className="bg-background h-7 rounded border px-1"
-            value={describeModel}
-            onChange={(e) => setDescribeModel(e.target.value)}
-            title="SAM 3 found the most cowpea pods and flowers in the lab's tests and draws outlines; OWLv2 draws boxes and needs no token"
-          >
-            {ZERO_SHOT_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-          <textarea
-            className="bg-background min-w-72 flex-1 rounded border px-2 py-1 font-mono"
-            rows={Math.min(3, Math.max(1, describeText.split("\n").length))}
-            value={describeText}
-            onChange={(e) => setDescribeText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault()
-                void describe(describeText)
+          <span className="font-medium">
+            Pseudo-label {images.length} images
+          </span>
+          <label htmlFor="pseudo-keep" className="flex items-center gap-1">
+            Keep as labels at confidence ≥
+            <Input
+              id="pseudo-keep"
+              type="number"
+              step={0.05}
+              min={0}
+              max={1}
+              className="h-7 w-16"
+              value={pseudoOpts.keepAt}
+              onChange={(e) =>
+                setPseudoOpts((o) => ({ ...o, keepAt: Number(e.target.value) }))
               }
-            }}
-            placeholder="pod: one mottled cowpea pod, not a leaf, not a stem"
-            title={PROMPT_TIPS.join("\n")}
-          />
+            />
+          </label>
+          <label htmlFor="pseudo-ask" className="flex items-center gap-1">
+            Ask yes / no from
+            <Input
+              id="pseudo-ask"
+              type="number"
+              step={0.05}
+              min={0}
+              max={1}
+              className="h-7 w-16"
+              value={pseudoOpts.askAt}
+              onChange={(e) =>
+                setPseudoOpts((o) => ({ ...o, askAt: Number(e.target.value) }))
+              }
+            />
+          </label>
           <Button
             size="sm"
             className="h-7"
-            disabled={Boolean(busy)}
-            type="submit"
+            onClick={() => applyPseudo(pseudoOpts)}
           >
-            Find
+            Apply
           </Button>
-          <span className="text-muted-foreground basis-full">
-            One object per line, as name: description; say what it is not (“…,
-            not a leaf”). Kept proposals carry to the next image.
-            {describeModel === "sam3" && !hfToken && !hasSam3Weights
-              ? " SAM 3 needs a Hugging Face token: save one in Settings → Keys & tokens (or upload sam3.pt to Models/weights)."
-              : ""}
-            {!hfToken && !hasSam3Weights && describeModel === "owlv2"
-              ? " Using OWLv2: SAM 3 (outlines, usually better) needs a Hugging Face token in Settings → Keys & tokens."
-              : ""}
+          <span className="text-muted-foreground">
+            Images you labelled by hand are left as they are; boxes you said no
+            to are not asked again.
           </span>
-        </form>
+        </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-1 text-xs">
-        {(
-          [
-            [
-              "box",
-              "B",
-              "Box",
-              BoxSelect,
-              "Drag a box around one object: it is kept, and is an example for Find similar",
-            ],
-            [
-              "point",
-              "P",
-              "Click → outline",
-              MousePointer2,
-              "Click inside one object: its exact outline (SAM 2) is kept",
-            ],
-            [
-              "select",
-              "V",
-              "Select",
-              SquareDashedMousePointer,
-              "Click an object to select it (Delete removes it)",
-            ],
-          ] as const
-        ).map(([t, key, label, Icon, hint]) => (
-          <Button
-            key={t}
-            size="sm"
-            variant={tool === t ? "default" : "outline"}
-            className="h-7 px-2"
-            onClick={() => setTool(t)}
-            title={`${hint} (${key})`}
+      {verifying && (
+        <QuickVerify
+          queue={queue}
+          answered={answered}
+          onAnswer={answer}
+          onUndo={unanswer}
+          onDone={leaveVerify}
+        />
+      )}
+
+      <div hidden={verifying} className="flex flex-col gap-2">
+        {describeOpen && (
+          <form
+            className="bg-muted/40 flex flex-wrap items-start gap-2 rounded-md border p-2 text-xs"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void describe(describeText)
+            }}
+            data-testid="labeling-describe-row"
           >
-            <Icon className="mr-1 h-3.5 w-3.5" /> {label}
-          </Button>
-        ))}
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7 px-2"
-          disabled={Boolean(busy)}
-          onClick={() => void findSimilar()}
-          title={`Propose every object like the examples (F). Examples: every kept ${activeClass || "object"} box on this image, or, with none here yet, those of the latest image you labelled. One is enough to start; a few varied ones find more.`}
-          data-testid="labeling-find-similar"
-        >
-          <Sparkles className="mr-1 h-3.5 w-3.5" /> Find similar
-          <span className="text-muted-foreground ml-1 font-normal">
-            · {exampleNote}
-          </span>
-        </Button>
-        <Button
-          size="sm"
-          variant={describeOpen ? "default" : "outline"}
-          className="h-7 px-2"
-          onClick={() => {
-            setDescribeOpen((v) => !v)
-            if (!describeText)
-              setDescribeText(
-                `${activeClass}: one ${activeClass === "object" ? "plant" : activeClass}`,
-              )
-          }}
-          title="Describe the object in words: SAM 3 proposes every match, with outlines (D)"
-          data-testid="labeling-describe"
-        >
-          <Type className="mr-1 h-3.5 w-3.5" /> Describe
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7 px-2"
-          disabled={Boolean(busy) || !kept}
-          onClick={() => void segmentKept()}
-          title="Exact outlines (SAM 2) for every kept box that has none yet (M)"
-        >
-          <WandSparkles className="mr-1 h-3.5 w-3.5" /> Masks
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-7 w-7 p-0"
-          disabled={!canUndo}
-          onClick={() => stepHistory(true)}
-          title="Undo (⌘Z / Ctrl+Z)"
-          aria-label="Undo"
-          data-testid="label-undo"
-        >
-          <Undo2 className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-7 w-7 p-0"
-          disabled={!canRedo}
-          onClick={() => stepHistory(false)}
-          title="Redo (⇧⌘Z / Ctrl+Y)"
-          aria-label="Redo"
-          data-testid="label-redo"
-        >
-          <Redo2 className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7 px-2"
-          disabled={!proposed}
-          onClick={() =>
-            setAnns((a) => a.map((x) => ({ ...x, status: "kept" as const })))
-          }
-          title="Keep every proposal (Enter)"
-        >
-          Keep all
-        </Button>
-        {selected && (
+            <select
+              className="bg-background h-7 rounded border px-1"
+              value={describeModel}
+              onChange={(e) => setDescribeModel(e.target.value)}
+              title="SAM 3 found the most cowpea pods and flowers in the lab's tests and draws outlines; OWLv2 draws boxes and needs no token"
+            >
+              {ZERO_SHOT_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            <textarea
+              className="bg-background min-w-72 flex-1 rounded border px-2 py-1 font-mono"
+              rows={Math.min(3, Math.max(1, describeText.split("\n").length))}
+              value={describeText}
+              onChange={(e) => setDescribeText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault()
+                  void describe(describeText)
+                }
+              }}
+              placeholder="pod: one mottled cowpea pod, not a leaf, not a stem"
+              title={PROMPT_TIPS.join("\n")}
+            />
+            <Button
+              size="sm"
+              className="h-7"
+              disabled={Boolean(busy)}
+              type="submit"
+            >
+              Find
+            </Button>
+            <span className="text-muted-foreground basis-full">
+              One object per line, as name: description; say what it is not (“…,
+              not a leaf”). Kept proposals carry to the next image.
+              {describeModel === "sam3" && !hfToken && !hasSam3Weights
+                ? " SAM 3 needs a Hugging Face token: save one in Settings → Keys & tokens (or upload sam3.pt to Models/weights)."
+                : ""}
+              {!hfToken && !hasSam3Weights && describeModel === "owlv2"
+                ? " Using OWLv2: SAM 3 (outlines, usually better) needs a Hugging Face token in Settings → Keys & tokens."
+                : ""}
+            </span>
+          </form>
+        )}
+
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          {(
+            [
+              [
+                "box",
+                "B",
+                "Box",
+                BoxSelect,
+                "Drag a box around one object: it is kept, and is an example for Find similar",
+              ],
+              [
+                "point",
+                "P",
+                "Click → outline",
+                MousePointer2,
+                "Click inside one object: its exact outline (SAM 2) is kept",
+              ],
+              [
+                "select",
+                "V",
+                "Select",
+                SquareDashedMousePointer,
+                "Click an object to select it (Delete removes it)",
+              ],
+            ] as const
+          ).map(([t, key, label, Icon, hint]) => (
+            <Button
+              key={t}
+              size="sm"
+              variant={tool === t ? "default" : "outline"}
+              className="h-7 px-2"
+              onClick={() => setTool(t)}
+              title={`${hint} (${key})`}
+            >
+              <Icon className="mr-1 h-3.5 w-3.5" /> {label}
+            </Button>
+          ))}
           <Button
             size="sm"
             variant="outline"
             className="h-7 px-2"
-            onClick={() => {
-              setAnns((a) => a.filter((x) => x.id !== selected))
-              setSelected(null)
-            }}
+            disabled={Boolean(busy)}
+            onClick={() => void findSimilar()}
+            title={`Propose every object like the examples (F). Examples: every kept ${activeClass || "object"} box on this image, or, with none here yet, those of the latest image you labelled. One is enough to start; a few varied ones find more.`}
+            data-testid="labeling-find-similar"
           >
-            <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
+            <Sparkles className="mr-1 h-3.5 w-3.5" /> Find similar
+            <span className="text-muted-foreground ml-1 font-normal">
+              · {exampleNote}
+            </span>
           </Button>
-        )}
-        <span className="text-muted-foreground mx-2">Class</span>
-        {set.classes.map((c, i) => (
           <Button
-            key={c}
             size="sm"
-            variant={activeClass === c ? "default" : "outline"}
+            variant={describeOpen ? "default" : "outline"}
             className="h-7 px-2"
-            onClick={() => setCls(c)}
-            title={`${c} (${i + 1})`}
+            onClick={() => {
+              setDescribeOpen((v) => !v)
+              if (!describeText)
+                setDescribeText(
+                  `${activeClass}: one ${activeClass === "object" ? "plant" : activeClass}`,
+                )
+            }}
+            title="Describe the object in words: SAM 3 proposes every match, with outlines (D)"
+            data-testid="labeling-describe"
           >
-            <span
-              className="mr-1 inline-block h-2 w-2 rounded-full"
-              style={{ background: classColour(c) }}
-            />
-            {c}
+            <Type className="mr-1 h-3.5 w-3.5" /> Describe
           </Button>
-        ))}
-        <form
-          className="flex items-center gap-1"
-          onSubmit={(e) => {
-            e.preventDefault()
-            const c = newClass.trim()
-            if (!c) return
-            setSet((s) =>
-              s.classes.includes(c) ? s : { ...s, classes: [...s.classes, c] },
-            )
-            setCls(c)
-            setNewClass("")
-          }}
-        >
-          <Input
-            value={newClass}
-            onChange={(e) => setNewClass(e.target.value)}
-            placeholder="new class"
-            className="h-7 w-28 text-xs"
-          />
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2"
+            disabled={Boolean(busy) || !kept}
+            onClick={() => void segmentKept()}
+            title="Exact outlines (SAM 2) for every kept box that has none yet (M)"
+          >
+            <WandSparkles className="mr-1 h-3.5 w-3.5" /> Masks
+          </Button>
           <Button
             size="sm"
             variant="ghost"
             className="h-7 w-7 p-0"
-            type="submit"
-            aria-label="Add class"
+            disabled={!canUndo}
+            onClick={() => stepHistory(true)}
+            title="Undo (⌘Z / Ctrl+Z)"
+            aria-label="Undo"
+            data-testid="label-undo"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Undo2 className="h-3.5 w-3.5" />
           </Button>
-        </form>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1 text-xs">
-        <span className="text-muted-foreground mr-1">Zoom</span>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7 w-7 p-0"
-          aria-label="Zoom out"
-          title="Zoom out (−)"
-          onClick={() => zoomTo(scale / 1.5)}
-        >
-          <ZoomOut className="h-3.5 w-3.5" />
-        </Button>
-        <span className="w-12 text-center tabular-nums">
-          {Math.round(scale * 100)}%
-        </span>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7 w-7 p-0"
-          aria-label="Zoom in"
-          title="Zoom in (+)"
-          onClick={() => zoomTo(scale * 1.5)}
-        >
-          <ZoomIn className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          size="sm"
-          variant={zoom === null ? "secondary" : "outline"}
-          className="h-7"
-          title="Fit the whole image in the view (0)"
-          onClick={() => zoomTo(null)}
-        >
-          <Maximize className="mr-1 h-3.5 w-3.5" /> Fit
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7"
-          title="One image pixel per screen pixel"
-          onClick={() => zoomTo(1)}
-        >
-          100%
-        </Button>
-        <span className="text-muted-foreground ml-2">
-          Ctrl/⌘ + scroll zooms at the pointer · scroll or hold Space and drag
-          to move around
-        </span>
-      </div>
-
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: Space-drag panning; the view also scrolls by keyboard and scrollbars */}
-      <div
-        ref={viewRef}
-        className="flex h-[70vh] overflow-auto rounded border bg-black"
-        style={{
-          cursor: spaceHeld ? (pan.current ? "grabbing" : "grab") : undefined,
-        }}
-        onMouseDownCapture={(e) => {
-          if (!spaceHeld || !viewRef.current) return
-          e.preventDefault()
-          e.stopPropagation()
-          const v = viewRef.current
-          pan.current = [e.clientX, e.clientY, v.scrollLeft, v.scrollTop]
-        }}
-        onMouseMoveCapture={(e) => {
-          if (!pan.current || !viewRef.current) return
-          e.stopPropagation()
-          const [x0, y0, l0, t0] = pan.current
-          viewRef.current.scrollLeft = l0 - (e.clientX - x0)
-          viewRef.current.scrollTop = t0 - (e.clientY - y0)
-        }}
-        onMouseUpCapture={(e) => {
-          if (!pan.current) return
-          e.stopPropagation()
-          pan.current = null
-        }}
-        onMouseLeave={() => {
-          pan.current = null
-        }}
-      >
-        {url ? (
-          // m-auto centres the image while it is smaller than the view, and
-          // lets it scroll from its edge once it is larger.
-          <div className="relative m-auto shrink-0">
-            <img
-              ref={imgRef}
-              src={url}
-              alt=""
-              onLoad={onImgLoad}
-              className="block max-w-none"
-              style={
-                natural
-                  ? { width: natural[0] * scale, height: natural[1] * scale }
-                  : { maxWidth: "100%", maxHeight: "100%" }
-              }
-              draggable={false}
-            />
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: drawing surface; every action has a key (B, P, F, M, Enter, arrows) */}
-            <svg
-              className="absolute inset-0 h-full w-full"
-              style={{ cursor: tool === "select" ? "default" : "crosshair" }}
-              onMouseDown={(e) => {
-                if (tool !== "box" || busy) return
-                const [x, y] = toImage(e)
-                setDrag([x, y, x, y])
-              }}
-              onMouseMove={(e) => {
-                if (!drag) return
-                const [x, y] = toImage(e)
-                setDrag([drag[0], drag[1], x, y])
-              }}
-              onMouseUp={() => {
-                if (!drag) return
-                const [x1, y1, x2, y2] = drag
-                setDrag(null)
-                if (Math.abs(x2 - x1) < 4 || Math.abs(y2 - y1) < 4) return
-                setAnns((a) => [
-                  ...a,
-                  {
-                    id: newId(),
-                    cls: activeClass,
-                    box: [
-                      Math.min(x1, x2),
-                      Math.min(y1, y2),
-                      Math.max(x1, x2),
-                      Math.max(y1, y2),
-                    ],
-                    status: "kept",
-                    source: "hand",
-                  },
-                ])
-              }}
-              onClick={(e) => {
-                if (tool !== "point" || busy) return
-                const [x, y] = toImage(e)
-                void segmentPoint(x, y)
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 w-7 p-0"
+            disabled={!canRedo}
+            onClick={() => stepHistory(false)}
+            title="Redo (⇧⌘Z / Ctrl+Y)"
+            aria-label="Redo"
+            data-testid="label-redo"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2"
+            disabled={!proposed}
+            onClick={() =>
+              setAnns((a) => a.map((x) => ({ ...x, status: "kept" as const })))
+            }
+            title="Keep every proposal (Enter)"
+          >
+            Keep all
+          </Button>
+          {selected && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2"
+              onClick={() => {
+                setAnns((a) => a.filter((x) => x.id !== selected))
+                setSelected(null)
               }}
             >
-              <title>Labels</title>
-              {anns.map((a) => {
-                const colour = classColour(a.cls)
-                const [x1, y1, x2, y2] = a.box.map((v) => v * scale)
-                const isSel = a.id === selected
-                return (
-                  // biome-ignore lint/a11y/noStaticElementInteractions: SVG shapes; the keyboard flow covers the same actions
-                  <g
-                    key={a.id}
-                    onClick={(e) => {
-                      if (tool !== "select") return
-                      e.stopPropagation()
-                      if (a.status === "proposed")
-                        setAnns((all) =>
-                          all.map((x) =>
-                            x.id === a.id ? { ...x, status: "kept" } : x,
-                          ),
-                        )
-                      else setSelected(isSel ? null : a.id)
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      setAnns((all) => all.filter((x) => x.id !== a.id))
-                    }}
-                    style={{
-                      cursor: tool === "select" ? "pointer" : undefined,
-                    }}
-                  >
-                    {a.points && (
-                      <polygon
-                        points={a.points
-                          .map(([px, py]) => `${px * scale},${py * scale}`)
-                          .join(" ")}
-                        fill={colour}
-                        fillOpacity={a.status === "kept" ? 0.3 : 0.12}
-                        stroke="none"
-                      />
-                    )}
-                    <rect
-                      x={x1}
-                      y={y1}
-                      width={x2 - x1}
-                      height={y2 - y1}
-                      fill="transparent"
-                      stroke={colour}
-                      strokeWidth={isSel ? 3 : 2}
-                      strokeDasharray={
-                        a.status === "proposed" ? "5 4" : undefined
-                      }
-                    />
-                  </g>
-                )
-              })}
-              {drag && (
-                <rect
-                  x={Math.min(drag[0], drag[2]) * scale}
-                  y={Math.min(drag[1], drag[3]) * scale}
-                  width={Math.abs(drag[2] - drag[0]) * scale}
-                  height={Math.abs(drag[3] - drag[1]) * scale}
-                  fill="transparent"
-                  stroke={classColour(activeClass)}
-                  strokeWidth={2}
-                />
-              )}
-            </svg>
-          </div>
-        ) : (
-          <div className="flex h-64 items-center justify-center">
-            <Loader2 className="h-5 w-5 animate-spin text-white/60" />
-          </div>
-        )}
-      </div>
+              <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
+            </Button>
+          )}
+          <span className="text-muted-foreground mx-2">Class</span>
+          {set.classes.map((c, i) => (
+            <Button
+              key={c}
+              size="sm"
+              variant={activeClass === c ? "default" : "outline"}
+              className="h-7 px-2"
+              onClick={() => setCls(c)}
+              title={`${c} (${i + 1})`}
+            >
+              <span
+                className="mr-1 inline-block h-2 w-2 rounded-full"
+                style={{ background: classColour(c) }}
+              />
+              {c}
+            </Button>
+          ))}
+          <form
+            className="flex items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const c = newClass.trim()
+              if (!c) return
+              setSet((s) =>
+                s.classes.includes(c)
+                  ? s
+                  : { ...s, classes: [...s.classes, c] },
+              )
+              setCls(c)
+              setNewClass("")
+            }}
+          >
+            <Input
+              value={newClass}
+              onChange={(e) => setNewClass(e.target.value)}
+              placeholder="new class"
+              className="h-7 w-28 text-xs"
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 w-7 p-0"
+              type="submit"
+              aria-label="Add class"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </Button>
+          </form>
+        </div>
 
-      <div className="flex items-center gap-2 text-xs">
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7"
-          disabled={idx === 0}
-          onClick={() => markDoneAndGo(-1)}
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          <span className="text-muted-foreground mr-1">Zoom</span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 w-7 p-0"
+            aria-label="Zoom out"
+            title="Zoom out (−)"
+            onClick={() => zoomTo(scale / 1.5)}
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </Button>
+          <span className="w-12 text-center tabular-nums">
+            {Math.round(scale * 100)}%
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 w-7 p-0"
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+            onClick={() => zoomTo(scale * 1.5)}
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant={zoom === null ? "secondary" : "outline"}
+            className="h-7"
+            title="Fit the whole image in the view (0)"
+            onClick={() => zoomTo(null)}
+          >
+            <Maximize className="mr-1 h-3.5 w-3.5" /> Fit
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7"
+            title="One image pixel per screen pixel"
+            onClick={() => zoomTo(1)}
+          >
+            100%
+          </Button>
+          <span className="text-muted-foreground ml-2">
+            Ctrl/⌘ + scroll zooms at the pointer · scroll or hold Space and drag
+            to move around
+          </span>
+        </div>
+
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: Space-drag panning; the view also scrolls by keyboard and scrollbars */}
+        <div
+          ref={viewRef}
+          className="flex h-[70vh] overflow-auto rounded border bg-black"
+          style={{
+            cursor: spaceHeld ? (pan.current ? "grabbing" : "grab") : undefined,
+          }}
+          onMouseDownCapture={(e) => {
+            if (!spaceHeld || !viewRef.current) return
+            e.preventDefault()
+            e.stopPropagation()
+            const v = viewRef.current
+            pan.current = [e.clientX, e.clientY, v.scrollLeft, v.scrollTop]
+          }}
+          onMouseMoveCapture={(e) => {
+            if (!pan.current || !viewRef.current) return
+            e.stopPropagation()
+            const [x0, y0, l0, t0] = pan.current
+            viewRef.current.scrollLeft = l0 - (e.clientX - x0)
+            viewRef.current.scrollTop = t0 - (e.clientY - y0)
+          }}
+          onMouseUpCapture={(e) => {
+            if (!pan.current) return
+            e.stopPropagation()
+            pan.current = null
+          }}
+          onMouseLeave={() => {
+            pan.current = null
+          }}
         >
-          <ChevronLeft className="mr-1 h-3.5 w-3.5" /> Previous
-        </Button>
-        <Button
-          size="sm"
-          className="h-7"
-          disabled={idx >= images.length - 1}
-          onClick={() => markDoneAndGo(1)}
-        >
-          Save &amp; next <ChevronRight className="ml-1 h-3.5 w-3.5" />
-        </Button>
+          {url ? (
+            // m-auto centres the image while it is smaller than the view, and
+            // lets it scroll from its edge once it is larger.
+            <div className="relative m-auto shrink-0">
+              <img
+                ref={imgRef}
+                src={url}
+                alt=""
+                onLoad={onImgLoad}
+                className="block max-w-none"
+                style={
+                  natural
+                    ? { width: natural[0] * scale, height: natural[1] * scale }
+                    : { maxWidth: "100%", maxHeight: "100%" }
+                }
+                draggable={false}
+              />
+              {/* biome-ignore lint/a11y/useKeyWithClickEvents: drawing surface; every action has a key (B, P, F, M, Enter, arrows) */}
+              <svg
+                className="absolute inset-0 h-full w-full"
+                style={{ cursor: tool === "select" ? "default" : "crosshair" }}
+                onMouseDown={(e) => {
+                  if (tool !== "box" || busy) return
+                  const [x, y] = toImage(e)
+                  setDrag([x, y, x, y])
+                }}
+                onMouseMove={(e) => {
+                  if (!drag) return
+                  const [x, y] = toImage(e)
+                  setDrag([drag[0], drag[1], x, y])
+                }}
+                onMouseUp={() => {
+                  if (!drag) return
+                  const [x1, y1, x2, y2] = drag
+                  setDrag(null)
+                  if (Math.abs(x2 - x1) < 4 || Math.abs(y2 - y1) < 4) return
+                  setAnns((a) => [
+                    ...a,
+                    {
+                      id: newId(),
+                      cls: activeClass,
+                      box: [
+                        Math.min(x1, x2),
+                        Math.min(y1, y2),
+                        Math.max(x1, x2),
+                        Math.max(y1, y2),
+                      ],
+                      status: "kept",
+                      source: "hand",
+                    },
+                  ])
+                }}
+                onClick={(e) => {
+                  if (tool !== "point" || busy) return
+                  const [x, y] = toImage(e)
+                  void segmentPoint(x, y)
+                }}
+              >
+                <title>Labels</title>
+                {anns.map((a) => {
+                  const colour = classColour(a.cls)
+                  const [x1, y1, x2, y2] = a.box.map((v) => v * scale)
+                  const isSel = a.id === selected
+                  return (
+                    // biome-ignore lint/a11y/noStaticElementInteractions: SVG shapes; the keyboard flow covers the same actions
+                    <g
+                      key={a.id}
+                      onClick={(e) => {
+                        if (tool !== "select") return
+                        e.stopPropagation()
+                        if (a.status === "proposed")
+                          setAnns((all) =>
+                            all.map((x) =>
+                              x.id === a.id ? { ...x, status: "kept" } : x,
+                            ),
+                          )
+                        else setSelected(isSel ? null : a.id)
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault()
+                        setAnns((all) => all.filter((x) => x.id !== a.id))
+                      }}
+                      style={{
+                        cursor: tool === "select" ? "pointer" : undefined,
+                      }}
+                    >
+                      {a.points && (
+                        <polygon
+                          points={a.points
+                            .map(([px, py]) => `${px * scale},${py * scale}`)
+                            .join(" ")}
+                          fill={colour}
+                          fillOpacity={a.status === "kept" ? 0.3 : 0.12}
+                          stroke="none"
+                        />
+                      )}
+                      <rect
+                        x={x1}
+                        y={y1}
+                        width={x2 - x1}
+                        height={y2 - y1}
+                        fill="transparent"
+                        stroke={colour}
+                        strokeWidth={isSel ? 3 : 2}
+                        strokeDasharray={
+                          a.status === "proposed" ? "5 4" : undefined
+                        }
+                      />
+                    </g>
+                  )
+                })}
+                {drag && (
+                  <rect
+                    x={Math.min(drag[0], drag[2]) * scale}
+                    y={Math.min(drag[1], drag[3]) * scale}
+                    width={Math.abs(drag[2] - drag[0]) * scale}
+                    height={Math.abs(drag[3] - drag[1]) * scale}
+                    fill="transparent"
+                    stroke={classColour(activeClass)}
+                    strokeWidth={2}
+                  />
+                )}
+              </svg>
+            </div>
+          ) : (
+            <div className="flex h-64 items-center justify-center">
+              <Loader2 className="h-5 w-5 animate-spin text-white/60" />
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7"
+            disabled={idx === 0}
+            onClick={() => markDoneAndGo(-1)}
+          >
+            <ChevronLeft className="mr-1 h-3.5 w-3.5" /> Previous
+          </Button>
+          <Button
+            size="sm"
+            className="h-7"
+            disabled={idx >= images.length - 1}
+            onClick={() => markDoneAndGo(1)}
+          >
+            Save &amp; next <ChevronRight className="ml-1 h-3.5 w-3.5" />
+          </Button>
+        </div>
       </div>
       {trainOpen && (
         <TrainModelDialog

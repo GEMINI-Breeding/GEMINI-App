@@ -83,13 +83,52 @@ export function siblingSets(directory: string, all: string[]): string[] {
   })
 }
 
+/** The same set in other experiments (or sites) of the same crop, camera
+ *  and kind of images: to test, or widen, how far a model carries. Path
+ *  segments: Processed/{year}/{exp}/{site}/{crop}/{date}/{platform}/… */
+export function crossSets(directory: string, all: string[]): string[] {
+  const mine = directory.split("/")
+  if (mine.length < 9 || mine[0] !== "Processed") return []
+  return [...new Set(all)].filter((d) => {
+    const o = d.split("/")
+    return (
+      o.length === mine.length &&
+      (o[2] !== mine[2] || o[3] !== mine[3]) &&
+      o[4].toLowerCase() === mine[4].toLowerCase() &&
+      o.slice(6).every((seg, i) => seg === mine[6 + i])
+    )
+  })
+}
+
+/** "Cowpea_flower_count" → "Cowpea flower count v2"; "… v2" → "… v3". */
+export function nextVersionName(weights: string): string {
+  const base = weights
+    .replace(/\.pt$/, "")
+    .replace(/^\d{10,}-/, "")
+    .replace(/_/g, " ")
+    .trim()
+  const m = base.match(/^(.*?)\s*v(\d+)$/i)
+  return m ? `${m[1]} v${Number(m[2]) + 1}` : `${base} v2`
+}
+
+/** The flight dates of a set's images (…/{date}/… in their paths). */
+export function setDates(set: LabelSet): string[] {
+  const out = new Set<string>()
+  for (const k of Object.keys(set.images)) {
+    const m = k.match(/\/(\d{4}-\d{2}-\d{2})\//)
+    if (m) out.add(m[1])
+  }
+  return [...out].sort()
+}
+
 /** One set from several dates' sets (their done images). */
 export function mergeSets(sets: LabelSet[]): LabelSet {
   const classes = new Set<string>()
   const images: LabelSet["images"] = {}
   for (const s of sets) {
     for (const c of s.classes) classes.add(c)
-    for (const [k, v] of Object.entries(s.images)) if (v.done) images[k] = v
+    for (const [k, v] of Object.entries(s.images))
+      if (v.done || v.pseudo) images[k] = v
   }
   return { classes: [...classes], images }
 }
@@ -123,10 +162,10 @@ export function TrainModelDialog({
         ((await PlotGeometryService.apiPlotGeometryVersionsAllListAllVersions().catch(
           () => [],
         )) ?? []) as { directory?: string }[]
-      const dirs = siblingSets(
-        directory as string,
-        all.map((v) => String(v.directory ?? "")),
-      )
+      const names = all.map((v) => String(v.directory ?? ""))
+      const mineDirs = siblingSets(directory as string, names)
+      const crossDirs = crossSets(directory as string, names)
+      const dirs = [...mineDirs, ...crossDirs]
       const loaded = await Promise.all(
         dirs.map(async (d) => {
           try {
@@ -145,18 +184,34 @@ export function TrainModelDialog({
       return loaded
         .filter((x): x is { directory: string; set: LabelSet } =>
           Boolean(
-            x.set && Object.values(x.set.images ?? {}).some((i) => i.done),
+            x.set &&
+              Object.values(x.set.images ?? {}).some((i) => i.done || i.pseudo),
           ),
         )
-        .map((x) => ({ ...x, date: x.directory.split("/")[5] ?? x.directory }))
-        .sort((a, b) => a.date.localeCompare(b.date))
+        .map((x) => {
+          const seg = x.directory.split("/")
+          const cross = crossDirs.includes(x.directory)
+          return {
+            ...x,
+            cross,
+            date: cross ? `${seg[2]} · ${seg[5]}` : (seg[5] ?? x.directory),
+          }
+        })
+        .sort(
+          (a, b) =>
+            Number(a.cross) - Number(b.cross) || a.date.localeCompare(b.date),
+        )
     },
     staleTime: 30_000,
   })
   const [left, setLeft] = useState<Set<string>>(new Set())
-  const joined = (others.data ?? []).filter((o) => !left.has(o.directory))
+  // Other experiments join only when ticked (the same experiment's dates by default).
+  const [added, setAdded] = useState<Set<string>>(new Set())
+  const joined = (others.data ?? []).filter((o) =>
+    o.cross ? added.has(o.directory) : !left.has(o.directory),
+  )
   const set = mergeSets([ownSet, ...joined.map((o) => o.set)])
-  const images = Object.values(set.images).filter((i) => i.done)
+  const images = Object.values(set.images).filter((i) => i.done || i.pseudo)
   const objects = images.reduce(
     (n, i) => n + i.annotations.filter((a) => a.status === "kept").length,
     0,
@@ -165,7 +220,17 @@ export function TrainModelDialog({
     i.annotations.some((a) => a.status === "kept" && a.points?.length),
   )
   const [name, setName] = useState(defaultName)
-  const [base, setBase] = useState("yolo11n")
+  const [named, setNamed] = useState(false)
+  const [base, setBaseRaw] = useState("yolo11n")
+  // Starting from one of your models makes a new version of it.
+  const setBase = (b: string) => {
+    setBaseRaw(b)
+    if (!named && b.startsWith("Models/weights/"))
+      setName(nextVersionName(weightsName(b)))
+  }
+  const [lightRobust, setLightRobust] = useState(true)
+  const [heldOut, setHeldOut] = useState<Set<string>>(new Set())
+  const dates = setDates(set)
   const [preset, setPreset] = useState(images.length < 30 ? "few" : "standard")
   const [jobId, setJobId] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
@@ -215,6 +280,11 @@ export function TrainModelDialog({
             name,
             preset,
             ...(fromStorage ? { base_weights_path: base } : { base }),
+            ...(fromStorage && base.startsWith("Models/weights/")
+              ? { version_of: base }
+              : {}),
+            ...(lightRobust ? { light_robust: 2 } : {}),
+            ...(heldOut.size ? { val_dates: [...heldOut].sort() } : {}),
           },
           ...(experimentId ? { experiment_id: experimentId } : {}),
         },
@@ -266,7 +336,10 @@ export function TrainModelDialog({
               <Input
                 id="train-name"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  setNamed(true)
+                }}
               />
             </div>
             <div className="space-y-1">
@@ -302,11 +375,12 @@ export function TrainModelDialog({
             {(others.data?.length ?? 0) > 0 && (
               <div className="space-y-1" data-testid="train-other-dates">
                 <Label className="text-xs">
-                  The same set on other dates (a model for the whole season)
+                  The same set on other dates (a model for the whole season);
+                  other experiments to widen it
                 </Label>
                 {(others.data ?? []).map((o) => {
                   const n = Object.values(o.set.images).filter(
-                    (i) => i.done,
+                    (i) => i.done || i.pseudo,
                   ).length
                   return (
                     <label
@@ -315,16 +389,24 @@ export function TrainModelDialog({
                     >
                       <input
                         type="checkbox"
-                        checked={!left.has(o.directory)}
+                        checked={
+                          o.cross
+                            ? added.has(o.directory)
+                            : !left.has(o.directory)
+                        }
                         onChange={(e) =>
-                          setLeft((cur) => {
+                          (o.cross ? setAdded : setLeft)((cur) => {
                             const next = new Set(cur)
-                            if (e.target.checked) next.delete(o.directory)
-                            else next.add(o.directory)
+                            const on = o.cross
+                              ? e.target.checked
+                              : !e.target.checked
+                            if (on) next.add(o.directory)
+                            else next.delete(o.directory)
                             return next
                           })
                         }
                       />
+                      {o.cross ? "Other experiment: " : ""}
                       {o.date} · {n} image{n === 1 ? "" : "s"}
                     </label>
                   )
@@ -351,6 +433,55 @@ export function TrainModelDialog({
                   "With under 5 images there is nothing to hold back for checking, so the scores will look better than the model is."}
               </p>
             </div>
+            <label className="flex items-start gap-2 text-xs">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={lightRobust}
+                onChange={(e) => setLightRobust(e.target.checked)}
+                data-testid="train-light"
+              />
+              <span>
+                <span className="font-medium">Even out the light</span>: also
+                trains on copies of the labelled frames made darker, brighter,
+                with glare and shadow, so counts depend less on the day&rsquo;s
+                light.
+              </span>
+            </label>
+            {dates.length > 1 && (
+              <div className="space-y-1" data-testid="train-held-out">
+                <Label className="text-xs">
+                  Test on dates it does not train on (optional)
+                </Label>
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                  {dates.map((d) => (
+                    <label key={d} className="flex items-center gap-1 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={heldOut.has(d)}
+                        disabled={
+                          !heldOut.has(d) && heldOut.size >= dates.length - 1
+                        }
+                        onChange={(e) =>
+                          setHeldOut((cur) => {
+                            const next = new Set(cur)
+                            if (e.target.checked) next.add(d)
+                            else next.delete(d)
+                            return next
+                          })
+                        }
+                      />
+                      {d}
+                    </label>
+                  ))}
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  Their labels only score the model: how it does on a day it has
+                  not seen (pick a sunny and a dull one). Scores are given per
+                  date either way.
+                </p>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-2 text-sm" data-testid="train-progress">
@@ -369,6 +500,7 @@ export function TrainModelDialog({
                   {metrics.recall != null &&
                     ` · recall ${metrics.recall.toFixed(2)}`}
                 </p>
+                <ByDate result={result} />
                 <p className="text-muted-foreground text-xs">
                   Saved with your weights: pick it in any pipeline under “Your
                   weights”.
@@ -423,5 +555,63 @@ export function TrainModelDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** Scores per date (held-out dates marked), and where the labels came from. */
+function ByDate({ result }: { result: Record<string, unknown> }) {
+  const by = (result.metrics_by_date ?? {}) as Record<
+    string,
+    { map50?: number; precision?: number; recall?: number; error?: string }
+  >
+  const held = new Set((result.val_dates as string[] | undefined) ?? [])
+  const src = (result.objects_by_source ?? {}) as Record<string, number>
+  const dates = Object.keys(by).sort()
+  if (!dates.length && !Object.keys(src).length) return null
+  return (
+    <div className="space-y-1 text-xs" data-testid="train-by-date">
+      {dates.length > 0 && (
+        <table className="w-full">
+          <thead className="text-muted-foreground">
+            <tr>
+              <th className="text-left font-normal">Date</th>
+              <th className="text-right font-normal">mAP50</th>
+              <th className="text-right font-normal">precision</th>
+              <th className="text-right font-normal">recall</th>
+            </tr>
+          </thead>
+          <tbody>
+            {dates.map((d) => (
+              <tr key={d}>
+                <td>
+                  {d}
+                  {held.has(d) ? " (not trained on)" : ""}
+                </td>
+                {by[d].error ? (
+                  <td colSpan={3} className="text-destructive text-right">
+                    {by[d].error}
+                  </td>
+                ) : (
+                  (["map50", "precision", "recall"] as const).map((k) => (
+                    <td key={k} className="text-right tabular-nums">
+                      {typeof by[d][k] === "number"
+                        ? by[d][k]?.toFixed(2)
+                        : "–"}
+                    </td>
+                  ))
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {Object.keys(src).length > 0 && (
+        <p className="text-muted-foreground">
+          Labels: {src.hand ?? 0} by hand, {src.verified ?? 0} confirmed,{" "}
+          {src.pseudo ?? 0} from the model unchecked
+          {result.light_copies ? ` · ${result.light_copies} light copies` : ""}.
+        </p>
+      )}
+    </div>
   )
 }

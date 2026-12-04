@@ -214,6 +214,10 @@ interface StepDef {
   needs?: string[]
 }
 
+/** Ground steps that read the raw frames: not needed (and unable to run)
+ *  on a run that starts from stitches without its frames. */
+const FRAME_STEPS = ["data_sync", "plot_marking"]
+
 const GROUND_STEPS: StepDef[] = [
   {
     key: "data_sync",
@@ -587,6 +591,8 @@ interface StepRowProps {
   extraContent?: React.ReactNode
   /** Step-specific summary chip rendered alongside the kind/status badges. */
   headerBadge?: React.ReactNode
+  /** Why the step cannot run on this run (its button is disabled). */
+  blockedReason?: string
 }
 
 function StepRow(props: StepRowProps) {
@@ -609,6 +615,7 @@ function StepRow(props: StepRowProps) {
     warning,
     extraContent,
     headerBadge,
+    blockedReason,
   } = props
   const [expanded, setExpanded] = useState(false)
   const humanizedError =
@@ -761,6 +768,7 @@ function StepRow(props: StepRowProps) {
                   variant={status === "completed" ? "outline" : "default"}
                   size="sm"
                   disabled={
+                    Boolean(blockedReason) ||
                     status === "locked" ||
                     status === "unavailable" ||
                     isActive ||
@@ -768,9 +776,10 @@ function StepRow(props: StepRowProps) {
                     (isExecuting && !isActive)
                   }
                   title={
-                    status === "unavailable"
+                    blockedReason ??
+                    (status === "unavailable"
                       ? "This backend cannot perform this step yet."
-                      : warning
+                      : warning)
                   }
                   onClick={() => {
                     if (isInteractive) onOpenTool()
@@ -1824,6 +1833,46 @@ export function RunDetail() {
     if (!["completed", "running"].includes(run.steps.orthomosaic?.status ?? ""))
       setStepState(run.id, "orthomosaic", { status: "completed" })
   }, [fromUploadedOrtho, run])
+  // A rover run with stitches but no raw frames (results brought in from
+  // elsewhere, the frames not uploaded): the frame steps are not needed and
+  // cannot run; the stitches are the starting point.
+  const importedStitches = useMemo(
+    () =>
+      pipeline?.type === "ground" && scope
+        ? stitchVersions(processedFilesQuery.data ?? [], scope).filter(
+            (v) => v.plotImages.length > 0,
+          )
+        : [],
+    [pipeline?.type, scope, processedFilesQuery.data],
+  )
+  const fromImportedStitches =
+    pipeline?.type === "ground" &&
+    rawImagesQuery.isSuccess &&
+    imageFiles.length === 0 &&
+    importedStitches.length > 0
+  if (fromImportedStitches) {
+    for (const key of FRAME_STEPS) {
+      if (!["completed", "running"].includes(stepsState[key]?.status ?? ""))
+        stepsState[key] = { status: "skipped" }
+    }
+    if (stepsState.stitching?.status !== "running")
+      stepsState.stitching = { status: "completed" }
+  }
+  const recordedImported = useRef(false)
+  useEffect(() => {
+    if (!fromImportedStitches || !run || recordedImported.current) return
+    recordedImported.current = true
+    for (const key of FRAME_STEPS) {
+      if (
+        !["completed", "running", "skipped"].includes(
+          run.steps[key]?.status ?? "",
+        )
+      )
+        setStepState(run.id, key, { status: "skipped" })
+    }
+    if (!["completed", "running"].includes(run.steps.stitching?.status ?? ""))
+      setStepState(run.id, "stitching", { status: "completed" })
+  }, [fromImportedStitches, run])
   const uploadedDem = (rawImagesQuery.data ?? []).some((f) =>
     /Orthomosaic-DEM\/.*\.tiff?$/i.test(f.object_name ?? ""),
   )
@@ -2804,6 +2853,32 @@ export function RunDetail() {
               </div>
             </CardHeader>
           )}
+          {fromImportedStitches && (
+            <CardHeader className="px-4">
+              <div
+                className="border-primary/40 bg-primary/5 mt-2 rounded-md border px-3 py-2 text-sm"
+                data-testid="run-from-imported-stitches"
+              >
+                This run starts from stitched plots (
+                {importedStitches
+                  .map((v) => `v${v.version}`)
+                  .reverse()
+                  .join(", ")}
+                ) without the rover&rsquo;s raw frames, so Data Sync, Plot
+                Marking and new stitches are not available. Upload the frames
+                later to run them.{" "}
+                {nextKey ? (
+                  <>
+                    Next:{" "}
+                    <span className="font-medium">
+                      {steps.find((x) => x.key === nextKey)?.label}
+                    </span>
+                    .
+                  </>
+                ) : null}
+              </div>
+            </CardHeader>
+          )}
           <CardContent className="px-4">
             {pipeline?.type !== "ground" && (
               <div className="mb-3" data-onboarding="run-cameras">
@@ -2881,6 +2956,13 @@ export function RunDetail() {
                           : undefined
                       }
                       headerBadge={headerBadge}
+                      blockedReason={
+                        fromImportedStitches &&
+                        (FRAME_STEPS.includes(step.key) ||
+                          step.key === "stitching")
+                          ? "Needs the rover's raw frames, which this run does not have."
+                          : undefined
+                      }
                       extraContent={boundPanel(
                         `the ${step.label} results`,
                         `${run?.id}:${step.key}`,
