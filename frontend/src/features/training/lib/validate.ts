@@ -216,3 +216,67 @@ export const proposalsPath = (
 /** The default set name for an object: its plural ("flower" → "flowers"). */
 export const defaultSetName = (object: string) =>
   object.endsWith("s") ? object : `${object}s`
+
+/** The order a date's plots are validated in: first `goal` plots spread on
+ *  purpose, then the rest in plot order.
+ *
+ *  The spread covers how much the model found (plots with few or no
+ *  proposals, where misses hide; middling ones; dense ones, where objects
+ *  crowd) and the field: the plots are split by proposal count into three
+ *  equal groups, each group's share of the goal is taken evenly over its
+ *  plots in plot order, and the groups take turns (few, many, middling), so
+ *  even a person who stops early has seen each kind. Deterministic: everyone
+ *  validating a date sees the same plots. */
+export function spreadOrder(
+  items: { name: string; count: number }[],
+  goal: number,
+): string[] {
+  const names = items.map((i) => i.name)
+  if (items.length <= goal || goal <= 0) return names
+  const at = new Map(items.map((it, i) => [it.name, i]))
+  const byCount = [...items].sort(
+    (a, b) =>
+      a.count - b.count ||
+      (at.get(a.name) as number) - (at.get(b.name) as number),
+  )
+  const third = Math.ceil(byCount.length / 3)
+  const groups = [
+    byCount.slice(0, third),
+    byCount.slice(2 * third),
+    byCount.slice(third, 2 * third),
+  ].map((g) =>
+    g.sort((a, b) => (at.get(a.name) as number) - (at.get(b.name) as number)),
+  )
+  // Each group's share of the goal (at least one when it has plots).
+  const share = groups.map((g) =>
+    g.length ? Math.max(1, Math.round((goal * g.length) / items.length)) : 0,
+  )
+  while (share.reduce((s, k) => s + k, 0) > goal) {
+    const i = share.indexOf(Math.max(...share))
+    share[i] -= 1
+  }
+  while (share.reduce((s, k) => s + k, 0) < goal) {
+    const i = groups.findIndex((g, j) => g.length > share[j])
+    if (i < 0) break
+    share[i] += 1
+  }
+  // Evenly over each group, from the middle of each stretch.
+  const picks = groups.map((g, j) =>
+    Array.from(
+      { length: share[j] },
+      (_, i) => g[Math.floor(((i + 0.5) * g.length) / share[j])].name,
+    ),
+  )
+  const first: string[] = []
+  for (let r = 0; first.length < goal; r++) {
+    let added = false
+    for (const p of picks)
+      if (r < p.length) {
+        first.push(p[r])
+        added = true
+      }
+    if (!added) break
+  }
+  const chosen = new Set(first)
+  return [...first, ...names.filter((n) => !chosen.has(n))]
+}

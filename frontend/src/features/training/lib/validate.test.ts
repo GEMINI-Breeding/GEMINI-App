@@ -9,6 +9,7 @@ import {
   proposalJob,
   proposalsPath,
   runBase,
+  spreadOrder,
   validatePlot,
 } from "./validate"
 
@@ -159,5 +160,47 @@ describe("paths and names", () => {
     expect(runBase({ year: 2026 })).toBeNull()
     expect(defaultSetName("flower")).toBe("flowers")
     expect(defaultSetName("pods")).toBe("pods")
+  })
+})
+
+describe("which plots to validate first", () => {
+  // 30 plots in plot order; counts rise along the field with some empty.
+  const items = Array.from({ length: 30 }, (_, i) => ({
+    name: `p${i + 1}`,
+    count: i % 7 === 0 ? 0 : i,
+  }))
+  const order = spreadOrder(items, 9)
+  it("keeps every plot once, the chosen ones first", () => {
+    expect(order).toHaveLength(30)
+    expect(new Set(order).size).toBe(30)
+  })
+  it("covers few, many and middling proposals, taking turns", () => {
+    const first = order
+      .slice(0, 9)
+      .map((n) => items.find((i) => i.name === n)!.count)
+    // The three groups of these counts: 0–5, 6–17, 18–29.
+    const lowCut = 6
+    const highCut = 18
+    expect(first[0]).toBeLessThan(lowCut)
+    expect(first[1]).toBeGreaterThanOrEqual(highCut)
+    expect(first.filter((c) => c < lowCut).length).toBeGreaterThanOrEqual(2)
+    expect(first.filter((c) => c >= highCut).length).toBeGreaterThanOrEqual(2)
+    expect(
+      first.filter((c) => c >= lowCut && c < highCut).length,
+    ).toBeGreaterThanOrEqual(2)
+  })
+  it("leaves the rest in plot order and is the same every time", () => {
+    const rest = order.slice(9).map((n) => Number(n.slice(1)))
+    expect(rest).toEqual([...rest].sort((a, b) => a - b))
+    expect(spreadOrder(items, 9)).toEqual(order)
+  })
+  it("returns plot order when there are no more plots than the goal", () => {
+    expect(spreadOrder(items.slice(0, 5), 10)).toEqual([
+      "p1",
+      "p2",
+      "p3",
+      "p4",
+      "p5",
+    ])
   })
 })

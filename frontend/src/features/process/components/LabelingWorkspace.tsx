@@ -98,6 +98,7 @@ import {
   DEFAULT_GOAL,
   methodConf,
   SURE_CONF,
+  spreadOrder,
   type ValidationMethod,
   validatePlot,
 } from "@/features/training/lib/validate"
@@ -207,6 +208,25 @@ export function LabelingWorkspace(outer: WorkspaceProps) {
     initial?: WorkspaceProps["initial"]
     where: string
   } | null>(null)
+  // Validating: the date's plots spread over what the model found and over
+  // the field first (spreadOrder), not plots 1, 2, 3….
+  const vs = useSearch({ strict: false }) as {
+    method?: ValidationMethod
+    goal?: number
+  }
+  const validateOrder = useMemo(() => {
+    if (outer.startWith !== "validate") return outer.images
+    const conf = methodConf(vs.method ?? "low")
+    return spreadOrder(
+      outer.images.map((name) => ({
+        name,
+        count: (outer.initial?.[name] ?? []).filter(
+          (p) => (p.confidence ?? 0) >= conf,
+        ).length,
+      })),
+      vs.goal ?? DEFAULT_GOAL,
+    )
+  }, [outer.startWith, outer.images, outer.initial, vs.method, vs.goal])
   const props: WorkspaceProps = elsewhere
     ? {
         ...outer,
@@ -214,7 +234,7 @@ export function LabelingWorkspace(outer: WorkspaceProps) {
         initial: elsewhere.initial,
         autoPseudo: Boolean(elsewhere.initial),
       }
-    : outer
+    : { ...outer, images: validateOrder }
   const base = labelSetDirectory(props.images[0] ?? "", "")
   const sets = useQuery({
     queryKey: ["label-sets", base],
@@ -1012,11 +1032,10 @@ function LabelingSession({
   // A tall plot in a wide view is shown turned a quarter (top to the
   // right), so it fills the width; labels stay in the image's own axes.
   const [turned, setTurned] = useState(false)
-  const shown: [number, number] | null = natural
-    ? turned
-      ? [natural[1], natural[0]]
-      : natural
-    : null
+  const shown = useMemo<[number, number] | null>(
+    () => (natural ? (turned ? [natural[1], natural[0]] : natural) : null),
+    [natural, turned],
+  )
   const refit = useCallback(() => {
     const v = viewRef.current
     if (!v || !natural) return
@@ -1094,8 +1113,7 @@ function LabelingSession({
       shown && viewRef.current
         ? chunkLayout(shown, viewRef.current, fit)
         : null,
-    // biome-ignore lint/correctness/useExhaustiveDependencies: shown follows natural and turned
-    [natural, turned, fit],
+    [shown, fit],
   )
   const parts = chunkMode ? chunkGrid : null
   const showChunk = useCallback(
