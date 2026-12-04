@@ -247,6 +247,9 @@ interface InferenceToolProps {
   /** Pick this model (its key) in "Run a model"; added to the pipeline
    *  first when it is a model set up elsewhere (Training tab). */
   initialModel?: string
+  /** Labeling: open this set, and start with its questions or missed check. */
+  initialSet?: string
+  startWith?: "verify" | "missed"
 }
 
 export function InferenceTool({
@@ -258,6 +261,8 @@ export function InferenceTool({
   initialTask,
   openRun = false,
   initialModel,
+  initialSet,
+  startWith,
 }: InferenceToolProps) {
   const queryClient = useQueryClient()
   const { showErrorToast, showSuccessToast } = useCustomToast()
@@ -986,6 +991,8 @@ export function InferenceTool({
           plotImages={plotImageNames}
           experimentId={run.uploadScope?.experimentId}
           onUseTrained={useTrained}
+          initialSet={initialSet}
+          startWith={startWith}
         />
         {runSheet}
       </>

@@ -76,6 +76,8 @@ export function RunTool() {
     task,
     run: runModel,
     model: initialModel,
+    set: initialSet,
+    start: startWith,
   } = useSearch({
     from: "/_layout/process/$workspaceId/tool",
   })
@@ -197,6 +199,8 @@ export function RunTool() {
               initialTask={task}
               openRun={runModel === "1"}
               initialModel={initialModel}
+              initialSet={initialSet}
+              startWith={startWith}
               onSaved={goBack}
               onCancel={goBack}
             />

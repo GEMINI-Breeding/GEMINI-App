@@ -169,6 +169,10 @@ interface WorkspaceProps {
   autoPseudo?: boolean
   /** Changes when the person asks to train (the guide's "Train"). */
   trainSignal?: number
+  /** Open this set (from the Training tab). */
+  initialSet?: string
+  /** Start with the set's open questions, or with the missed check. */
+  startWith?: "verify" | "missed"
 }
 
 /** The labeled sets these images already have (one per object, e.g.
@@ -211,7 +215,7 @@ export function LabelingWorkspace(outer: WorkspaceProps) {
     },
     staleTime: 30_000,
   })
-  const [chosen, setChosen] = useState<string | null>(null)
+  const [chosen, setChosen] = useState<string | null>(outer.initialSet ?? null)
   const names = sets.data ?? []
   // Starting from a model's detections: the set of that object ("pods" for
   // a pod model), never another object's set.
@@ -280,6 +284,7 @@ function LabelingSession({
   onUseTrained,
   autoPseudo,
   trainSignal,
+  startWith,
   setName,
   setNames,
   onSetName,
@@ -695,6 +700,22 @@ function LabelingSession({
     }
     setIdx((i) => Math.max(0, Math.min(images.length - 1, i + d)))
   }
+  // Opened for a task (Training tab): its questions, or the missed check,
+  // once the set is loaded.
+  const started = useRef(false)
+  useEffect(() => {
+    if (!loaded || started.current || !startWith) return
+    started.current = true
+    if (startWith === "verify") {
+      if (verifyQueue(set, images).length) setVerifying(true)
+      else
+        toast.info(
+          "No questions left on this date: every proposal is answered.",
+        )
+    } else if (images.some((p) => needsMissedCheck(set.images[p])))
+      setMissedMode(true)
+    else toast.info("Every labeled image on this date is fully marked.")
+  }, [loaded, startWith, set, images])
   const startMissedCheck = () => {
     const first =
       missedList.find((p) => images.indexOf(p) >= idx) ?? missedList[0]

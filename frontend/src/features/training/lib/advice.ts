@@ -11,6 +11,7 @@ import type { SetFamily } from "./sets"
 
 export type AdviceAction =
   | { kind: "verify"; family: string }
+  | { kind: "missed"; family: string }
   | { kind: "label-date"; date?: string; family?: string }
   | { kind: "make-test" }
   | { kind: "new-version"; model: string }
@@ -63,7 +64,7 @@ export function adviseFamily(f: SetFamily, experimentDates = 0): Advice[] {
       title: `${unchecked} of ${f.images} images not checked for missed objects`,
       detail:
         "On these, any object the model missed is unmarked and trains as background, so the next model misses it too. Open the set, press Missed check, draw a box on each missed object, then All marked. Training can then use only fully marked images.",
-      action: { kind: "verify", family: f.key, label: "Missed check" },
+      action: { kind: "missed", family: f.key, label: "Missed check" },
     })
   if (f.role !== "test" && f.objects < ENOUGH_OBJECTS)
     out.push({

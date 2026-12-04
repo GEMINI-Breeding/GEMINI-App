@@ -87,6 +87,8 @@ export function InferenceTaskView({
   plotImages,
   experimentId,
   onUseTrained,
+  initialSet,
+  startWith,
 }: {
   groups: Group[]
   task: Task
@@ -97,6 +99,9 @@ export function InferenceTaskView({
   plotImages: string[]
   experimentId?: string
   onUseTrained?: (m: InferenceModel) => void
+  /** Labeling: open this set, and start with its questions or missed check. */
+  initialSet?: string
+  startWith?: "verify" | "missed"
 }) {
   const [trainSignal, setTrainSignal] = useState(0)
   const openable = groups
@@ -246,6 +251,8 @@ export function InferenceTaskView({
           onClose={onBack}
           onUseTrained={onUseTrained}
           trainSignal={trainSignal}
+          initialSet={initialSet}
+          startWith={startWith}
         />
       ) : job ? (
         <InferenceJobView

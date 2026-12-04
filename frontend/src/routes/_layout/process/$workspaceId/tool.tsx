@@ -13,6 +13,10 @@ const toolSearchSchema = z.object({
   /** Inference: the model to pick in "Run a model" (its key: weights path,
    *  Hub id, Roboflow id), added to the pipeline when it is not on it. */
   model: z.string().optional(),
+  /** Inference labeling (task "blank"): open this labeled set. */
+  set: z.string().optional(),
+  /** …and start with its open questions, or with the missed check. */
+  start: z.enum(["verify", "missed"]).optional().catch(undefined),
 })
 
 export const Route = createFileRoute("/_layout/process/$workspaceId/tool")({
