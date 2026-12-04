@@ -141,6 +141,8 @@ export function InferenceJobView({
   startLabeling = false,
   autoPseudo = false,
   trainSignal,
+  initialSet,
+  startWith,
 }: {
   job: JobOutput
   modelName: string
@@ -152,6 +154,10 @@ export function InferenceJobView({
   autoPseudo?: boolean
   /** Changes when the guide's "Train" is pressed: opens training. */
   trainSignal?: number
+  /** Labeling: open this set, and start with its questions, the missed
+   *  check, or validating whole plots. */
+  initialSet?: string
+  startWith?: "verify" | "missed" | "validate"
 }) {
   const params = (job.parameters ?? {}) as JobParams
   const result = ((job as { result?: unknown }).result ?? {}) as {
@@ -297,9 +303,12 @@ export function InferenceJobView({
                     .filter((r) => r.objectName)
                     .map((r) => [
                       r.objectName,
-                      r.predictions.filter(
-                        (p) => p.confidence >= threshold,
-                      ) as never,
+                      // Validating sets its own confidence (the method's).
+                      (startWith === "validate"
+                        ? r.predictions
+                        : r.predictions.filter(
+                            (p) => p.confidence >= threshold,
+                          )) as never,
                     ]),
                 )
           }
@@ -310,6 +319,8 @@ export function InferenceJobView({
           onClose={() => setLabeling(false)}
           autoPseudo={autoPseudo}
           trainSignal={trainSignal}
+          initialSet={initialSet}
+          startWith={startWith}
         />
       </div>
     )

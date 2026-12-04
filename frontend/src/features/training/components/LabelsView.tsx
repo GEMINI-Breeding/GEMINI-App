@@ -9,12 +9,12 @@
  * the models trained from it and what to do next; there a set can be held
  * out for testing, and (admins) deleted.
  */
+
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { FlaskConical, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
-
 import { PlotImage, type Prediction } from "@/components/Common/PlotImage"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -27,6 +27,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { useAllRuns } from "@/features/process/lib/runStore"
+import { experimentLabel } from "@/lib/experimentAlias"
 import { type AdviceAction, adviseFamily } from "../lib/advice"
 import { deleteSetPart, saveRole, useIsAdmin } from "../lib/data"
 import type { ModelEntry } from "../lib/models"
@@ -205,7 +206,8 @@ export function LabelsView({
                 <div className="min-w-0">
                   <h3 className="truncate text-sm font-semibold">{f.name}</h3>
                   <p className="text-muted-foreground truncate text-xs">
-                    {f.experiment} {f.season} · {f.site} · {f.population}
+                    {experimentLabel(f.experiment)} {f.season} · {f.site} ·{" "}
+                    {f.population}
                   </p>
                 </div>
                 {f.role !== "train" && (
@@ -384,8 +386,8 @@ function FamilySheet({
                 )}
               </SheetTitle>
               <SheetDescription>
-                {f.experiment} {f.season} · {f.site} · {f.population} ·{" "}
-                {f.objects} objects on {f.images} images ·{" "}
+                {experimentLabel(f.experiment)} {f.season} · {f.site} ·{" "}
+                {f.population} · {f.objects} objects on {f.images} images ·{" "}
                 {f.classes.join(", ")}
               </SheetDescription>
             </SheetHeader>

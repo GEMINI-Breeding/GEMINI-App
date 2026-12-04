@@ -17,7 +17,7 @@
  * Train → a YOLO model fine-tuned on it (TrainModelDialog, TRAIN_MODEL).
  */
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+import { Link, useSearch } from "@tanstack/react-router"
 import {
   BoxSelect,
   ChevronLeft,
@@ -74,6 +74,7 @@ import {
   decide,
   evenly,
   type PseudoOptions,
+  pseudoLabelImage,
   pseudoLabelSet,
   type QueueItem,
   undecide,
@@ -90,6 +91,13 @@ import {
   parseSetDirectory,
   summarizeSet,
 } from "@/features/training/lib/sets"
+import {
+  DEFAULT_GOAL,
+  methodConf,
+  SURE_CONF,
+  type ValidationMethod,
+  validatePlot,
+} from "@/features/training/lib/validate"
 import { useCredentials } from "@/lib/credentials"
 
 type Tool = "select" | "box" | "point"
@@ -172,7 +180,7 @@ interface WorkspaceProps {
   /** Open this set (from the Training tab). */
   initialSet?: string
   /** Start with the set's open questions, or with the missed check. */
-  startWith?: "verify" | "missed"
+  startWith?: "verify" | "missed" | "validate"
 }
 
 /** The labeled sets these images already have (one per object, e.g.
@@ -244,13 +252,15 @@ export function LabelingWorkspace(outer: WorkspaceProps) {
     )
   return (
     <div className="flex flex-col gap-2">
-      <LabelAcrossDates
-        currentImage={props.images[0] ?? ""}
-        setName={current}
-        onOpen={(images, initial, where) =>
-          setElsewhere({ images, initial, where })
-        }
-      />
+      {outer.startWith !== "validate" && (
+        <LabelAcrossDates
+          currentImage={props.images[0] ?? ""}
+          setName={current}
+          onOpen={(images, initial, where) =>
+            setElsewhere({ images, initial, where })
+          }
+        />
+      )}
       {elsewhere && (
         <div className="border-primary/40 bg-primary/5 flex items-center gap-2 rounded-md border px-2 py-1 text-xs">
           Labeling {elsewhere.images.length} frames of {elsewhere.where}
@@ -294,6 +304,19 @@ function LabelingSession({
   onSetName: (name: string) => void
 }) {
   const directory = labelSetDirectory(images[0] ?? "", setName)
+  // Validating whole plots (Training tab's plan): the method and the goal
+  // come with the link.
+  const validate = startWith === "validate"
+  const search = useSearch({ strict: false }) as {
+    method?: ValidationMethod
+    goal?: number
+  }
+  const method: ValidationMethod = search.method ?? "low"
+  const goal = search.goal ?? DEFAULT_GOAL
+  const [goalReached, setGoalReached] = useState(false)
+  const [moreTools, setMoreTools] = useState(false)
+  // Boxes dropped on each plot while validating (remembered as "no").
+  const dropped = useRef(new Map<string, Ann[]>())
   const saved = useQuery({
     queryKey: ["label-set", directory],
     queryFn: async () => {
@@ -324,7 +347,11 @@ function LabelingSession({
   const [idx, setIdx] = useState(() =>
     Math.max(
       0,
-      images.findIndex((p) => !saved.data?.images[p]?.done),
+      images.findIndex((p) =>
+        validate
+          ? !isComplete(saved.data?.images[p])
+          : !saved.data?.images[p]?.done,
+      ),
     ),
   )
   const image = images[idx]
@@ -422,9 +449,32 @@ function LabelingSession({
   const canUndo = (history.current.get(image)?.undo.length ?? 0) > 0
   const canRedo = (history.current.get(image)?.redo.length ?? 0) > 0
 
+  // Validating: each plot not validated yet opens with the model's
+  // detections from the method's confidence, sure ones solid, the rest
+  // dashed (boxes said no to before are not shown again).
+  const seeded = useRef(new Set<string>())
+  useEffect(() => {
+    if (!validate || !loaded || !image || seeded.current.has(image)) return
+    seeded.current.add(image)
+    if (isComplete(set.images[image])) return
+    const preds = (initial?.[image] ?? []).filter(
+      (p) => (p.confidence ?? 0) >= methodConf(method),
+    )
+    setSet((s) => ({
+      ...s,
+      images: {
+        ...s.images,
+        [image]: pseudoLabelImage(s.images[image], preds, {
+          keepAt: SURE_CONF,
+          askAt: methodConf(method),
+        }),
+      },
+    }))
+  }, [validate, loaded, image, initial, set.images, method])
+
   // First visit: the model's detections, as proposals.
   useEffect(() => {
-    if (!loaded || !image || set.images[image]) return
+    if (validate || !loaded || !image || set.images[image]) return
     const props = (initial?.[image] ?? [])
       .map((p) => fromPrediction(p, "proposed", "model"))
       .filter((a): a is Ann => Boolean(a))
@@ -435,7 +485,7 @@ function LabelingSession({
         [image]: { width: 0, height: 0, annotations: props, done: false },
       },
     }))
-  }, [loaded, image, initial, set.images])
+  }, [validate, loaded, image, initial, set.images])
 
   // Examples kept on earlier images (newest first), for carrying over.
   // Examples for "find similar": every kept box of the selected class on
@@ -515,11 +565,13 @@ function LabelingSession({
   // Carry-over: an untouched image with earlier examples gets proposals.
   const carried = useRef(new Set<string>())
   useEffect(() => {
-    if (!loaded || !image || carried.current.has(image)) return
+    // Not while validating: a plot's boxes are the model's proposals and
+    // the person's own; nothing is asked of the worker unasked.
+    if (validate || !loaded || !image || carried.current.has(image)) return
     if (!carriedExample || anns.length) return
     carried.current.add(image)
     void findSimilar(true)
-  }, [loaded, image, carriedExample, anns.length, findSimilar])
+  }, [validate, loaded, image, carriedExample, anns.length, findSimilar])
 
   // Describe it (zero-shot): a written description → SAM 3 proposals with
   // outlines. A Hugging Face token comes from any pipeline model that has one.
@@ -588,12 +640,26 @@ function LabelingSession({
   // Carry-over: the next untouched image gets the same description's proposals.
   const described = useRef(new Set<string>())
   useEffect(() => {
-    if (!loaded || !image || !lastDescribe || described.current.has(image))
+    if (
+      validate ||
+      !loaded ||
+      !image ||
+      !lastDescribe ||
+      described.current.has(image)
+    )
       return
     if (anns.length || carriedExample) return
     described.current.add(image)
     void describe(lastDescribe, true)
-  }, [loaded, image, lastDescribe, anns.length, carriedExample, describe])
+  }, [
+    validate,
+    loaded,
+    image,
+    lastDescribe,
+    anns.length,
+    carriedExample,
+    describe,
+  ])
   const [trainOpen, setTrainOpen] = useState(false)
 
   const segmentKept = useCallback(async () => {
@@ -671,7 +737,30 @@ function LabelingSession({
     () => images.filter((p) => needsMissedCheck(set.images[p])),
     [images, set],
   )
+  const validatedCount = images.filter((p) => isComplete(set.images[p])).length
   const markDoneAndGo = (d: number) => {
+    if (validate && d > 0 && img) {
+      const done = validatePlot(
+        {
+          ...img,
+          width: img.width || natural?.[0] || 0,
+          height: img.height || natural?.[1] || 0,
+        },
+        dropped.current.get(image) ?? [],
+      )
+      const next = { ...set, images: { ...set.images, [image]: done } }
+      setSet(next)
+      save.mutate(next)
+      setSelected(null)
+      const n = images.filter((p) => isComplete(next.images[p])).length
+      if (n >= goal && validatedCount < goal) setGoalReached(true)
+      const after =
+        images.find((p, i) => i > idx && !isComplete(next.images[p])) ??
+        images.find((p) => !isComplete(next.images[p]))
+      if (after) setIdx(images.indexOf(after))
+      else toast.success("Every plot on this date is validated")
+      return
+    }
     let next = set
     if (img) {
       // Moving on from an image is saying it is fully marked (going back
@@ -706,6 +795,7 @@ function LabelingSession({
   useEffect(() => {
     if (!loaded || started.current || !startWith) return
     started.current = true
+    if (startWith === "validate") return
     if (startWith === "verify") {
       if (verifyQueue(set, images).length) setVerifying(true)
       else
@@ -1044,6 +1134,18 @@ function LabelingSession({
     return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale] as const
   }
 
+  // Validating: a click on a dashed box keeps it, on a solid one drops it.
+  const toggleBox = (a: Ann) => {
+    if (a.status === "proposed") {
+      setAnns((all) =>
+        all.map((x) => (x.id === a.id ? { ...x, status: "kept" } : x)),
+      )
+      return
+    }
+    dropped.current.set(image, [...(dropped.current.get(image) ?? []), a])
+    setAnns((all) => all.filter((x) => x.id !== a.id))
+  }
+
   const kept = anns.filter((a) => a.status === "kept").length
   const proposed = anns.length - kept
   const doneCount = Object.values(set.images).filter((i) => i.done).length
@@ -1062,11 +1164,21 @@ function LabelingSession({
 
   return (
     <div className="flex flex-col gap-2" data-testid="labeling">
-      <LabelingWorker experimentId={experimentId} />
+      {/* Only the prompt tools (Find similar, Describe, outlines) need the
+          ML worker: its status shows with them. */}
+      {moreTools && <LabelingWorker experimentId={experimentId} />}
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <Button size="sm" variant="ghost" className="h-7" onClick={onClose}>
-          ← Back to results
-        </Button>
+        {validate ? (
+          <Button size="sm" variant="ghost" className="h-7" asChild>
+            <Link to="/training" search={{ tab: "validate" }}>
+              ← Back to the plan
+            </Link>
+          </Button>
+        ) : (
+          <Button size="sm" variant="ghost" className="h-7" onClick={onClose}>
+            ← Back to results
+          </Button>
+        )}
         <span className="font-medium">
           {image?.split("/").pop()} · {idx + 1} / {images.length}
         </span>
@@ -1127,19 +1239,7 @@ function LabelingSession({
           </span>
         )}
         <span className="ml-auto flex items-center gap-1">
-          {hasDetections && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7"
-              onClick={() => setPseudoOpen((v) => !v)}
-              title="Use the model's detections on all these images as labels: the confident ones kept, the uncertain ones asked yes / no"
-              data-testid="labeling-pseudo"
-            >
-              <Sparkles className="mr-1 h-3.5 w-3.5" /> Pseudo-label
-            </Button>
-          )}
-          {missedList.length > 0 && !verifying && (
+          {!validate && missedList.length > 0 && !verifying && (
             <Button
               size="sm"
               variant={missedMode ? "default" : "outline"}
@@ -1155,40 +1255,33 @@ function LabelingSession({
                 : `Missed check (${missedList.length})`}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant={queue.length ? "default" : "outline"}
-            className="h-7"
-            disabled={!queue.length && !verifying}
-            onClick={() => (verifying ? leaveVerify() : setVerifying(true))}
-            title="Answer the proposed objects one by one: yes or no"
-            data-testid="labeling-verify"
-          >
-            {verifying ? "Back to drawing" : `Quick verify (${queue.length})`}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7"
-            disabled={!doneCount}
-            onClick={exportCoco}
-            title="The kept objects of every saved image, as COCO JSON for training"
-          >
-            <Download className="mr-1 h-3.5 w-3.5" /> COCO
-          </Button>
-          <Button
-            size="sm"
-            className="h-7"
-            disabled={!doneCount}
-            onClick={() => {
-              if (dirty) save.mutate(set)
-              setTrainOpen(true)
-            }}
-            title="Fine-tune a detector on the saved images (runs on the ML worker)"
-            data-testid="labeling-train"
-          >
-            <GraduationCap className="mr-1 h-3.5 w-3.5" /> Train
-          </Button>
+          {!validate && (queue.length > 0 || verifying) && (
+            <Button
+              size="sm"
+              variant="default"
+              className="h-7"
+              onClick={() => (verifying ? leaveVerify() : setVerifying(true))}
+              title="Answer the proposed objects one by one: yes or no"
+              data-testid="labeling-verify"
+            >
+              {verifying ? "Back to drawing" : `Quick verify (${queue.length})`}
+            </Button>
+          )}
+          {!validate && (
+            <Button
+              size="sm"
+              className="h-7"
+              disabled={!doneCount}
+              onClick={() => {
+                if (dirty) save.mutate(set)
+                setTrainOpen(true)
+              }}
+              title="Fine-tune a detector on the saved images (runs on the ML worker)"
+              data-testid="labeling-train"
+            >
+              <GraduationCap className="mr-1 h-3.5 w-3.5" /> Train
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -1199,10 +1292,89 @@ function LabelingSession({
             <Save className="mr-1 h-3.5 w-3.5" />
             {save.isPending ? "Saving…" : dirty ? "Save" : "Saved"}
           </Button>
+          <Button
+            size="sm"
+            variant={moreTools ? "secondary" : "ghost"}
+            className="h-7"
+            onClick={() => setMoreTools((v) => !v)}
+            title="Find similar, describe it, outlines, pseudo-label, COCO export"
+            data-testid="labeling-more-tools"
+          >
+            More tools {moreTools ? "▴" : "▾"}
+          </Button>
         </span>
       </div>
-      <SavedWhere directory={directory} set={set} />
-      {missedMode && !verifying && (
+      {!validate && <SavedWhere directory={directory} set={set} />}
+      {validate && (
+        <div
+          className={`rounded-md border px-3 py-2 text-xs ${
+            goalReached
+              ? "border-green-600/50 bg-green-600/10"
+              : "border-primary/40 bg-primary/5"
+          }`}
+          data-testid="labeling-validate-banner"
+        >
+          {goalReached ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="flex-1 font-medium">
+                Goal reached: {validatedCount} of {images.length} plots
+                validated on this date.
+              </p>
+              <Button size="sm" className="h-7" asChild>
+                <Link
+                  to="/training"
+                  search={{ tab: "validate" }}
+                  data-testid="labeling-next-date"
+                >
+                  Next date in the plan →
+                </Link>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7"
+                onClick={() => setGoalReached(false)}
+              >
+                Keep validating here
+              </Button>
+            </div>
+          ) : (
+            <>
+              <p className="font-medium">
+                Validate this whole plot · {validatedCount} of {goal} validated
+                on this date ({images.length} plots)
+              </p>
+              <p className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5">
+                <span>
+                  <span className="font-medium">Solid</span>: the model is sure.
+                  Wrong? Click it to drop it.
+                </span>
+                <span>
+                  <span className="font-medium">Dashed</span>: not sure. Right?
+                  Click it to keep it; left alone it counts as no.
+                </span>
+                <span>
+                  <span className="font-medium">Missed one?</span> Drag a box
+                  around it.
+                </span>
+                <span>
+                  Tall plots open in parts:{" "}
+                  <span className="font-medium">Next part</span> until the end,
+                  then <span className="font-medium">Plot validated →</span>.
+                </span>
+              </p>
+              {method === "hand" && (
+                <p className="text-muted-foreground mt-1">
+                  Proposals start at {Math.round(methodConf(method) * 100)}%:
+                  look for {activeClass}s without a box and draw them.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {!validate && missedMode && !verifying && (
         <div
           className="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs"
           data-testid="labeling-missed-banner"
@@ -1353,6 +1525,122 @@ function LabelingSession({
           </form>
         )}
 
+        {moreTools && (
+          <div
+            className="bg-muted/30 flex flex-wrap items-center gap-1 rounded-md border p-1.5 text-xs"
+            data-testid="labeling-more-row"
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2"
+              disabled={Boolean(busy)}
+              onClick={() => void findSimilar()}
+              title={`Propose every object like the examples (F). Examples: every kept ${activeClass || "object"} box on this image, or, with none here yet, those of the latest image you labeled. One is enough to start; a few varied ones find more.`}
+              data-testid="labeling-find-similar"
+            >
+              <Sparkles className="mr-1 h-3.5 w-3.5" /> Find similar
+              <span className="text-muted-foreground ml-1 font-normal">
+                · {exampleNote}
+              </span>
+            </Button>
+            <Button
+              size="sm"
+              variant={describeOpen ? "default" : "outline"}
+              className="h-7 px-2"
+              onClick={() => {
+                setDescribeOpen((v) => !v)
+                if (!describeText)
+                  setDescribeText(
+                    `${activeClass}: one ${activeClass === "object" ? "plant" : activeClass}`,
+                  )
+              }}
+              title="Describe the object in words: SAM 3 proposes every match, with outlines (D)"
+              data-testid="labeling-describe"
+            >
+              <Type className="mr-1 h-3.5 w-3.5" /> Describe
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2"
+              disabled={Boolean(busy) || !kept}
+              onClick={() => void segmentKept()}
+              title="Exact outlines (SAM 2) for every kept box that has none yet (M)"
+            >
+              <WandSparkles className="mr-1 h-3.5 w-3.5" /> Masks
+            </Button>
+            <form
+              className="flex items-center gap-1"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const c = newClass.trim()
+                if (!c) return
+                setSet((s) =>
+                  s.classes.includes(c)
+                    ? s
+                    : { ...s, classes: [...s.classes, c] },
+                )
+                setCls(c)
+                setNewClass("")
+              }}
+            >
+              <Input
+                value={newClass}
+                onChange={(e) => setNewClass(e.target.value)}
+                placeholder="new class"
+                className="h-7 w-28 text-xs"
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 w-7 p-0"
+                type="submit"
+                aria-label="Add class"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </Button>
+            </form>
+            {hasDetections && !validate && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7"
+                onClick={() => setPseudoOpen((v) => !v)}
+                title="Use the model's detections on all these images as labels: the confident ones kept, the uncertain ones asked yes / no"
+                data-testid="labeling-pseudo"
+              >
+                <Sparkles className="mr-1 h-3.5 w-3.5" /> Pseudo-label
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7"
+              disabled={!doneCount}
+              onClick={exportCoco}
+              title="The kept objects of every saved image, as COCO JSON for training"
+            >
+              <Download className="mr-1 h-3.5 w-3.5" /> COCO
+            </Button>
+            {validate && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7"
+                disabled={!doneCount}
+                onClick={() => {
+                  if (dirty) save.mutate(set)
+                  setTrainOpen(true)
+                }}
+                data-testid="labeling-train"
+              >
+                <GraduationCap className="mr-1 h-3.5 w-3.5" /> Train
+              </Button>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-1 text-xs">
           {(
             [
@@ -1378,58 +1666,20 @@ function LabelingSession({
                 "Click an object to select it (Delete removes it)",
               ],
             ] as const
-          ).map(([t, key, label, Icon, hint]) => (
-            <Button
-              key={t}
-              size="sm"
-              variant={tool === t ? "default" : "outline"}
-              className="h-7 px-2"
-              onClick={() => setTool(t)}
-              title={`${hint} (${key})`}
-            >
-              <Icon className="mr-1 h-3.5 w-3.5" /> {label}
-            </Button>
-          ))}
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 px-2"
-            disabled={Boolean(busy)}
-            onClick={() => void findSimilar()}
-            title={`Propose every object like the examples (F). Examples: every kept ${activeClass || "object"} box on this image, or, with none here yet, those of the latest image you labeled. One is enough to start; a few varied ones find more.`}
-            data-testid="labeling-find-similar"
-          >
-            <Sparkles className="mr-1 h-3.5 w-3.5" /> Find similar
-            <span className="text-muted-foreground ml-1 font-normal">
-              · {exampleNote}
-            </span>
-          </Button>
-          <Button
-            size="sm"
-            variant={describeOpen ? "default" : "outline"}
-            className="h-7 px-2"
-            onClick={() => {
-              setDescribeOpen((v) => !v)
-              if (!describeText)
-                setDescribeText(
-                  `${activeClass}: one ${activeClass === "object" ? "plant" : activeClass}`,
-                )
-            }}
-            title="Describe the object in words: SAM 3 proposes every match, with outlines (D)"
-            data-testid="labeling-describe"
-          >
-            <Type className="mr-1 h-3.5 w-3.5" /> Describe
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 px-2"
-            disabled={Boolean(busy) || !kept}
-            onClick={() => void segmentKept()}
-            title="Exact outlines (SAM 2) for every kept box that has none yet (M)"
-          >
-            <WandSparkles className="mr-1 h-3.5 w-3.5" /> Masks
-          </Button>
+          )
+            .filter(([t]) => moreTools || t !== "point")
+            .map(([t, key, label, Icon, hint]) => (
+              <Button
+                key={t}
+                size="sm"
+                variant={tool === t ? "default" : "outline"}
+                className="h-7 px-2"
+                onClick={() => setTool(t)}
+                title={`${hint} (${key})`}
+              >
+                <Icon className="mr-1 h-3.5 w-3.5" /> {label}
+              </Button>
+            ))}
           <Button
             size="sm"
             variant="ghost"
@@ -1496,37 +1746,6 @@ function LabelingSession({
               {c}
             </Button>
           ))}
-          <form
-            className="flex items-center gap-1"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const c = newClass.trim()
-              if (!c) return
-              setSet((s) =>
-                s.classes.includes(c)
-                  ? s
-                  : { ...s, classes: [...s.classes, c] },
-              )
-              setCls(c)
-              setNewClass("")
-            }}
-          >
-            <Input
-              value={newClass}
-              onChange={(e) => setNewClass(e.target.value)}
-              placeholder="new class"
-              className="h-7 w-28 text-xs"
-            />
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 w-7 p-0"
-              type="submit"
-              aria-label="Add class"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </Button>
-          </form>
         </div>
 
         <div className="flex flex-wrap items-center gap-1 text-xs">
@@ -1572,9 +1791,11 @@ function LabelingSession({
           >
             100%
           </Button>
-          <span className="text-muted-foreground ml-2">
-            Ctrl/⌘ + scroll zooms at the pointer · scroll or hold Space and drag
-            to move around
+          <span
+            className="text-muted-foreground ml-1 cursor-help underline decoration-dotted"
+            title="Ctrl/⌘ + scroll zooms at the pointer · scroll or hold Space and drag to move around"
+          >
+            how to move
           </span>
         </div>
 
@@ -1752,7 +1973,16 @@ function LabelingSession({
                     // biome-ignore lint/a11y/noStaticElementInteractions: SVG shapes; the keyboard flow covers the same actions
                     <g
                       key={a.id}
+                      onMouseDown={(e) => {
+                        // Validating: a click on a box is an answer, not
+                        // the start of a new box.
+                        if (validate) e.stopPropagation()
+                      }}
                       onClick={(e) => {
+                        if (validate) {
+                          e.stopPropagation()
+                          return toggleBox(a)
+                        }
                         if (tool !== "select") return
                         e.stopPropagation()
                         if (a.status === "proposed")
@@ -1765,10 +1995,12 @@ function LabelingSession({
                       }}
                       onContextMenu={(e) => {
                         e.preventDefault()
+                        if (validate && a.status === "kept") return toggleBox(a)
                         setAnns((all) => all.filter((x) => x.id !== a.id))
                       }}
                       style={{
-                        cursor: tool === "select" ? "pointer" : undefined,
+                        cursor:
+                          validate || tool === "select" ? "pointer" : undefined,
                       }}
                     >
                       {a.points && (
@@ -1829,16 +2061,28 @@ function LabelingSession({
           <Button
             size="sm"
             className="h-7"
-            disabled={!missedMode && idx >= images.length - 1}
-            onClick={() => markDoneAndGo(1)}
-            data-testid="labeling-next"
+            disabled={!missedMode && !validate && idx >= images.length - 1}
+            onClick={() =>
+              // Validating sees the whole plot: its parts first.
+              validate && parts && chunk < parts.n - 1
+                ? showChunk(chunk + 1)
+                : markDoneAndGo(1)
+            }
+            data-testid={validate ? "labeling-validated" : "labeling-next"}
           >
-            {missedMode ? "All marked" : "Save & next"}{" "}
+            {validate
+              ? parts && chunk < parts.n - 1
+                ? `Next part (${chunk + 2} of ${parts.n})`
+                : "Plot validated"
+              : missedMode
+                ? "All marked"
+                : "Save & next"}{" "}
             <ChevronRight className="ml-1 h-3.5 w-3.5" />
           </Button>
           <span className="text-muted-foreground">
-            {Object.values(set.images).filter(isComplete).length} of {doneCount}{" "}
-            labeled images fully marked
+            {validate
+              ? `${validatedCount} of ${goal} plots validated on this date`
+              : `${Object.values(set.images).filter(isComplete).length} of ${doneCount} labeled images fully marked`}
           </span>
         </div>
       </div>
@@ -1854,6 +2098,7 @@ function LabelingSession({
         />
       )}
       <details
+        hidden={validate}
         className="text-muted-foreground rounded-md border px-3 py-2 text-xs"
         data-testid="labeling-help"
       >

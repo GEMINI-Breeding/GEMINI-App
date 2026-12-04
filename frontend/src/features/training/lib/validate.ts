@@ -1,0 +1,218 @@
+/**
+ * Validating a model's detections plot by plot, so the plots can train the
+ * next model with nothing missed.
+ *
+ * The person picks how objects the model missed are found:
+ *   low   the model proposes down to a very low confidence (LOW_CONF):
+ *         nearly every object is among the proposals, so validating is
+ *         clicking the right dashed boxes and dropping the wrong solid ones
+ *   hand  proposals from the usual confidence (HAND_CONF): fewer to look
+ *         at, and the person draws what the model missed
+ * Either way a validated plot is complete: what is boxed is the object,
+ * everything else is background.
+ *
+ * Per experiment, the Training tab keeps the plan: the method, a goal of
+ * plots per date, and for each object (trait) the model whose proposals
+ * are validated (one for every date, or another on some dates) and the
+ * labeled set the plots go into. It lives in Models/registry.json.
+ */
+import type { JobOutput } from "@/client"
+import {
+  type Ann,
+  iou,
+  type LabelledImage,
+} from "@/features/process/lib/labelSet"
+
+export type ValidationMethod = "low" | "hand"
+
+/** Proposals from this confidence for the low-threshold method. */
+export const LOW_CONF = 0.05
+/** …and for drawing missed objects by hand. */
+export const HAND_CONF = 0.25
+/** At or above: shown solid (the model is sure); below: dashed. */
+export const SURE_CONF = 0.5
+/** The worker's confidence threshold when a job sets none. */
+export const WORKER_DEFAULT_CONF = 0.1
+/** Plots to validate per date before moving on. */
+export const DEFAULT_GOAL = 10
+
+export const methodConf = (m: ValidationMethod) =>
+  m === "low" ? LOW_CONF : HAND_CONF
+
+export interface ObjectPlan {
+  /** Model key (weights path, Hub id, Roboflow id) for every date. */
+  model?: string
+  /** Another model on some dates: date → model key. */
+  perDate?: Record<string, string>
+  /** The labeled set validated plots go into. */
+  set?: string
+}
+
+export interface ExperimentPlan {
+  method: ValidationMethod
+  goal: number
+  objects: Record<string, ObjectPlan>
+}
+
+export const emptyPlan = (): ExperimentPlan => ({
+  method: "low",
+  goal: DEFAULT_GOAL,
+  objects: {},
+})
+
+export const modelOn = (p: ObjectPlan | undefined, date: string) =>
+  p?.perDate?.[date] ?? p?.model
+
+type Params = Record<string, unknown>
+const paramsOf = (j: JobOutput) => (j.parameters ?? {}) as Params
+
+export const jobConf = (j: JobOutput): number => {
+  const c = Number(paramsOf(j).confidence_threshold)
+  return Number.isFinite(c) && c > 0 ? c : WORKER_DEFAULT_CONF
+}
+
+/** A job over many plot images (not one image, not a test set). */
+export const isPlotJob = (j: JobOutput): boolean => {
+  const p = paramsOf(j)
+  return (
+    typeof p.images_prefix === "string" &&
+    p.images_prefix.startsWith("Processed/") &&
+    typeof p.output_predictions_path === "string" &&
+    p.task_type !== "classification" &&
+    !p.recount
+  )
+}
+
+/** The latest job of this model on these jobs whose proposals reach low
+ *  enough for the method; running ones too (with `pending`). */
+export function proposalJob(
+  jobs: JobOutput[],
+  keyOf: (j: JobOutput) => string | null,
+  model: string,
+  method: ValidationMethod,
+): { job: JobOutput; pending: boolean } | null {
+  const need = methodConf(method) + 1e-9
+  const mine = jobs
+    .filter((j) => isPlotJob(j) && keyOf(j) === model && jobConf(j) <= need)
+    .sort((a, b) =>
+      String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
+    )
+  const done = mine.find((j) => j.status === "COMPLETED")
+  if (done) return { job: done, pending: false }
+  const run = mine.find((j) => j.status === "PENDING" || j.status === "RUNNING")
+  return run ? { job: run, pending: true } : null
+}
+
+export type CellState =
+  | { kind: "done"; validated: number; job?: JobOutput }
+  | { kind: "ready"; validated: number; job: JobOutput }
+  | { kind: "preparing"; validated: number; job: JobOutput }
+  | { kind: "prepare"; validated: number }
+  | { kind: "no-model"; validated: number }
+  | { kind: "no-images"; validated: number }
+
+export function cellState(a: {
+  validated: number
+  goal: number
+  model?: string
+  proposals: { job: JobOutput; pending: boolean } | null
+  /** The date has plot images to propose on. */
+  hasImages: boolean
+}): CellState {
+  const { validated } = a
+  if (validated >= a.goal)
+    return { kind: "done", validated, job: a.proposals?.job }
+  if (!a.model) return { kind: "no-model", validated }
+  if (a.proposals?.pending)
+    return { kind: "preparing", validated, job: a.proposals.job }
+  if (a.proposals) return { kind: "ready", validated, job: a.proposals.job }
+  if (!a.hasImages) return { kind: "no-images", validated }
+  return { kind: "prepare", validated }
+}
+
+/** The date to validate next: a started one first (finish it), then the
+ *  earliest with proposals ready, then one to prepare. */
+export function nextDate(
+  cells: { date: string; state: CellState }[],
+): { date: string; state: CellState } | null {
+  const sorted = [...cells].sort((a, b) => a.date.localeCompare(b.date))
+  return (
+    sorted.find((c) => c.state.kind === "ready" && c.state.validated > 0) ??
+    sorted.find((c) => c.state.kind === "ready") ??
+    sorted.find((c) => c.state.kind === "preparing") ??
+    sorted.find((c) => c.state.kind === "prepare") ??
+    null
+  )
+}
+
+/** A plot's labels when the person validates it: every box left is the
+ *  object (a pseudo-label they saw: confirmed), dashed boxes not clicked
+ *  are not, nor are boxes they dropped; the plot is complete. */
+export function validatePlot(
+  img: LabelledImage,
+  dropped: Ann[] = [],
+): LabelledImage {
+  const keep = img.annotations.filter((a) => a.status === "kept")
+  const no = [
+    ...img.annotations.filter((a) => a.status === "proposed"),
+    ...dropped.filter((d) => !keep.some((k) => k.id === d.id)),
+  ]
+  const rejected = [...(img.rejected ?? [])]
+  for (const a of no)
+    if (!rejected.some((r) => iou(r, a.box) > 0.9)) rejected.push(a.box)
+  return {
+    ...img,
+    annotations: keep.map((a) =>
+      a.source === "pseudo" || a.source === "model"
+        ? { ...a, source: "pseudo", verified: true }
+        : a,
+    ),
+    rejected,
+    pseudo: true,
+    done: true,
+    complete: true,
+  }
+}
+
+/** The folder a run's files go under: Processed/{year}/{experiment}/
+ *  {site}/{population}/{date}/{platform}/{sensor}/. */
+export function runBase(u: {
+  year?: string | number
+  experiment?: string
+  location?: string
+  population?: string
+  date?: string
+  platform?: string
+  sensor?: string
+}): string | null {
+  const parts = [
+    u.year,
+    u.experiment,
+    u.location,
+    u.population,
+    u.date,
+    u.platform,
+    u.sensor,
+  ]
+  if (parts.some((p) => !p)) return null
+  return `Processed/${parts.join("/")}/`
+}
+
+export const slug = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 48) || "model"
+
+/** Where a proposals job writes its detections. */
+export const proposalsPath = (
+  base: string,
+  modelName: string,
+  method: ValidationMethod,
+) =>
+  `${base}predictions/${slug(modelName)}-proposals-${String(methodConf(method)).replace(".", "")}.json`
+
+/** The default set name for an object: its plural ("flower" → "flowers"). */
+export const defaultSetName = (object: string) =>
+  object.endsWith("s") ? object : `${object}s`

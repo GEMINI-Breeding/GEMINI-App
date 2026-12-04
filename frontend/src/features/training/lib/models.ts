@@ -5,11 +5,13 @@
  *
  * Models are shared by every experiment. Which model is the default for an
  * object (flower, pod, …) is kept in `Models/registry.json`, one choice
- * for all experiments.
+ * for all experiments; each experiment's validation plan (the model per
+ * object and date, the set, the method) is kept there too.
  */
 import type { InferenceModel } from "@/features/process/lib/inferenceModels"
 import { modelDisplayName } from "@/features/process/lib/inferenceModels"
 import { KNOWN_OBJECTS, objectName } from "./sets"
+import type { ExperimentPlan } from "./validate"
 
 export interface LineageMetrics {
   map50?: number
@@ -117,6 +119,8 @@ export function lineageChain(
 export interface Registry {
   /** object → model key (weights path, Hub id, Roboflow id). */
   defaults: Record<string, string>
+  /** Per experiment (scopeKey): the validation plan (validate.ts). */
+  experiments?: Record<string, ExperimentPlan>
 }
 
 export const REGISTRY_PATH = "Models/registry.json"

@@ -1,0 +1,707 @@
+/**
+ * ValidatePlan — the Training tab's first view: what is left to validate in
+ * one experiment, and the one button to press next.
+ *
+ *   How misses are found   check low-confidence proposals, or draw missed
+ *                          objects by hand (validate.ts)
+ *   Table                  one row per object (trait): the model whose
+ *                          proposals are validated (one for every date, or
+ *                          another on some dates) and the set the plots go
+ *                          into; one cell per date: validated N of the goal,
+ *                          proposals ready / being prepared / to prepare
+ *   Next                   the date to validate next, per object
+ *
+ * Preparing proposals runs the model over the date's plot images at the
+ * method's confidence (no counts saved to Analyze); validating opens the
+ * date's plots one by one (LabelingWorkspace, validate mode).
+ */
+import { useQueryClient } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
+import { ArrowRight, CheckCircle2, Loader2, Plus, Wand2 } from "lucide-react"
+import { useMemo, useState } from "react"
+import { toast } from "sonner"
+
+import { type JobOutput, JobsService } from "@/client"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
+  modelFromJobParams,
+  modelJobParams,
+  modelKey,
+} from "@/features/process/lib/inferenceModels"
+import {
+  appendStepJobId,
+  type Run,
+  useAllRuns,
+} from "@/features/process/lib/runStore"
+import { useLocateJobs, useRegistry } from "../lib/data"
+import type { ModelEntry } from "../lib/models"
+import { experimentsWithRuns, runFor, scopeKey, scopeLabel } from "../lib/runs"
+import { objectName, type SetFamily } from "../lib/sets"
+import {
+  type CellState,
+  cellState,
+  defaultSetName,
+  type ExperimentPlan,
+  emptyPlan,
+  HAND_CONF,
+  isPlotJob,
+  LOW_CONF,
+  methodConf,
+  modelOn,
+  nextDate,
+  type ObjectPlan,
+  proposalJob,
+  proposalsPath,
+  runBase,
+  type ValidationMethod,
+} from "../lib/validate"
+
+const fmt = (d: string) => {
+  const t = new Date(`${d}T12:00:00`)
+  return Number.isNaN(t.getTime())
+    ? d
+    : t.toLocaleDateString(undefined, { day: "numeric", month: "short" })
+}
+
+const keyOfJob = (j: JobOutput): string | null => {
+  const m = modelFromJobParams((j.parameters ?? {}) as Record<string, unknown>)
+  return m ? modelKey(m) : null
+}
+
+const plotsOf = (j?: JobOutput) => {
+  const r = (j?.result ?? {}) as {
+    plots_processed?: number
+    images_found?: number
+  }
+  return r.plots_processed ?? r.images_found
+}
+
+interface DateCol {
+  date: string
+  run: Run
+  base: string
+  /** Plot images a model ran over on this date (the latest). */
+  imagesPrefix: string | null
+  jobs: JobOutput[]
+}
+
+export function ValidatePlan({
+  families,
+  entries,
+}: {
+  families: SetFamily[]
+  entries: ModelEntry[]
+}) {
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const runs = useAllRuns()
+  const jobs = useLocateJobs()
+  const { registry, setPlan } = useRegistry()
+  const experiments = useMemo(() => experimentsWithRuns(runs), [runs])
+
+  // The experiment: picked, else the one with the most labels.
+  const [expPick, setExpPick] = useState<string>()
+  const labeledIn = (k: string) =>
+    families.filter((f) => scopeKey(f) === k).reduce((n, f) => n + f.objects, 0)
+  const expKey =
+    expPick && experiments.some((e) => scopeKey(e.scope) === expPick)
+      ? expPick
+      : ([...experiments]
+          .map((e) => scopeKey(e.scope))
+          .sort((a, b) => labeledIn(b) - labeledIn(a))[0] ?? "")
+  const exp = experiments.find((e) => scopeKey(e.scope) === expKey)
+  const saved = registry.experiments?.[expKey]
+  const [draft, setDraft] = useState<Record<string, ExperimentPlan>>({})
+  const plan: ExperimentPlan = draft[expKey] ?? saved ?? emptyPlan()
+  const save = (next: ExperimentPlan) => {
+    setDraft((d) => ({ ...d, [expKey]: next }))
+    void setPlan(expKey, next).catch(() =>
+      toast.error("Could not save the plan (Models/registry.json)"),
+    )
+  }
+  const setObject = (o: string, p: Partial<ObjectPlan>) =>
+    save({
+      ...plan,
+      objects: { ...plan.objects, [o]: { ...plan.objects[o], ...p } },
+    })
+
+  // One column per date: the run with results first.
+  const cols: DateCol[] = useMemo(() => {
+    if (!exp) return []
+    const all = jobs.data ?? []
+    const dates = [...new Set(exp.runs.map((r) => String(r.uploadScope?.date)))]
+    return dates.sort().flatMap((date) => {
+      const run = runFor(runs, { ...exp.scope, date })
+      const base = run?.uploadScope ? runBase(run.uploadScope) : null
+      if (!run || !base) return []
+      const ids = new Set(run.steps.inference?.jobIds ?? [])
+      const mine = all.filter(
+        (j) =>
+          ids.has(String(j.id)) ||
+          String(
+            (j.parameters as { images_prefix?: string })?.images_prefix ?? "",
+          ).startsWith(base),
+      )
+      const plotJobs = mine
+        .filter(isPlotJob)
+        .sort((a, b) =>
+          String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
+        )
+      const prefix =
+        (
+          plotJobs.find((j) => j.status === "COMPLETED")?.parameters as {
+            images_prefix?: string
+          }
+        )?.images_prefix ?? null
+      return [{ date, run, base, imagesPrefix: prefix, jobs: mine }]
+    })
+  }, [exp, runs, jobs.data])
+
+  // The objects: planned, run on this experiment, or labeled here.
+  const entryByKey = useMemo(
+    () => new Map(entries.map((e) => [e.key, e])),
+    [entries],
+  )
+  const objects = useMemo(() => {
+    const s = new Set<string>(Object.keys(plan.objects))
+    for (const c of cols)
+      for (const j of c.jobs) {
+        const e = entryByKey.get(keyOfJob(j) ?? "")
+        if (e && isPlotJob(j)) s.add(e.object)
+      }
+    for (const f of families)
+      if (scopeKey(f) === expKey) s.add(objectName(f.name))
+    return [...s].filter((o) => o && o !== "other" && o !== "default").sort()
+  }, [plan.objects, cols, families, expKey, entryByKey])
+  const [adding, setAdding] = useState(false)
+  const allObjects = [...new Set(entries.map((e) => e.object))]
+    .filter((o) => o !== "other" && !objects.includes(o))
+    .sort()
+
+  // A row's model: planned, else the latest one run here, else the default.
+  const modelsFor = (o: string) =>
+    entries
+      .filter((e) => e.object === o)
+      .sort((a, b) =>
+        String(b.lineage?.created ?? "").localeCompare(
+          String(a.lineage?.created ?? ""),
+        ),
+      )
+  const rowModel = (o: string): string | undefined => {
+    const p = plan.objects[o]?.model
+    if (p) return p
+    const latest = cols
+      .flatMap((c) => c.jobs)
+      .filter(
+        (j) => isPlotJob(j) && entryByKey.get(keyOfJob(j) ?? "")?.object === o,
+      )
+      .sort((a, b) =>
+        String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
+      )[0]
+    return (
+      (latest && keyOfJob(latest)) ||
+      registry.defaults[o] ||
+      modelsFor(o)[0]?.key
+    )
+  }
+  const rowSet = (o: string) =>
+    plan.objects[o]?.set ??
+    families.find((f) => scopeKey(f) === expKey && objectName(f.name) === o)
+      ?.name ??
+    defaultSetName(o)
+  const validatedOn = (set: string, date: string) =>
+    families
+      .filter((f) => scopeKey(f) === expKey && f.name === set)
+      .flatMap((f) => f.parts)
+      .filter((p) => p.scope.date === date)
+      .reduce((n, p) => n + p.summary.complete, 0)
+
+  const rows = objects.map((o) => {
+    const set = rowSet(o)
+    const op = { ...plan.objects[o], model: rowModel(o) }
+    const cells = cols.map((c) => {
+      const model = modelOn(op, c.date)
+      const state = cellState({
+        validated: validatedOn(set, c.date),
+        goal: plan.goal,
+        model,
+        proposals: model
+          ? proposalJob(c.jobs, keyOfJob, model, plan.method)
+          : null,
+        hasImages: Boolean(c.imagesPrefix),
+      })
+      return { col: c, date: c.date, model, state }
+    })
+    return { object: o, set, plan: op, cells, next: nextDate(cells) }
+  })
+
+  const [busy, setBusy] = useState<Set<string>>(new Set())
+  const prepare = async (
+    o: string,
+    cell: (typeof rows)[number]["cells"][number],
+  ) => {
+    const e = cell.model ? entryByKey.get(cell.model) : undefined
+    const c = cell.col
+    if (!e || !c.imagesPrefix) return
+    const id = `${o}:${c.date}`
+    setBusy((b) => new Set(b).add(id))
+    try {
+      const job = (await JobsService.apiJobsSubmitSubmitJob({
+        requestBody: {
+          job_type: "LOCATE_PLANTS",
+          parameters: {
+            ...modelJobParams(e.model),
+            images_prefix: c.imagesPrefix,
+            output_predictions_path: proposalsPath(c.base, e.name, plan.method),
+            count_label: `${e.name} proposals`,
+            confidence_threshold: methodConf(plan.method),
+          },
+          experiment_id: c.run.uploadScope?.experimentId,
+        } as Parameters<
+          typeof JobsService.apiJobsSubmitSubmitJob
+        >[0]["requestBody"],
+      })) as JobOutput
+      if (job?.id) appendStepJobId(c.run.id, "inference", String(job.id))
+      await qc.invalidateQueries({ queryKey: ["training", "locate-jobs"] })
+    } catch (err) {
+      toast.error(
+        `Could not prepare ${fmt(c.date)}: ${err instanceof Error ? err.message : "submit failed"}`,
+      )
+    } finally {
+      setBusy((b) => {
+        const n = new Set(b)
+        n.delete(id)
+        return n
+      })
+    }
+  }
+  const prepareAll = async (row: (typeof rows)[number]) => {
+    const todo = row.cells.filter((c) => c.state.kind === "prepare")
+    for (const c of todo) await prepare(row.object, c)
+    if (todo.length)
+      toast.success(
+        `Preparing ${todo.length} date${todo.length === 1 ? "" : "s"}: the table updates as each finishes.`,
+      )
+  }
+  const validate = (
+    row: (typeof rows)[number],
+    cell: (typeof rows)[number]["cells"][number],
+  ) => {
+    const job = "job" in cell.state ? cell.state.job : undefined
+    if (!job) return
+    navigate({
+      to: "/process/$workspaceId/tool",
+      params: { workspaceId: String(cell.col.run.workspaceId) },
+      search: {
+        runId: String(cell.col.run.id),
+        step: "inference",
+        task: `label:${job.id}`,
+        set: row.set,
+        start: "validate",
+        method: plan.method,
+        goal: plan.goal,
+      },
+    })
+  }
+
+  const first = rows.find((r) => r.next)
+  const firstCell = first?.cells.find((c) => c.date === first.next?.date)
+  const nameOf = (k?: string) => (k ? (entryByKey.get(k)?.name ?? k) : "")
+
+  return (
+    <div className="space-y-4" data-testid="validate-plan">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="min-w-72">
+          <Label className="mb-1 text-xs">Experiment</Label>
+          <Select value={expKey} onValueChange={setExpPick}>
+            <SelectTrigger className="h-9" data-testid="validate-experiment">
+              <SelectValue placeholder="Pick an experiment" />
+            </SelectTrigger>
+            <SelectContent>
+              {experiments.map((e) => (
+                <SelectItem key={scopeKey(e.scope)} value={scopeKey(e.scope)}>
+                  {scopeLabel(e.scope)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label className="mb-1 text-xs" htmlFor="validate-goal">
+            Plots to validate per date
+          </Label>
+          <Input
+            id="validate-goal"
+            type="number"
+            min={1}
+            max={500}
+            className="h-9 w-24"
+            value={plan.goal}
+            onChange={(e) => {
+              const g = Math.max(1, Math.min(500, Number(e.target.value) || 1))
+              save({ ...plan, goal: g })
+            }}
+          />
+        </div>
+      </div>
+
+      <fieldset
+        className="grid gap-2 md:grid-cols-2"
+        data-testid="validate-method"
+      >
+        <legend className="mb-1 text-sm font-medium">
+          How should objects the model missed be found?
+        </legend>
+        {(
+          [
+            [
+              "low",
+              "Check low-confidence proposals (recommended)",
+              `The model proposes everything down to ${Math.round(LOW_CONF * 100)}% confidence, so nearly every object is already boxed. You click the right ones and draw only the rare miss.`,
+            ],
+            [
+              "hand",
+              "Draw missed objects by hand",
+              `Proposals from ${Math.round(HAND_CONF * 100)}% only: fewer boxes to look at, and you draw every object the model missed.`,
+            ],
+          ] as [ValidationMethod, string, string][]
+        ).map(([m, title, text]) => (
+          <label
+            key={m}
+            className={`flex cursor-pointer gap-2 rounded-lg border p-3 text-sm ${
+              plan.method === m ? "border-primary bg-primary/5" : ""
+            }`}
+          >
+            <input
+              type="radio"
+              name="validate-method"
+              className="mt-1"
+              checked={plan.method === m}
+              onChange={() => save({ ...plan, method: m })}
+              data-testid={`validate-method-${m}`}
+            />
+            <span>
+              <span className="font-medium">{title}</span>
+              <span className="text-muted-foreground block text-xs">
+                {text}
+              </span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      {first?.next && (
+        <div
+          className="border-primary/50 bg-primary/5 flex flex-wrap items-center gap-3 rounded-lg border p-3"
+          data-testid="validate-next"
+        >
+          <div className="flex-1 text-sm">
+            <p className="font-medium">
+              Next: {first.set} on {fmt(first.next.date)}
+            </p>
+            <p className="text-muted-foreground text-xs">
+              {first.next.state.validated} of {plan.goal} plots validated ·
+              proposals of {nameOf(modelOn(first.plan, first.next.date))}
+              {first.next.state.kind === "prepare"
+                ? " need preparing first (a few minutes on the ML worker)"
+                : first.next.state.kind === "preparing"
+                  ? " are being prepared"
+                  : " are ready"}
+            </p>
+          </div>
+          {first.next.state.kind === "prepare" ? (
+            <Button
+              onClick={() => firstCell && void prepare(first.object, firstCell)}
+              data-testid="validate-next-go"
+            >
+              <Wand2 className="mr-1.5 h-4 w-4" /> Prepare proposals
+            </Button>
+          ) : (
+            <Button
+              disabled={first.next.state.kind === "preparing"}
+              onClick={() => firstCell && validate(first, firstCell)}
+              data-testid="validate-next-go"
+            >
+              Validate plots <ArrowRight className="ml-1.5 h-4 w-4" />
+            </Button>
+          )}
+        </div>
+      )}
+
+      {!exp ? (
+        <p className="text-muted-foreground text-sm">
+          No experiments with runs yet.
+        </p>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-xs" data-testid="validate-table">
+            <thead className="bg-muted/40">
+              <tr>
+                <th className="p-2 text-left font-medium">
+                  Object · model · set
+                </th>
+                {cols.map((c) => (
+                  <th
+                    key={c.date}
+                    className="p-2 text-center font-medium whitespace-nowrap"
+                  >
+                    {fmt(c.date)}
+                    <span className="text-muted-foreground block font-normal">
+                      {c.run.uploadScope?.platform}
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const perDate = Boolean(plan.objects[row.object]?.perDate)
+                return (
+                  <tr key={row.object} className="border-t align-top">
+                    <td className="w-72 min-w-72 space-y-1.5 p-2">
+                      <p className="text-sm font-semibold capitalize">
+                        {row.object}
+                      </p>
+                      <select
+                        className="bg-background h-8 w-full rounded border px-1"
+                        value={row.plan.model ?? ""}
+                        onChange={(e) =>
+                          setObject(row.object, { model: e.target.value })
+                        }
+                        title="The model whose proposals you validate on every date"
+                        data-testid={`validate-model-${row.object}`}
+                      >
+                        {!row.plan.model && (
+                          <option value="">Pick a model…</option>
+                        )}
+                        {modelsFor(row.object).map((m) => (
+                          <option key={m.key} value={m.key}>
+                            {m.name}
+                            {registry.defaults[row.object] === m.key
+                              ? " (default)"
+                              : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <label
+                        htmlFor={`validate-set-${row.object}`}
+                        className="text-muted-foreground flex items-center gap-1"
+                      >
+                        Into set
+                        <Input
+                          id={`validate-set-${row.object}`}
+                          className="h-7 flex-1 text-xs"
+                          defaultValue={row.set}
+                          key={`${expKey}:${row.set}`}
+                          onBlur={(e) => {
+                            const v = e.target.value
+                              .trim()
+                              .replace(/[^A-Za-z0-9._-]+/g, "-")
+                            if (v && v !== row.set)
+                              setObject(row.object, { set: v })
+                          }}
+                          data-testid={`validate-set-${row.object}`}
+                        />
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="text-muted-foreground flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={perDate}
+                            onChange={(e) =>
+                              setObject(row.object, {
+                                perDate: e.target.checked ? {} : undefined,
+                              })
+                            }
+                          />
+                          Other model on some dates
+                        </label>
+                        {row.cells.some((c) => c.state.kind === "prepare") && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => void prepareAll(row)}
+                            data-testid={`validate-prepare-all-${row.object}`}
+                          >
+                            <Wand2 className="mr-1 h-3 w-3" /> Prepare all dates
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                    {row.cells.map((cell) => (
+                      <td
+                        key={cell.date}
+                        className="min-w-28 p-1.5 text-center"
+                      >
+                        <Cell
+                          state={cell.state}
+                          goal={plan.goal}
+                          isNext={row.next?.date === cell.date}
+                          busy={busy.has(`${row.object}:${cell.date}`)}
+                          plots={plotsOf(
+                            "job" in cell.state ? cell.state.job : undefined,
+                          )}
+                          onPrepare={() => void prepare(row.object, cell)}
+                          onValidate={() => validate(row, cell)}
+                        />
+                        {perDate && (
+                          <select
+                            className="bg-background mt-1 h-6 w-full max-w-32 rounded border px-0.5 text-[11px]"
+                            value={row.plan.perDate?.[cell.date] ?? ""}
+                            onChange={(e) => {
+                              const pd = { ...(row.plan.perDate ?? {}) }
+                              if (e.target.value) pd[cell.date] = e.target.value
+                              else delete pd[cell.date]
+                              setObject(row.object, { perDate: pd })
+                            }}
+                            title="The model for this date"
+                          >
+                            <option value="">Row's model</option>
+                            {modelsFor(row.object).map((m) => (
+                              <option key={m.key} value={m.key}>
+                                {m.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          <div className="border-t p-2">
+            {adding ? (
+              <select
+                className="bg-background h-7 rounded border px-1 text-xs"
+                defaultValue=""
+                onChange={(e) => {
+                  if (e.target.value) setObject(e.target.value, {})
+                  setAdding(false)
+                }}
+              >
+                <option value="">Pick an object…</option>
+                {allObjects.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={() => setAdding(true)}
+                disabled={!allObjects.length}
+              >
+                <Plus className="mr-1 h-3 w-3" /> Add an object
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      <p className="text-muted-foreground text-xs">
+        Validating opens the date's plots one at a time: click a wrong solid box
+        to drop it, click a right dashed one to keep it, draw any the model
+        missed, then <span className="font-medium">Plot validated →</span>.
+        Validated plots train with nothing missed. Preparing proposals saves no
+        counts to Analyze.
+      </p>
+    </div>
+  )
+}
+
+function Cell({
+  state,
+  goal,
+  isNext,
+  busy,
+  plots,
+  onPrepare,
+  onValidate,
+}: {
+  state: CellState
+  goal: number
+  isNext: boolean
+  busy: boolean
+  plots?: number
+  onPrepare: () => void
+  onValidate: () => void
+}) {
+  const ring = isNext ? "ring-primary ring-2" : ""
+  const count = (
+    <span className="text-muted-foreground block text-[11px]">
+      {state.validated} / {goal} plots
+    </span>
+  )
+  if (state.kind === "done")
+    return (
+      <div
+        className={`rounded-md bg-green-600/10 p-1.5 text-green-700 dark:text-green-400 ${ring}`}
+      >
+        <CheckCircle2 className="mx-auto h-4 w-4" />
+        <span className="block text-[11px]">{state.validated} validated</span>
+      </div>
+    )
+  if (state.kind === "ready")
+    return (
+      <div className={`rounded-md p-1 ${ring}`}>
+        <Button
+          size="sm"
+          variant={isNext ? "default" : "outline"}
+          className="h-7 w-full px-2 text-xs"
+          onClick={onValidate}
+          title={plots ? `Proposals on ${plots} plots` : undefined}
+        >
+          Validate
+        </Button>
+        {count}
+      </div>
+    )
+  if (state.kind === "preparing" || busy)
+    return (
+      <div className={`text-muted-foreground rounded-md p-1.5 ${ring}`}>
+        <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+        <span className="block text-[11px]">Preparing…</span>
+      </div>
+    )
+  if (state.kind === "prepare")
+    return (
+      <div className={`rounded-md p-1 ${ring}`}>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-7 w-full px-2 text-xs"
+          onClick={onPrepare}
+          title="Run the model over this date's plots for proposals"
+        >
+          Prepare
+        </Button>
+        {count}
+      </div>
+    )
+  return (
+    <span
+      className="text-muted-foreground text-[11px]"
+      title={
+        state.kind === "no-model"
+          ? "Pick a model for this row"
+          : "No plot images on this date yet: finish its run in Process"
+      }
+    >
+      {state.kind === "no-model" ? "no model" : "no plot images"}
+    </span>
+  )
+}

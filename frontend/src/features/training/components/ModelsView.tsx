@@ -5,11 +5,11 @@
  * the default for its object, and what to do next. Admins set defaults
  * and delete models.
  */
+
 import { useQueryClient } from "@tanstack/react-query"
 import { Download, Star, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
-
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useConfirm } from "@/components/ui/confirm-dialog"
@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/sheet"
 import { downloadViaBrowser } from "@/features/files/lib/download"
 import { sourceLabel } from "@/features/process/lib/inferenceModels"
+import { experimentLabel } from "@/lib/experimentAlias"
 import { type AdviceAction, adviseModel } from "../lib/advice"
 import { deleteObject, useIsAdmin } from "../lib/data"
 import {
@@ -362,7 +363,10 @@ function ModelSheet({
                 <p className="text-muted-foreground">
                   Sets:{" "}
                   {sets
-                    .map((f) => `${f.name} (${f.experiment} ${f.season})`)
+                    .map(
+                      (f) =>
+                        `${f.name} (${experimentLabel(f.experiment)} ${f.season})`,
+                    )
                     .join(", ")}
                 </p>
               )}

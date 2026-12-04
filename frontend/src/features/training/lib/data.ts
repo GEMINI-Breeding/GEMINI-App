@@ -7,7 +7,12 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMemo } from "react"
 
-import { FilesService, PlotGeometryService } from "@/client"
+import {
+  FilesService,
+  type JobOutput,
+  JobsService,
+  PlotGeometryService,
+} from "@/client"
 import { authHeaders } from "@/components/Common/PlotImage"
 import { apiUrl, DEFAULT_BUCKET } from "@/features/files/lib/download"
 import {
@@ -35,6 +40,7 @@ import {
   type SetPart,
   summarizeSet,
 } from "./sets"
+import type { ExperimentPlan } from "./validate"
 
 export async function readJson<T>(path: string): Promise<T | null> {
   const r = await fetch(
@@ -205,7 +211,41 @@ export function useRegistry() {
     await writeJson(REGISTRY_PATH, { ...cur, defaults })
     await qc.invalidateQueries({ queryKey: ["training", "registry"] })
   }
-  return { registry: q.data ?? { defaults: {} }, setDefault }
+  /** Save an experiment's validation plan (read fresh, so another
+   *  experiment's plan saved meanwhile is kept). */
+  const setPlan = async (experiment: string, plan: ExperimentPlan) => {
+    qc.setQueryData<Registry>(["training", "registry"], (cur) => ({
+      ...(cur ?? { defaults: {} }),
+      experiments: { ...(cur?.experiments ?? {}), [experiment]: plan },
+    }))
+    const cur = (await readJson<Registry>(REGISTRY_PATH)) ?? { defaults: {} }
+    await writeJson(REGISTRY_PATH, {
+      ...cur,
+      experiments: { ...(cur.experiments ?? {}), [experiment]: plan },
+    })
+    await qc.invalidateQueries({ queryKey: ["training", "registry"] })
+  }
+  return { registry: q.data ?? { defaults: {} }, setDefault, setPlan }
+}
+
+/** Every model run over plot images (LOCATE_PLANTS), refreshed while any
+ *  is still running. */
+export function useLocateJobs() {
+  return useQuery({
+    queryKey: ["training", "locate-jobs"],
+    queryFn: async () =>
+      ((await JobsService.apiJobsAllGetAllJobs({
+        jobType: "LOCATE_PLANTS",
+        limit: 2000,
+      })) ?? []) as JobOutput[],
+    staleTime: 15_000,
+    refetchInterval: (q) =>
+      (q.state.data ?? []).some(
+        (j) => j.status === "PENDING" || j.status === "RUNNING",
+      )
+        ? 15_000
+        : false,
+  })
 }
 
 /** Scores on each test set: { testSet → { modelKey → score } }. */

@@ -4,7 +4,10 @@ import { z } from "zod"
 import { TrainingDashboard } from "@/features/training/pages/TrainingDashboard"
 
 const trainingSearchSchema = z.object({
-  tab: z.enum(["labels", "models", "performance"]).optional().catch(undefined),
+  tab: z
+    .enum(["validate", "labels", "models", "performance"])
+    .optional()
+    .catch(undefined),
   /** A labeled set (its family key) or a model (weights path) to open. */
   set: z.string().optional(),
   model: z.string().optional(),

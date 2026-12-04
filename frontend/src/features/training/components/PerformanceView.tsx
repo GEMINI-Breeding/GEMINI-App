@@ -9,6 +9,7 @@
  * Compare: pick a test set and the models, score them (a job per model),
  * and read count error, bias and correlation side by side, by date too.
  */
+
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { Loader2, Play } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
@@ -23,7 +24,6 @@ import {
   YAxis,
 } from "recharts"
 import { toast } from "sonner"
-
 import { JobsService } from "@/client"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -37,6 +37,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { chartTooltip } from "@/lib/chartTheme"
+import { experimentLabel } from "@/lib/experimentAlias"
 import { lineageScope, type ModelEntry, type Scope } from "../lib/models"
 import {
   finishScoring,
@@ -211,7 +212,7 @@ export function PerformanceView({
                 <SelectContent>
                   {tests.map((t) => (
                     <SelectItem key={t.key} value={t.key}>
-                      {t.name} · {t.experiment} {t.season} ·{" "}
+                      {t.name} · {experimentLabel(t.experiment)} {t.season} ·{" "}
                       {scoringImages(t).length} images
                     </SelectItem>
                   ))}

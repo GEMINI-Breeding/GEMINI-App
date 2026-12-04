@@ -4,19 +4,21 @@
  *
  * Across the top, the way labels travel, with live numbers:
  *   proposals → checked → labeled sets → models → scored on a test set
- * Below, three views: Labels (start labeling with the app's proposals;
- * every set and where its labels came from), Models (versions, defaults,
- * what to do next), Performance (what each number was measured on;
- * models compared on the same test set).
+ * Below, four views: Validate (what is left to validate in an experiment:
+ * the model per object and date, proposals to prepare, the next date),
+ * Labels (every set and where its labels came from), Models (versions,
+ * defaults, what to do next), Performance (what each number was measured
+ * on; models compared on the same test set).
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { ArrowRight, BarChart3, Boxes, Tags } from "lucide-react"
+import { ArrowRight, BarChart3, Boxes, ListChecks, Tags } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 import { LabelsView } from "../components/LabelsView"
 import { ModelsView } from "../components/ModelsView"
 import { PerformanceView } from "../components/PerformanceView"
 import { StartLabeling } from "../components/StartLabeling"
+import { ValidatePlan } from "../components/ValidatePlan"
 import type { AdviceAction } from "../lib/advice"
 import {
   useIsAdmin,
@@ -29,9 +31,10 @@ import type { ModelEntry } from "../lib/models"
 import { scopeKey } from "../lib/runs"
 import type { SetFamily } from "../lib/sets"
 
-type Tab = "labels" | "models" | "performance"
+type Tab = "validate" | "labels" | "models" | "performance"
 
 const TABS: { id: Tab; label: string; icon: typeof Tags }[] = [
+  { id: "validate", label: "Validate", icon: ListChecks },
   { id: "labels", label: "Labels", icon: Tags },
   { id: "models", label: "Models", icon: Boxes },
   { id: "performance", label: "Performance", icon: BarChart3 },
@@ -40,7 +43,10 @@ const TABS: { id: Tab; label: string; icon: typeof Tags }[] = [
 export function TrainingDashboard() {
   const search = useSearch({ from: "/_layout/training/" })
   const navigate = useNavigate()
-  const tab: Tab = search.tab ?? "labels"
+  // A set or model asked for opens its view; otherwise what is left to
+  // validate comes first.
+  const tab: Tab =
+    search.tab ?? (search.set ? "labels" : search.model ? "models" : "validate")
   const go = (next: Partial<{ tab: Tab; set?: string; model?: string }>) =>
     navigate({ to: "/training", search: { ...search, ...next } })
   const { families, loading: setsLoading } = useLabelFamilies()
@@ -176,6 +182,9 @@ export function TrainingDashboard() {
         </div>
       </div>
       <div className="flex-1 space-y-4 overflow-auto px-6 py-5">
+        {tab === "validate" && (
+          <ValidatePlan families={families} entries={entries} />
+        )}
         {tab === "labels" && (
           <>
             <StartLabeling

@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest"
+
+import type { JobOutput } from "@/client"
+import type { Ann, LabelledImage } from "@/features/process/lib/labelSet"
+import {
+  cellState,
+  defaultSetName,
+  nextDate,
+  proposalJob,
+  proposalsPath,
+  runBase,
+  validatePlot,
+} from "./validate"
+
+const job = (
+  id: string,
+  conf: number | undefined,
+  status = "COMPLETED",
+  created = "2026-12-01",
+  model = "w.pt",
+): JobOutput => ({
+  id,
+  job_type: "LOCATE_PLANTS",
+  status,
+  created_at: created,
+  parameters: {
+    images_prefix: "Processed/2026/E/S/P/2026-08-24/Drone/RGB/PlotImages/",
+    output_predictions_path: "x.json",
+    weights_path: model,
+    ...(conf === undefined ? {} : { confidence_threshold: conf }),
+  },
+})
+const keyOf = (j: JobOutput) =>
+  String((j.parameters as { weights_path?: string }).weights_path)
+
+describe("proposals for a method", () => {
+  it("needs a job low enough for the low-threshold method", () => {
+    const jobs = [job("a", 0.15), job("b", 0.25)]
+    expect(proposalJob(jobs, keyOf, "w.pt", "low")).toBeNull()
+    expect(proposalJob(jobs, keyOf, "w.pt", "hand")?.job.id).toBe("a")
+    expect(
+      proposalJob([...jobs, job("c", 0.05)], keyOf, "w.pt", "low")?.job.id,
+    ).toBe("c")
+  })
+  it("prefers a finished job, reports a running one, ignores other models", () => {
+    expect(
+      proposalJob([job("r", 0.05, "RUNNING")], keyOf, "w.pt", "low"),
+    ).toMatchObject({ pending: true })
+    expect(
+      proposalJob(
+        [job("o", 0.05, "COMPLETED", "x", "other.pt")],
+        keyOf,
+        "w.pt",
+        "low",
+      ),
+    ).toBeNull()
+    // No threshold: the worker's 0.1, enough for drawing by hand.
+    expect(
+      proposalJob([job("d", undefined)], keyOf, "w.pt", "hand")?.job.id,
+    ).toBe("d")
+  })
+})
+
+describe("cells and the next date", () => {
+  const ready = job("a", 0.05)
+  it("says what a date needs", () => {
+    const base = { goal: 10, model: "w.pt", hasImages: true }
+    expect(cellState({ ...base, validated: 10, proposals: null }).kind).toBe(
+      "done",
+    )
+    expect(cellState({ ...base, validated: 2, proposals: null }).kind).toBe(
+      "prepare",
+    )
+    expect(
+      cellState({
+        ...base,
+        validated: 0,
+        proposals: { job: ready, pending: false },
+      }).kind,
+    ).toBe("ready")
+    expect(
+      cellState({ ...base, validated: 0, proposals: null, hasImages: false })
+        .kind,
+    ).toBe("no-images")
+    expect(
+      cellState({ ...base, model: undefined, validated: 0, proposals: null })
+        .kind,
+    ).toBe("no-model")
+  })
+  it("finishes a started date first, then the earliest ready one", () => {
+    const c = (date: string, kind: "ready" | "prepare", validated = 0) => ({
+      date,
+      state:
+        kind === "ready"
+          ? { kind, validated, job: ready }
+          : { kind, validated },
+    })
+    expect(
+      nextDate([
+        c("2026-08-31", "ready"),
+        c("2026-08-24", "ready"),
+        c("2026-07-01", "prepare"),
+      ])?.date,
+    ).toBe("2026-08-24")
+    expect(
+      nextDate([c("2026-08-24", "ready"), c("2026-08-31", "ready", 3)])?.date,
+    ).toBe("2026-08-31")
+    expect(nextDate([c("2026-07-01", "prepare")])?.date).toBe("2026-07-01")
+  })
+})
+
+describe("validating a plot", () => {
+  const ann = (id: string, status: Ann["status"], x = 0): Ann => ({
+    id,
+    cls: "flower",
+    box: [x, 0, x + 10, 10],
+    status,
+    source: "pseudo",
+  })
+  it("keeps what is left as confirmed, and remembers the rest as no", () => {
+    const img: LabelledImage = {
+      width: 100,
+      height: 100,
+      annotations: [ann("k", "kept"), ann("p", "proposed", 50)],
+      done: false,
+      pseudo: true,
+    }
+    const v = validatePlot(img, [ann("d", "kept", 80)])
+    expect(v.annotations.map((a) => a.id)).toEqual(["k"])
+    expect(v.annotations[0].verified).toBe(true)
+    expect(v.rejected).toHaveLength(2)
+    expect(v).toMatchObject({ done: true, complete: true, pseudo: true })
+  })
+  it("does not remember a dropped box that was put back (undo)", () => {
+    const k = ann("k", "kept")
+    const v = validatePlot(
+      { width: 1, height: 1, annotations: [k], done: false },
+      [k],
+    )
+    expect(v.rejected).toHaveLength(0)
+  })
+})
+
+describe("paths and names", () => {
+  it("builds a run's folder and a proposals file", () => {
+    const b = runBase({
+      year: 2026,
+      experiment: "E",
+      location: "Davis",
+      population: "Cowpea",
+      date: "2026-08-24",
+      platform: "Drone",
+      sensor: "RGB",
+    })
+    expect(b).toBe("Processed/2026/E/Davis/Cowpea/2026-08-24/Drone/RGB/")
+    expect(proposalsPath(b as string, "Cowpea flower v2", "low")).toBe(
+      "Processed/2026/E/Davis/Cowpea/2026-08-24/Drone/RGB/predictions/cowpea-flower-v2-proposals-005.json",
+    )
+    expect(runBase({ year: 2026 })).toBeNull()
+    expect(defaultSetName("flower")).toBe("flowers")
+    expect(defaultSetName("pods")).toBe("pods")
+  })
+})

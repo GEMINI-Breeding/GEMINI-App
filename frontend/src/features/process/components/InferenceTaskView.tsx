@@ -101,7 +101,7 @@ export function InferenceTaskView({
   onUseTrained?: (m: InferenceModel) => void
   /** Labeling: open this set, and start with its questions or missed check. */
   initialSet?: string
-  startWith?: "verify" | "missed"
+  startWith?: "verify" | "missed" | "validate"
 }) {
   const [trainSignal, setTrainSignal] = useState(0)
   const openable = groups
@@ -194,54 +194,56 @@ export function InferenceTaskView({
         )}
       </div>
 
-      <ol className="grid gap-2 sm:grid-cols-4" data-testid="inference-guide">
-        {STEPS.map((s) => {
-          const on = s.n === current || (task.mode === "label" && s.n === 3)
-          const done = s.n === 1 && openable.length > 0
-          const Icon = done ? Check : s.icon
-          return (
-            <li
-              key={s.n}
-              className={`flex flex-col gap-1.5 rounded-md border p-2 text-xs ${
-                on ? "border-primary bg-primary/5" : "bg-muted/20"
-              }`}
-            >
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`flex h-5 w-5 items-center justify-center rounded-full ${
-                    done
-                      ? "bg-green-600 text-white"
-                      : on
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-muted text-muted-foreground"
-                  }`}
-                >
-                  <Icon className="h-3 w-3" />
-                </span>
-                <span className="font-medium">
-                  {s.n}. {s.title}
-                </span>
-              </div>
-              <p className="text-muted-foreground min-h-8 leading-snug">
-                {s.text}
-              </p>
-              <Button
-                size="sm"
-                variant={on ? "default" : "outline"}
-                className="h-7 self-start"
-                disabled={s.n === 2 && task.mode === "label"}
-                onClick={() => act(s.n)}
-                data-testid={`guide-step-${s.n}`}
+      {startWith !== "validate" && (
+        <ol className="grid gap-2 sm:grid-cols-4" data-testid="inference-guide">
+          {STEPS.map((s) => {
+            const on = s.n === current || (task.mode === "label" && s.n === 3)
+            const done = s.n === 1 && openable.length > 0
+            const Icon = done ? Check : s.icon
+            return (
+              <li
+                key={s.n}
+                className={`flex flex-col gap-1.5 rounded-md border p-2 text-xs ${
+                  on ? "border-primary bg-primary/5" : "bg-muted/20"
+                }`}
               >
-                {s.n === 2 && task.mode !== "label" && (
-                  <Wand2 className="mr-1 h-3.5 w-3.5" />
-                )}
-                {actLabel[s.n]}
-              </Button>
-            </li>
-          )
-        })}
-      </ol>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`flex h-5 w-5 items-center justify-center rounded-full ${
+                      done
+                        ? "bg-green-600 text-white"
+                        : on
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground"
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" />
+                  </span>
+                  <span className="font-medium">
+                    {s.n}. {s.title}
+                  </span>
+                </div>
+                <p className="text-muted-foreground min-h-8 leading-snug">
+                  {s.text}
+                </p>
+                <Button
+                  size="sm"
+                  variant={on ? "default" : "outline"}
+                  className="h-7 self-start"
+                  disabled={s.n === 2 && task.mode === "label"}
+                  onClick={() => act(s.n)}
+                  data-testid={`guide-step-${s.n}`}
+                >
+                  {s.n === 2 && task.mode !== "label" && (
+                    <Wand2 className="mr-1 h-3.5 w-3.5" />
+                  )}
+                  {actLabel[s.n]}
+                </Button>
+              </li>
+            )
+          })}
+        </ol>
+      )}
 
       {task.mode === "blank" ? (
         <LabelingWorkspace
@@ -260,7 +262,9 @@ export function InferenceTaskView({
           job={job}
           modelName={jobName ?? ""}
           startLabeling={task.mode === "label"}
-          autoPseudo={task.mode === "label"}
+          autoPseudo={task.mode === "label" && startWith !== "validate"}
+          initialSet={initialSet}
+          startWith={startWith}
           trainSignal={trainSignal}
           onClose={onBack}
         />

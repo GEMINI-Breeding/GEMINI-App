@@ -41,6 +41,7 @@ import {
   suggestDate,
 } from "../lib/runs"
 import { objectName, type SetFamily } from "../lib/sets"
+import { defaultSetName } from "../lib/validate"
 
 const fmt = (d: string) => {
   const t = new Date(`${d}T12:00:00`)
@@ -108,6 +109,12 @@ export function StartLabeling({
     )
     .flatMap((f) => f.dates)
   const suggested = suggestDate(dates, labeledDates)
+  // The set the labels go into: this experiment's set of the object, else
+  // the object's plural (as labeling names it).
+  const setName =
+    families.find(
+      (f) => scopeKey(f) === expKey && objectName(f.name) === object,
+    )?.name ?? (object ? defaultSetName(object) : "…")
   const [date, setDate] = useState<string | undefined>(initial?.date)
   const day = date && dates.includes(date) ? date : suggested
   // Models for this object first, the default at the top; each model once.
@@ -262,8 +269,8 @@ export function StartLabeling({
       </div>
       <p className="text-muted-foreground text-xs" data-testid="start-where">
         {method === "proposals"
-          ? `Your yes answers and the model's sure detections become labels in the set "${object || "…"}" for ${day ? fmt(day) : "this date"}, kept next to that date's plot images. Training uses them; questions left unanswered are masked out.`
-          : `The boxes you draw are saved to the set "${object || "…"}" for ${day ? fmt(day) : "this date"}, next to that date's plot images.`}
+          ? `Your yes answers and the model's sure detections become labels in the set "${setName}" for ${day ? fmt(day) : "this date"}, kept next to that date's plot images. Training uses them; questions left unanswered are masked out.`
+          : `The boxes you draw are saved to the set "${setName}" for ${day ? fmt(day) : "this date"}, next to that date's plot images.`}
         {!choices.length && method === "proposals"
           ? " No model finds this object yet: set up a describe-it (zero-shot) model in Process, or draw a few boxes by hand first."
           : ""}

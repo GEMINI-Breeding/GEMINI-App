@@ -15,8 +15,13 @@ const toolSearchSchema = z.object({
   model: z.string().optional(),
   /** Inference labeling (task "blank"): open this labeled set. */
   set: z.string().optional(),
-  /** …and start with its open questions, or with the missed check. */
-  start: z.enum(["verify", "missed"]).optional().catch(undefined),
+  /** …and start with its open questions, the missed check, or validating
+   *  whole plots (from the Training tab's plan). */
+  start: z.enum(["verify", "missed", "validate"]).optional().catch(undefined),
+  /** Validating: how missed objects are found (training/lib/validate.ts). */
+  method: z.enum(["low", "hand"]).optional().catch(undefined),
+  /** Validating: plots to validate on this date. */
+  goal: z.coerce.number().int().positive().optional().catch(undefined),
 })
 
 export const Route = createFileRoute("/_layout/process/$workspaceId/tool")({

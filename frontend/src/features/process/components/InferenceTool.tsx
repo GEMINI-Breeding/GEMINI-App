@@ -249,7 +249,7 @@ interface InferenceToolProps {
   initialModel?: string
   /** Labeling: open this set, and start with its questions or missed check. */
   initialSet?: string
-  startWith?: "verify" | "missed"
+  startWith?: "verify" | "missed" | "validate"
 }
 
 export function InferenceTool({
