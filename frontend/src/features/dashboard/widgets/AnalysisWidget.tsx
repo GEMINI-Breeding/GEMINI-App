@@ -8,7 +8,7 @@
 
 import { useQuery } from "@tanstack/react-query"
 import { EyeOff, Loader2 } from "lucide-react"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import {
   CartesianGrid,
   Line,
@@ -435,10 +435,14 @@ function Heritability({
   config,
   records,
   onUnavailable,
+  onPickTrait,
+  pickedTrait,
 }: {
   config: AnalysisConfig
   records: TraitRecord[]
   onUnavailable?: (unavailable: boolean) => void
+  onPickTrait?: (trait: string) => void
+  pickedTrait?: string
 }) {
   const traits = config.traits.length ? config.traits : traitsOf(records)
   const q = useQuery({
@@ -465,7 +469,14 @@ function Heritability({
   const ok = q.data.panels
     .filter((p) => p.h2 != null)
     .sort((a, b) => (b.h2 ?? 0) - (a.h2 ?? 0))
-  if (config.compact) return <HeritabilityTiles panels={ok} />
+  if (config.compact)
+    return (
+      <HeritabilityTiles
+        panels={ok}
+        onPick={onPickTrait}
+        picked={pickedTrait}
+      />
+    )
   return (
     <div>
       <Note>
@@ -501,7 +512,17 @@ export function h2Band(h2: number): { label: string; className: string } {
 /** One small tile per trait: its heritability as a number, a bar and a
  *  band (high / moderate / low), the most genetic first. A trait estimated
  *  in several environments shows its mean over them. */
-function HeritabilityTiles({ panels }: { panels: HPanelLite[] }) {
+function HeritabilityTiles({
+  panels,
+  onPick,
+  picked,
+}: {
+  panels: HPanelLite[]
+  /** Tiles become buttons that pick their trait. */
+  onPick?: (trait: string) => void
+  picked?: string
+}) {
+  const [all, setAll] = useState(false)
   const byTrait = new Map<string, number[]>()
   for (const p of panels)
     byTrait.set(p.trait_name, [...(byTrait.get(p.trait_name) ?? []), p.h2 ?? 0])
@@ -521,12 +542,18 @@ function HeritabilityTiles({ panels }: { panels: HPanelLite[] }) {
   return (
     <div className="space-y-2" data-testid="h2-tiles">
       <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-        {rows.map((r) => {
+        {(all ? rows : rows.slice(0, SHOWN_TILES)).map((r) => {
           const band = h2Band(r.h2)
+          const Tag = onPick ? "button" : "div"
           return (
-            <div
+            <Tag
               key={r.t}
-              className={`rounded-md px-2 py-1.5 ${band.className}`}
+              {...(onPick
+                ? { type: "button" as const, onClick: () => onPick(r.t) }
+                : {})}
+              className={`rounded-md px-2 py-1.5 text-left ${band.className} ${
+                onPick ? "hover:ring-primary/50 hover:ring-2" : ""
+              } ${picked === r.t ? "ring-primary ring-2" : ""}`}
               title={`${traitLabel(r.t)}: H² ${r.h2.toFixed(2)} (${band.label})${r.n > 1 ? `, mean of ${r.n} environments` : ""}`}
             >
               <div className="flex items-baseline justify-between gap-1">
@@ -546,10 +573,21 @@ function HeritabilityTiles({ panels }: { panels: HPanelLite[] }) {
               <p className="truncate text-[11px] text-foreground">
                 {traitLabel(r.t)}
               </p>
-            </div>
+            </Tag>
           )
         })}
       </div>
+      {rows.length > SHOWN_TILES && (
+        <button
+          type="button"
+          onClick={() => setAll((v) => !v)}
+          className="text-primary text-xs underline-offset-2 hover:underline"
+        >
+          {all
+            ? "Show the most heritable only"
+            : `Show all ${rows.length} traits (${rows.length - SHOWN_TILES} lower)`}
+        </button>
+      )}
       <p className="text-muted-foreground text-[11px]">
         H²: the share of a trait's variation that is genetic. Near 0: mostly
         field or measurement noise.
@@ -557,6 +595,9 @@ function HeritabilityTiles({ panels }: { panels: HPanelLite[] }) {
     </div>
   )
 }
+
+/** Tiles shown before "Show all". */
+const SHOWN_TILES = 9
 
 type HPanelLite = { trait_name: string; h2: number | null }
 
@@ -610,10 +651,15 @@ export function AnalysisWidget({
   config,
   onHideTrait,
   onUnavailable,
+  onPickTrait,
+  pickedTrait,
 }: {
   config: AnalysisConfig
   /** Trend: the person hid one trait's chart. */
   onHideTrait?: (trait: string) => void
+  /** Heritability tiles: a tile was clicked (and which one is picked). */
+  onPickTrait?: (trait: string) => void
+  pickedTrait?: string
   /** The view has nothing to show for this data (the page may hide it). */
   onUnavailable?: (unavailable: boolean) => void
 }) {
@@ -657,6 +703,8 @@ export function AnalysisWidget({
           config={config}
           records={records}
           onUnavailable={onUnavailable}
+          onPickTrait={onPickTrait}
+          pickedTrait={pickedTrait}
         />
       )
     case "field":
