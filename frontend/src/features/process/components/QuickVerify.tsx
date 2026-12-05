@@ -2,73 +2,136 @@
  * QuickVerify — answer a model's uncertain detections one at a time, yes or
  * no, as fast as the eye can judge them.
  *
- * A proposal over an object already kept (a box on part of it, or a second
- * box on the same one) is shown with the kept box in green and asked as
- * "another one, or the same?": Y another, N the same (the green box stays),
- * R the same with this box instead. A box around two or more objects is no.
- *
  * Each question is a close-up of one proposed object (with enough of its
  * surroundings to judge it) and the image it came from beside it. Y / → /
- * Enter says yes (kept, confirmed), N / ← says no (dropped and not proposed
- * again), S skips, Z / Backspace undoes the last answer. The answers go into
+ * Enter says yes (kept, confirmed), N says no (dropped and not proposed
+ * again), S skips, Z / ← / Backspace goes back (undoes the last answer). The answers go into
  * the labeled set as they are given (pseudoLabels.decide); an image whose
  * questions are all answered counts as labeled and joins training.
+ *
+ * Boxes that overlap (a box on part of a flower, one on the whole, one
+ * around two, boxes already kept) are one question: every box numbered, the
+ * person picks the ones that are each one object (1–9 toggles, starting
+ * from a suggestion) and Enter confirms. A box left out over a chosen one
+ * is the same object again (not background); a box around two or more is
+ * left out. A box on parts of two objects is left out too: drag a box
+ * around each object in the close-up instead (drawn boxes are kept).
  */
-import { Check, Replace, SkipForward, Undo2, X } from "lucide-react"
+import { Check, SkipForward, Undo2, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { useAuthedBlobUrl } from "@/features/process/components/predictionView"
-import type { Ann } from "@/features/process/lib/labelSet"
-import type { QueueItem } from "@/features/process/lib/pseudoLabels"
+import {
+  type Ann,
+  type LabelledImage,
+  newId,
+} from "@/features/process/lib/labelSet"
+import {
+  type QuestionGroup,
+  type QueueItem,
+  suggestChoice,
+} from "@/features/process/lib/pseudoLabels"
 
 const VIEW = 360
 
 export interface Answer {
   item: QueueItem
   yes: boolean
-  /** "The same object" as a kept box: dropped, not background. */
-  same?: boolean
-  /** Kept boxes this one replaced. */
-  replaced?: Ann[]
+  /** A group's answer: the questions it answered, and the image as it was
+   *  (undo puts it back). */
+  items?: QueueItem[]
+  before?: LabelledImage
 }
 
-export type AnswerHow = { same?: boolean; replace?: Ann[] }
+const answeredCount = (a: Answer[]) =>
+  a.reduce((n, x) => n + (x.items?.length ?? 1), 0)
 
 export function QuickVerify({
   queue,
   answered,
   onAnswer,
+  onGroup,
+  groups,
   onUndo,
   onDone,
   autoDone = false,
-  overlaps,
 }: {
   /** Open questions, in order. */
   queue: QueueItem[]
   /** Answers given in this session (newest last), for the count and undo. */
   answered: Answer[]
-  onAnswer: (item: QueueItem, yes: boolean, how?: AnswerHow) => void
+  onAnswer: (item: QueueItem, yes: boolean) => void
+  /** Overlapping questions asked together (without: one at a time). */
+  groups?: (queue: QueueItem[]) => QuestionGroup[]
+  onGroup?: (g: QuestionGroup, chosen: string[], added: Ann[]) => void
   onUndo: (last: Answer) => void
   /** Leave (the answers are already in the set). */
   onDone: () => void
   /** Leave by itself once nothing is left to ask (skipped ones included). */
   autoDone?: boolean
-  /** The kept boxes a question's proposal may duplicate. */
-  overlaps?: (item: QueueItem) => Ann[]
 }) {
   const [skipped, setSkipped] = useState<Set<string>>(new Set())
   const open = useMemo(
     () => queue.filter((q) => !skipped.has(q.ann.id)),
     [queue, skipped],
   )
-  const item = open[0] ?? null
-  const dupes = item && overlaps ? overlaps(item) : []
-  const twice = dupes.length > 0
-  const another = () => item && onAnswer(item, true)
-  const same = () => item && onAnswer(item, false, { same: true })
-  const instead = () => item && onAnswer(item, true, { replace: dupes })
-  const total = answered.length + queue.length
+  const group = useMemo(() => {
+    if (!open.length) return null
+    if (!groups || !onGroup)
+      return { image: open[0].image, items: [open[0]], kept: [] }
+    return groups(open)[0] ?? null
+  }, [open, groups, onGroup])
+  const item = group?.items[0] ?? null
+  // Boxes drawn in the close-up for this question.
+  const [drawn, setDrawn] = useState<Ann[]>([])
+  const canDraw = Boolean(onGroup)
+  const asked = useMemo(
+    () => (group ? [...group.kept, ...group.items.map((i) => i.ann)] : []),
+    [group],
+  )
+  const groupKey = asked.map((m) => m.id).join(",")
+  const members = useMemo(() => [...asked, ...drawn], [asked, drawn])
+  const many = members.length > 1
+  const [chosen, setChosen] = useState<string[]>([])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: per question
+  useEffect(() => {
+    setDrawn([])
+    setChosen(group && asked.length > 1 ? suggestChoice(group) : [])
+  }, [groupKey])
+  const draw = (box: Ann["box"]) => {
+    if (!item) return
+    const a: Ann = {
+      id: newId(),
+      cls: item.ann.cls,
+      box,
+      status: "kept",
+      source: "hand",
+    }
+    // The first drawn box on a lone proposal: the proposal is still asked
+    // (chosen if it was taken as yes so far: it is not).
+    setDrawn((d) => [...d, a])
+    setChosen((c) => [...c, a.id])
+  }
+  const toggle = (id: string) =>
+    setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))
+  const confirm = (ids: string[]) =>
+    group &&
+    onGroup?.(
+      group,
+      ids.filter((id) => !drawn.some((d) => d.id === id)),
+      drawn.filter((d) => ids.includes(d.id)),
+    )
+  const skip = () =>
+    group &&
+    setSkipped((s) => {
+      const n = new Set(s)
+      for (const i of group.items) n.add(i.ann.id)
+      return n
+    })
+
+  const done = answeredCount(answered)
+  const total = done + queue.length
   const yes = answered.filter((a) => a.yes).length
   useEffect(() => {
     if (autoDone && !item) onDone()
@@ -80,13 +143,32 @@ export function QuickVerify({
       if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const k = e.key.toLowerCase()
+      if (item && many) {
+        if (/^[1-9]$/.test(e.key)) {
+          const m = members[Number(e.key) - 1]
+          if (m) toggle(m.id)
+        } else if (k === "y" || e.key === "Enter" || e.key === "ArrowRight")
+          confirm(chosen)
+        else if (k === "n" || e.key === "0") confirm([])
+        else if (k === "s") skip()
+        else if (
+          (k === "z" || e.key === "Backspace" || e.key === "ArrowLeft") &&
+          answered.length
+        )
+          onUndo(answered[answered.length - 1])
+        else if (e.key === "Escape") onDone()
+        else return
+        e.preventDefault()
+        return
+      }
       if (item && (k === "y" || e.key === "ArrowRight" || e.key === "Enter"))
-        another()
-      else if (item && (k === "n" || e.key === "ArrowLeft"))
-        twice ? same() : onAnswer(item, false)
-      else if (item && twice && k === "r") instead()
-      else if (item && k === "s") setSkipped((s) => new Set(s).add(item.ann.id))
-      else if ((k === "z" || e.key === "Backspace") && answered.length)
+        onAnswer(item, true)
+      else if (item && k === "n") onAnswer(item, false)
+      else if (item && k === "s") skip()
+      else if (
+        (k === "z" || e.key === "Backspace" || e.key === "ArrowLeft") &&
+        answered.length
+      )
         onUndo(answered[answered.length - 1])
       else if (e.key === "Escape") onDone()
       else return
@@ -94,13 +176,13 @@ export function QuickVerify({
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [item, answered, onAnswer, onUndo, onDone, twice, dupes])
+  })
 
   return (
     <div className="space-y-3" data-testid="quick-verify">
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <span className="font-medium">
-          Quick verify · {answered.length} of {total} answered
+          Quick verify · {done} of {total} answered
         </span>
         <span className="text-muted-foreground">
           {yes} yes · {answered.length - yes} no
@@ -110,7 +192,7 @@ export function QuickVerify({
           <div
             className="bg-primary h-full"
             style={{
-              width: `${total ? (100 * answered.length) / total : 100}%`,
+              width: `${total ? (100 * done) / total : 100}%`,
             }}
           />
         </div>
@@ -119,22 +201,26 @@ export function QuickVerify({
         </Button>
       </div>
 
-      {item ? (
+      {item && group ? (
         <div className="flex flex-wrap items-start gap-4">
           <CloseUp
-            key={item.ann.id}
+            key={groupKey}
             image={item.image}
             ann={item.ann}
-            others={dupes}
+            members={many ? members : undefined}
+            frame={asked}
+            chosen={chosen}
+            onToggle={toggle}
+            onDraw={canDraw ? draw : undefined}
           />
           <div className="min-w-56 flex-1 space-y-3 text-sm">
-            {twice ? (
-              <p data-testid="verify-same-question">
-                The <span className="font-semibold text-green-500">green</span>{" "}
-                box is already a{" "}
-                <span className="font-semibold">{item.ann.cls}</span>. Is the{" "}
-                <span className="font-semibold text-amber-400">amber</span> box
-                another one, or the same?
+            {many ? (
+              <p data-testid="verify-group-question">
+                These boxes overlap. Which are each one{" "}
+                <span className="font-semibold">{item.ann.cls}</span>? Keep one
+                box per {item.ann.cls}: click the boxes or press their numbers
+                (green: kept). A box on parts of two: leave it out and drag a
+                box around each in the picture.
               </p>
             ) : (
               <p>
@@ -142,38 +228,56 @@ export function QuickVerify({
               </p>
             )}
             <p className="text-muted-foreground text-xs">
-              Model confidence {Math.round((item.ann.confidence ?? 0) * 100)} %
+              {many
+                ? `${group.items.length} proposed${group.kept.length ? `, ${group.kept.length} already kept` : ""}`
+                : `Model confidence ${Math.round((item.ann.confidence ?? 0) * 100)} %`}{" "}
               · {item.image.split("/").pop()}
               {item.image.match(/\/(\d{4}-\d{2}-\d{2})\//)
                 ? ` · ${item.image.match(/\/(\d{4}-\d{2}-\d{2})\//)?.[1]}`
                 : ""}
             </p>
+            {many && (
+              <div className="flex flex-wrap gap-1.5">
+                {members.map((m, i) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => toggle(m.id)}
+                    className={`rounded border px-2 py-0.5 text-xs ${
+                      chosen.includes(m.id)
+                        ? "border-green-500 bg-green-500/15"
+                        : "text-muted-foreground"
+                    }`}
+                    data-testid={`verify-member-${i + 1}`}
+                  >
+                    {i + 1}
+                    {m.source === "hand" && drawn.some((d) => d.id === m.id)
+                      ? " · drawn"
+                      : m.status === "kept"
+                        ? " · kept"
+                        : ` · ${Math.round((m.confidence ?? 0) * 100)} %`}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
-              {twice ? (
+              {many ? (
                 <>
                   <Button
                     className="h-10"
-                    onClick={another}
-                    data-testid="verify-another"
+                    onClick={() => confirm(chosen)}
+                    data-testid="verify-confirm"
                   >
-                    <Check className="mr-1 h-4 w-4" /> Another one <Kbd>Y</Kbd>
+                    <Check className="mr-1 h-4 w-4" /> Keep {chosen.length}{" "}
+                    <Kbd>Enter</Kbd>
                   </Button>
                   <Button
-                    variant="secondary"
+                    variant="destructive"
                     className="h-10"
-                    onClick={same}
-                    data-testid="verify-same"
+                    onClick={() => confirm([])}
+                    data-testid="verify-none"
                   >
-                    <X className="mr-1 h-4 w-4" /> Same, keep green <Kbd>N</Kbd>
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    className="h-10"
-                    onClick={instead}
-                    data-testid="verify-instead"
-                  >
-                    <Replace className="mr-1 h-4 w-4" /> Same, use this box{" "}
-                    <Kbd>R</Kbd>
+                    <X className="mr-1 h-4 w-4" /> None <Kbd>N</Kbd>
                   </Button>
                 </>
               ) : (
@@ -195,11 +299,7 @@ export function QuickVerify({
                   </Button>
                 </>
               )}
-              <Button
-                variant="outline"
-                className="h-10"
-                onClick={() => setSkipped((s) => new Set(s).add(item.ann.id))}
-              >
+              <Button variant="outline" className="h-10" onClick={skip}>
                 <SkipForward className="mr-1 h-4 w-4" /> Not sure <Kbd>S</Kbd>
               </Button>
               <Button
@@ -208,14 +308,16 @@ export function QuickVerify({
                 disabled={!answered.length}
                 onClick={() => onUndo(answered[answered.length - 1])}
               >
-                <Undo2 className="mr-1 h-4 w-4" /> Undo <Kbd>Z</Kbd>
+                <Undo2 className="mr-1 h-4 w-4" /> Back <Kbd>←</Kbd>
               </Button>
             </div>
             <p className="text-muted-foreground text-xs">
               Judge the object in the box, not the box&rsquo;s fit. Say yes in
               shade and glare as well as in good light: those are the cases that
-              teach the model to hold up on other days. A box around two or more
-              is no: box them one by one on the plot afterwards.
+              teach the model to hold up on other days. A box around two or
+              more, or on parts of two: no, and drag a box around each in the
+              picture
+              {canDraw ? "" : " on the plot afterwards"}.
             </p>
           </div>
         </div>
@@ -244,31 +346,39 @@ function Kbd({ children }: { children: React.ReactNode }) {
 }
 
 /** The object at the center of a fixed square, with three times its size of
- *  surroundings (at least 96 image pixels), and its box drawn; kept boxes
- *  it overlaps in green (the view then covers them too). */
+ *  surroundings (at least 96 image pixels), and its box drawn. For a group,
+ *  every member numbered (chosen ones green, the rest dashed amber), the
+ *  view covering them all; a click on a box toggles it. */
 function CloseUp({
   image,
   ann,
-  others = [],
+  members,
+  frame,
+  chosen = [],
+  onToggle,
+  onDraw,
 }: {
   image: string
   ann: Ann
-  others?: Ann[]
+  members?: Ann[]
+  /** The boxes the view is framed on (drawing does not move it). */
+  frame?: Ann[]
+  chosen?: string[]
+  onToggle?: (id: string) => void
+  /** A box dragged in the close-up, in image pixels. */
+  onDraw?: (box: Ann["box"]) => void
 }) {
-  const url = useAuthedBlobUrl(`gemini/${image}`)
-  const [x1, y1, x2, y2] = ann.box
-  const w = x2 - x1
-  const h = y2 - y1
-  const all = [ann, ...others].map((a) => a.box)
-  const ux1 = Math.min(...all.map((b) => b[0]))
-  const uy1 = Math.min(...all.map((b) => b[1]))
-  const ux2 = Math.max(...all.map((b) => b[2]))
-  const uy2 = Math.max(...all.map((b) => b[3]))
-  const side = Math.max(
-    96,
-    3 * Math.max(w, h),
-    1.6 * Math.max(ux2 - ux1, uy2 - uy1),
+  const [drag, setDrag] = useState<[number, number, number, number] | null>(
+    null,
   )
+  const url = useAuthedBlobUrl(`gemini/${image}`)
+  const boxes = (frame?.length ? frame : [ann]).map((a) => a.box)
+  const ux1 = Math.min(...boxes.map((b) => b[0]))
+  const uy1 = Math.min(...boxes.map((b) => b[1]))
+  const ux2 = Math.max(...boxes.map((b) => b[2]))
+  const uy2 = Math.max(...boxes.map((b) => b[3]))
+  const big = Math.max(...boxes.map((b) => Math.max(b[2] - b[0], b[3] - b[1])))
+  const side = Math.max(96, 3 * big, 1.6 * Math.max(ux2 - ux1, uy2 - uy1))
   const s = VIEW / side
   const cx = (ux1 + ux2) / 2
   const cy = (uy1 + uy2) / 2
@@ -278,11 +388,74 @@ function CloseUp({
     width: (b[2] - b[0]) * s + 6,
     height: (b[3] - b[1]) * s + 6,
   })
+  // Screen ↔ image pixels.
+  const toImage = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    return [
+      cx + (e.clientX - r.left - VIEW / 2) / s,
+      cy + (e.clientY - r.top - VIEW / 2) / s,
+    ] as const
+  }
+  const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onDraw && !onToggle) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const [x, y] = toImage(e)
+    setDrag([x, y, x, y])
+  }
+  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag) return
+    const [x, y] = toImage(e)
+    setDrag([drag[0], drag[1], x, y])
+  }
+  const onUp = () => {
+    if (!drag) return
+    const [a, b, c, d] = drag
+    setDrag(null)
+    const box: Ann["box"] = [
+      Math.min(a, c),
+      Math.min(b, d),
+      Math.max(a, c),
+      Math.max(b, d),
+    ]
+    // A drag draws a box; a click toggles the smallest box under it.
+    if ((box[2] - box[0]) * s > 6 && (box[3] - box[1]) * s > 6) {
+      onDraw?.(box)
+      return
+    }
+    const hit = (members ?? [])
+      .filter(
+        (m) => a >= m.box[0] && a <= m.box[2] && b >= m.box[1] && b <= m.box[3],
+      )
+      .sort(
+        (p, q) =>
+          (p.box[2] - p.box[0]) * (p.box[3] - p.box[1]) -
+          (q.box[2] - q.box[0]) * (q.box[3] - q.box[1]),
+      )[0]
+    if (hit) onToggle?.(hit.id)
+  }
+  // Larger boxes first, so smaller ones sit on top.
+  const order = (members ?? [])
+    .map((m, i) => ({ m, i }))
+    .sort(
+      (a, b) =>
+        (b.m.box[2] - b.m.box[0]) * (b.m.box[3] - b.m.box[1]) -
+        (a.m.box[2] - a.m.box[0]) * (a.m.box[3] - a.m.box[1]),
+    )
   return (
     <div
-      className="bg-muted relative shrink-0 overflow-hidden rounded-md border"
+      className={`bg-muted relative shrink-0 touch-none overflow-hidden rounded-md border ${
+        onDraw ? "cursor-crosshair" : ""
+      }`}
       style={{ width: VIEW, height: VIEW }}
       data-testid="verify-closeup"
+      onPointerDown={onDown}
+      onPointerMove={onMove}
+      onPointerUp={onUp}
+      title={
+        onDraw
+          ? "Drag to box an object; click a box to keep or leave it"
+          : undefined
+      }
     >
       {url && (
         <img
@@ -299,17 +472,44 @@ function CloseUp({
           }}
         />
       )}
-      {others.map((o) => (
+      {members ? (
+        order.map(({ m, i }) => {
+          const on = chosen.includes(m.id)
+          return (
+            <div
+              key={m.id}
+              className={`pointer-events-none absolute border-2 ${
+                on ? "border-green-500" : "border-dashed border-amber-400"
+              }`}
+              style={at(m.box)}
+            >
+              <span
+                className={`absolute -top-0.5 -left-0.5 rounded-br px-1 font-mono text-[11px] leading-4 ${
+                  on ? "bg-green-500 text-black" : "bg-amber-400 text-black"
+                }`}
+              >
+                {i + 1}
+              </span>
+            </div>
+          )
+        })
+      ) : (
         <div
-          key={o.id}
-          className="pointer-events-none absolute border-2 border-green-500"
-          style={at(o.box)}
+          className="pointer-events-none absolute border-2 border-amber-400"
+          style={at(ann.box)}
         />
-      ))}
-      <div
-        className="pointer-events-none absolute border-2 border-amber-400"
-        style={at(ann.box)}
-      />
+      )}
+      {drag && (
+        <div
+          className="pointer-events-none absolute border-2 border-dashed border-sky-400"
+          style={at([
+            Math.min(drag[0], drag[2]),
+            Math.min(drag[1], drag[3]),
+            Math.max(drag[0], drag[2]),
+            Math.max(drag[1], drag[3]),
+          ])}
+        />
+      )}
     </div>
   )
 }

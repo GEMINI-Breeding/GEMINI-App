@@ -144,6 +144,110 @@ export function overlapsKept(img: LabelledImage | undefined, ann: Ann): Ann[] {
   )
 }
 
+/** Questions about objects that overlap, asked together: proposals of one
+ *  class on one image that overlap each other (SAME_OVERLAP), with the kept
+ *  boxes they overlap. A proposal alone is a plain yes / no. */
+export interface QuestionGroup {
+  image: string
+  items: QueueItem[]
+  kept: Ann[]
+}
+
+export function questionGroups(
+  set: LabelSet,
+  queue: QueueItem[],
+): QuestionGroup[] {
+  const groups: QuestionGroup[] = []
+  const placed = new Set<string>()
+  for (const q of queue) {
+    if (placed.has(q.ann.id)) continue
+    const img = set.images[q.image]
+    const same = queue.filter(
+      (o) => o.image === q.image && o.ann.cls === q.ann.cls,
+    )
+    // Everything reachable through overlaps, proposals and kept boxes.
+    const items: QueueItem[] = [q]
+    const kept: Ann[] = []
+    placed.add(q.ann.id)
+    for (let i = 0; i < items.length + kept.length; i++) {
+      const at = i < items.length ? items[i].ann : kept[i - items.length]
+      for (const o of same)
+        if (
+          !placed.has(o.ann.id) &&
+          overlapOf(o.ann.box, at.box) >= SAME_OVERLAP
+        ) {
+          placed.add(o.ann.id)
+          items.push(o)
+        }
+      for (const k of overlapsKept(img, at))
+        if (!kept.some((x) => x.id === k.id)) kept.push(k)
+    }
+    groups.push({ image: q.image, items, kept })
+  }
+  return groups
+}
+
+/** The boxes to start a group's answer with: the kept ones, then the most
+ *  confident proposals that do not overlap one already chosen. */
+export function suggestChoice(g: QuestionGroup): string[] {
+  const chosen: Ann[] = []
+  for (const a of [
+    ...g.kept,
+    ...g.items
+      .map((i) => i.ann)
+      .sort((x, y) => (y.confidence ?? 0) - (x.confidence ?? 0)),
+  ])
+    if (!chosen.some((c) => overlapOf(c.box, a.box) >= SAME_OVERLAP))
+      chosen.push(a)
+  return chosen.map((a) => a.id)
+}
+
+/** A group's answer: the chosen boxes are the objects (kept, confirmed),
+ *  with boxes the person drew (`added`); any other overlapping a chosen or
+ *  drawn one is the same object seen again (dropped, not background); the
+ *  rest are not the object (dropped and remembered as background). */
+export function decideGroup(
+  set: LabelSet,
+  g: QuestionGroup,
+  chosen: string[],
+  added: Ann[] = [],
+): LabelSet {
+  const img = set.images[g.image]
+  if (!img) return set
+  const on = new Set(chosen)
+  const members = [...g.kept, ...g.items.map((i) => i.ann)]
+  const ids = new Set(members.map((a) => a.id))
+  const picked = [...members.filter((a) => on.has(a.id)), ...added]
+  const rejected = [...(img.rejected ?? [])]
+  for (const a of members)
+    if (
+      !on.has(a.id) &&
+      !picked.some((p) => overlapOf(p.box, a.box) >= SAME_OVERLAP)
+    )
+      rejected.push(a.box)
+  const annotations = [
+    ...img.annotations
+      .filter((a) => !ids.has(a.id) || on.has(a.id))
+      .map((a) =>
+        on.has(a.id) && a.status === "proposed"
+          ? { ...a, status: "kept" as const, verified: true }
+          : a,
+      ),
+    ...added.map((a) => ({
+      ...a,
+      status: "kept" as const,
+      source: "hand" as const,
+    })),
+  ]
+  const next: LabelledImage = {
+    ...img,
+    annotations,
+    ...(rejected.length ? { rejected } : {}),
+    done: !annotations.some((a) => a.status === "proposed"),
+  }
+  return { ...set, images: { ...set.images, [g.image]: next } }
+}
+
 /** One answer: yes, no, or, for a proposal over a kept box, "the same one"
  *  (`same`: dropped but not background: it is an object) or "the same one,
  *  with this box" (`replace`: kept, the kept boxes it overlaps go). */

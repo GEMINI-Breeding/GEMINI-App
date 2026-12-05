@@ -54,7 +54,6 @@ import {
 } from "@/features/process/components/predictionView"
 import {
   type Answer,
-  type AnswerHow,
   QuickVerify,
 } from "@/features/process/components/QuickVerify"
 import { TrainModelDialog } from "@/features/process/components/TrainModelDialog"
@@ -78,12 +77,14 @@ import {
 import {
   DEFAULT_PSEUDO,
   decide,
+  decideGroup,
   evenly,
-  overlapsKept,
   type PseudoOptions,
   pseudoLabelImage,
   pseudoLabelSet,
+  type QuestionGroup,
   type QueueItem,
+  questionGroups,
   undecide,
   verifyQueue,
 } from "@/features/process/lib/pseudoLabels"
@@ -819,10 +820,7 @@ function LabelingSession({
     const ids = new Set(promptAsk.ids)
     return verifyQueue(set, [image]).filter((q) => ids.has(q.ann.id))
   }, [promptAsk, set, image])
-  const overlaps = useCallback(
-    (q: QueueItem) => overlapsKept(set.images[q.image], q.ann),
-    [set],
-  )
+  const groups = useCallback((q: QueueItem[]) => questionGroups(set, q), [set])
   const plotQueue = useMemo(
     () => (asking ? verifyQueue(set, [image]) : []),
     [asking, set, image],
@@ -848,6 +846,13 @@ function LabelingSession({
         images.find((p) => !isComplete(next.images[p]))
       if (after) setIdx(images.indexOf(after))
       else toast.success("Every plot on this date is validated")
+      return
+    }
+    // Back while validating: only back (a plot counts once it is validated).
+    if (validate && d < 0) {
+      if (dirty) save.mutate(set)
+      setSelected(null)
+      setIdx((i) => Math.max(0, i - 1))
       return
     }
     let next = set
@@ -962,12 +967,9 @@ function LabelingSession({
   // Answers save in small batches (and on leaving), not on every key.
   const unsaved = useRef(0)
   const answer = useCallback(
-    (item: QueueItem, yes: boolean, how: AnswerHow = {}) => {
+    (item: QueueItem, yes: boolean) => {
       setSet((s) => {
-        const next = decide(s, item.image, item.ann.id, yes, {
-          same: how.same,
-          replace: how.replace?.map((a) => a.id),
-        })
+        const next = decide(s, item.image, item.ann.id, yes)
         unsaved.current += 1
         if (unsaved.current >= 10) {
           unsaved.current = 0
@@ -975,19 +977,41 @@ function LabelingSession({
         }
         return next
       })
-      setAnswered((a) => [
-        ...a,
-        { item, yes, same: how.same, replaced: how.replace },
-      ])
+      setAnswered((a) => [...a, { item, yes }])
     },
     [save],
   )
+  // Overlapping boxes answered together; undo puts the image back.
+  const answerGroup = useCallback(
+    (g: QuestionGroup, chosen: string[], added: Ann[]) => {
+      const before = set.images[g.image]
+      const next = decideGroup(set, g, chosen, added)
+      setSet(next)
+      unsaved.current += g.items.length
+      if (unsaved.current >= 10) {
+        unsaved.current = 0
+        save.mutate(next)
+      }
+      setAnswered((a) => [
+        ...a,
+        {
+          item: g.items[0],
+          yes: chosen.length + added.length > 0,
+          items: g.items,
+          before,
+        },
+      ])
+    },
+    [set, save],
+  )
   const unanswer = useCallback((last: Answer) => {
     setSet((s) =>
-      undecide(s, last.item.image, last.item.ann, last.yes, {
-        same: last.same,
-        replaced: last.replaced,
-      }),
+      last.before
+        ? {
+            ...s,
+            images: { ...s.images, [last.item.image]: last.before },
+          }
+        : undecide(s, last.item.image, last.item.ann, last.yes),
     )
     setAnswered((a) => a.slice(0, -1))
   }, [])
@@ -1231,13 +1255,66 @@ function LabelingSession({
     const up = (e: KeyboardEvent) => {
       if (e.code === "Space") setSpaceHeld(false)
     }
+    // The key let go in another window never reaches this one.
+    const blur = () => {
+      setSpaceHeld(false)
+      pan.current = null
+    }
     window.addEventListener("keydown", down)
     window.addEventListener("keyup", up)
+    window.addEventListener("blur", blur)
     return () => {
       window.removeEventListener("keydown", down)
       window.removeEventListener("keyup", up)
+      window.removeEventListener("blur", blur)
     }
   }, [])
+  // A drawn box ends the drag; the click that follows on a box under it is
+  // not a toggle.
+  const justDrew = useRef(false)
+  // Set when a drag ends, so one release (seen by the image and the window)
+  // draws once.
+  const ended = useRef(true)
+  const finishDrag = () => {
+    if (!drag || ended.current) return
+    ended.current = true
+    const [x1, y1, x2, y2] = drag
+    setDrag(null)
+    if (Math.abs(x2 - x1) < 4 || Math.abs(y2 - y1) < 4) return
+    justDrew.current = true
+    setTimeout(() => {
+      justDrew.current = false
+    }, 0)
+    setAnns((a) => [
+      ...a,
+      {
+        id: newId(),
+        cls: activeClass,
+        box: [
+          Math.min(x1, x2),
+          Math.min(y1, y2),
+          Math.max(x1, x2),
+          Math.max(y1, y2),
+        ],
+        status: "kept",
+        source: "hand",
+      },
+    ])
+  }
+  // Let go outside the image (or the window): the drag ends there.
+  const finishRef = useRef(finishDrag)
+  finishRef.current = finishDrag
+  const dragging = drag !== null
+  useEffect(() => {
+    if (!dragging) return
+    const up = () => finishRef.current()
+    window.addEventListener("mouseup", up)
+    window.addEventListener("blur", up)
+    return () => {
+      window.removeEventListener("mouseup", up)
+      window.removeEventListener("blur", up)
+    }
+  }, [dragging])
   const toImage = (e: React.MouseEvent) => {
     const r = (e.currentTarget as SVGElement).getBoundingClientRect()
     const X = e.clientX - r.left
@@ -1636,7 +1713,8 @@ function LabelingSession({
           onUndo={unanswer}
           onDone={() => setPhase("review")}
           autoDone
-          overlaps={overlaps}
+          groups={groups}
+          onGroup={answerGroup}
         />
       )}
 
@@ -1645,13 +1723,14 @@ function LabelingSession({
           key={`similar:${promptAsk.ids[0]}`}
           queue={promptQueue}
           answered={answered.filter((x) =>
-            promptAsk.ids.includes(x.item.ann.id),
+            (x.items ?? [x.item]).some((i) => promptAsk.ids.includes(i.ann.id)),
           )}
           onAnswer={answer}
           onUndo={unanswer}
           onDone={() => setPromptAsk(null)}
           autoDone
-          overlaps={overlaps}
+          groups={groups}
+          onGroup={answerGroup}
         />
       )}
 
@@ -1662,7 +1741,8 @@ function LabelingSession({
           onAnswer={answer}
           onUndo={unanswer}
           onDone={leaveVerify}
-          overlaps={overlaps}
+          groups={groups}
+          onGroup={answerGroup}
         />
       )}
 
@@ -2079,7 +2159,8 @@ function LabelingSession({
             viewRef.current = el
             fillRef(el)
           }}
-          className="flex h-[70vh] overflow-auto rounded border bg-black"
+          className="flex h-[70vh] overflow-auto rounded border bg-black select-none"
+          onDragStart={(e) => e.preventDefault()}
           style={{
             cursor: spaceHeld ? (pan.current ? "grabbing" : "grab") : undefined,
             // To the window's bottom: a part is seen whole without scrolling the page.
@@ -2155,35 +2236,25 @@ function LabelingSession({
                     cursor: tool === "select" ? "default" : "crosshair",
                   }}
                   onMouseDown={(e) => {
-                    if (tool !== "box" || busy) return
+                    // No text selection or native drag: once the page has a
+                    // selection, the next drag moves it (an arrow cursor, no
+                    // box) until a click elsewhere clears it.
+                    e.preventDefault()
+                    window.getSelection()?.removeAllRanges()
+                    if (tool !== "box" || busy || e.button !== 0) return
                     const [x, y] = toImage(e)
+                    ended.current = false
                     setDrag([x, y, x, y])
                   }}
                   onMouseMove={(e) => {
                     if (!drag) return
+                    // The button let go outside the image: the drag ended.
+                    if (!(e.buttons & 1)) return finishDrag()
                     const [x, y] = toImage(e)
                     setDrag([drag[0], drag[1], x, y])
                   }}
-                  onMouseUp={() => {
-                    if (!drag) return
-                    const [x1, y1, x2, y2] = drag
-                    setDrag(null)
-                    if (Math.abs(x2 - x1) < 4 || Math.abs(y2 - y1) < 4) return
-                    setAnns((a) => [
-                      ...a,
-                      {
-                        id: newId(),
-                        cls: activeClass,
-                        box: [
-                          Math.min(x1, x2),
-                          Math.min(y1, y2),
-                          Math.max(x1, x2),
-                          Math.max(y1, y2),
-                        ],
-                        status: "kept",
-                        source: "hand",
-                      },
-                    ])
+                  onMouseLeave={(e) => {
+                    if (drag && !(e.buttons & 1)) setDrag(null)
                   }}
                   onClick={(e) => {
                     if (tool !== "point" || busy) return
@@ -2200,12 +2271,14 @@ function LabelingSession({
                       // biome-ignore lint/a11y/noStaticElementInteractions: SVG shapes; the keyboard flow covers the same actions
                       <g
                         key={a.id}
-                        onMouseDown={(e) => {
-                          // Validating: a click on a box is an answer, not
-                          // the start of a new box.
-                          if (validate) e.stopPropagation()
-                        }}
                         onClick={(e) => {
+                          // A drag that started or ended here drew a box:
+                          // not a click on this one. (A drag may start on a
+                          // box: dense plots are mostly boxes.)
+                          if (justDrew.current) {
+                            e.stopPropagation()
+                            return
+                          }
                           if (validate) {
                             e.stopPropagation()
                             return toggleBox(a)

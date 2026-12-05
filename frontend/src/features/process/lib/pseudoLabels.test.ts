@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { type LabelSet, toCoco } from "./labelSet"
 import {
   decide,
+  decideGroup,
   describeDifference,
   imageScope,
   imagesPrefix,
@@ -11,7 +12,9 @@ import {
   pickByLight,
   predictionsByImage,
   pseudoLabelSet,
+  questionGroups,
   statsOf,
+  suggestChoice,
   suggestNext,
   undecide,
   verifyQueue,
@@ -252,5 +255,62 @@ describe("a proposal over a kept box", () => {
       "w",
       "x",
     ])
+  })
+})
+
+describe("overlapping questions asked together", () => {
+  const a = (
+    id: string,
+    box: [number, number, number, number],
+    status: "kept" | "proposed",
+    confidence = 0.3,
+  ) => ({
+    id,
+    cls: "flower",
+    box,
+    status,
+    source: "pseudo" as const,
+    confidence,
+  })
+  // A kept flower (k), a proposal on part of it (p), one straddling it and
+  // the next flower (s), and one apart (x).
+  const k = a("k", [0, 0, 10, 10], "kept")
+  const p = a("p", [1, 1, 6, 6], "proposed", 0.4)
+  const st = a("s", [2, 6, 10, 18], "proposed", 0.2)
+  const x = a("x", [50, 50, 60, 60], "proposed")
+  const set = (): LabelSet => ({
+    classes: ["flower"],
+    images: {
+      i: { width: 100, height: 100, done: false, annotations: [k, p, st, x] },
+    },
+  })
+  it("groups proposals with the kept boxes they overlap", () => {
+    const g = questionGroups(set(), verifyQueue(set(), ["i"]))
+    expect(g.map((q) => q.items.map((i) => i.ann.id).sort())).toEqual([
+      ["p"],
+      ["x"],
+      ["s"],
+    ])
+    expect(g[0].kept.map((q) => q.id)).toEqual(["k"])
+    expect(g[1].kept).toEqual([])
+    expect(suggestChoice(g[0])).toEqual(["k"])
+  })
+  it("keeps the chosen and drawn boxes; a duplicate is not background", () => {
+    const g = questionGroups(set(), verifyQueue(set(), ["i"]))[2]
+    const drawn = a("d", [3, 10, 10, 20], "kept")
+    const s2 = decideGroup(set(), g, ["k"], [drawn])
+    const ids = s2.images.i.annotations.map((q) => q.id)
+    expect(ids).toEqual(["k", "p", "x", "d"])
+    expect(s2.images.i.annotations.find((q) => q.id === "d")?.source).toBe(
+      "hand",
+    )
+    expect(s2.images.i.rejected ?? []).toEqual([])
+    // Left out with nothing chosen near it: background.
+    const s3 = decideGroup(
+      set(),
+      questionGroups(set(), verifyQueue(set(), ["i"]))[1],
+      [],
+    )
+    expect(s3.images.i.rejected).toEqual([x.box])
   })
 })
