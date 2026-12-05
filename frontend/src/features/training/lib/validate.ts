@@ -78,13 +78,15 @@ export const jobConf = (j: JobOutput): number => {
   return Number.isFinite(c) && c > 0 ? c : WORKER_DEFAULT_CONF
 }
 
-/** A job over many plot images (not one image, not a test set). */
+/** A job over a run's plot images whose detections are kept with the run
+ *  (not one image, not a test set or a trial written elsewhere). */
 export const isPlotJob = (j: JobOutput): boolean => {
   const p = paramsOf(j)
   return (
     typeof p.images_prefix === "string" &&
     p.images_prefix.startsWith("Processed/") &&
     typeof p.output_predictions_path === "string" &&
+    p.output_predictions_path.startsWith("Processed/") &&
     p.task_type !== "classification" &&
     !p.recount
   )

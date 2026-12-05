@@ -116,6 +116,43 @@ export function verifyQueue(set: LabelSet, only?: string[]): QueueItem[] {
   return out
 }
 
+/** How much two boxes are one object seen twice: the shared area over the
+ *  smaller box (a box on part of a flower inside one on the whole is 1). */
+export function overlapOf(
+  a: [number, number, number, number],
+  b: [number, number, number, number],
+): number {
+  const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0])
+  const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1])
+  if (w <= 0 || h <= 0) return 0
+  const area = (r: typeof a) => Math.max(1e-9, (r[2] - r[0]) * (r[3] - r[1]))
+  return (w * h) / Math.min(area(a), area(b))
+}
+
+/** At or above: a proposal may be an object already kept (asked as "the
+ *  same one or another?"). */
+export const SAME_OVERLAP = 0.5
+
+/** The kept boxes of the same class a proposal overlaps on its image. */
+export function overlapsKept(img: LabelledImage | undefined, ann: Ann): Ann[] {
+  return (img?.annotations ?? []).filter(
+    (k) =>
+      k.id !== ann.id &&
+      k.status === "kept" &&
+      k.cls === ann.cls &&
+      overlapOf(k.box, ann.box) >= SAME_OVERLAP,
+  )
+}
+
+/** One answer: yes, no, or, for a proposal over a kept box, "the same one"
+ *  (`same`: dropped but not background: it is an object) or "the same one,
+ *  with this box" (`replace`: kept, the kept boxes it overlaps go). */
+export interface Decision {
+  yes: boolean
+  same?: boolean
+  replace?: string[]
+}
+
 /** The person's answer to one question: yes keeps it (confirmed), no drops
  *  it and remembers the box. The image is done once nothing is left open. */
 export function decide(
@@ -123,17 +160,24 @@ export function decide(
   image: string,
   annId: string,
   yes: boolean,
+  how: Omit<Decision, "yes"> = {},
 ): LabelSet {
   const img = set.images[image]
   if (!img) return set
   const target = img.annotations.find((a) => a.id === annId)
   if (!target) return set
+  const gone = new Set(how.replace ?? [])
   const annotations = yes
-    ? img.annotations.map((a) =>
-        a.id === annId ? { ...a, status: "kept" as const, verified: true } : a,
-      )
+    ? img.annotations
+        .filter((a) => !gone.has(a.id))
+        .map((a) =>
+          a.id === annId
+            ? { ...a, status: "kept" as const, verified: true }
+            : a,
+        )
     : img.annotations.filter((a) => a.id !== annId)
-  const rejected = yes ? img.rejected : [...(img.rejected ?? []), target.box]
+  const rejected =
+    yes || how.same ? img.rejected : [...(img.rejected ?? []), target.box]
   const next: LabelledImage = {
     ...img,
     annotations,
@@ -143,22 +187,30 @@ export function decide(
   return { ...set, images: { ...set.images, [image]: next } }
 }
 
-/** Undo one answer: the object back as a question. */
+/** Takes an answer back: the proposal is open again (and boxes it replaced
+ *  are back). */
 export function undecide(
   set: LabelSet,
   image: string,
   ann: Ann,
   wasYes: boolean,
+  how: { same?: boolean; replaced?: Ann[] } = {},
 ): LabelSet {
   const img = set.images[image]
   if (!img) return set
   const back: Ann = { ...ann, status: "proposed", verified: undefined }
   const annotations = wasYes
-    ? img.annotations.map((a) => (a.id === ann.id ? back : a))
+    ? [
+        ...img.annotations.map((a) => (a.id === ann.id ? back : a)),
+        ...(how.replaced ?? []).filter(
+          (r) => !img.annotations.some((a) => a.id === r.id),
+        ),
+      ]
     : [...img.annotations, back]
-  const rejected = wasYes
-    ? img.rejected
-    : (img.rejected ?? []).filter((r) => iou(r, ann.box) < 0.99)
+  const rejected =
+    wasYes || how.same
+      ? img.rejected
+      : (img.rejected ?? []).filter((r) => iou(r, ann.box) < 0.99)
   return {
     ...set,
     images: {

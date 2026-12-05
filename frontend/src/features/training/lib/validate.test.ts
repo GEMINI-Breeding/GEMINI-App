@@ -26,7 +26,8 @@ const job = (
   created_at: created,
   parameters: {
     images_prefix: "Processed/2026/E/S/P/2026-08-24/Drone/RGB/PlotImages/",
-    output_predictions_path: "x.json",
+    output_predictions_path:
+      "Processed/2026/E/S/P/2026-08-24/Drone/RGB/predictions/x.json",
     weights_path: model,
     ...(conf === undefined ? {} : { confidence_threshold: conf }),
   },
@@ -55,6 +56,13 @@ describe("proposals for a method", () => {
         "low",
       ),
     ).toBeNull()
+    // A trial written outside the run (a test set, a check) is not used.
+    const trial = job("t", 0.05, "COMPLETED", "2026-12-09")
+    ;(trial.parameters as Record<string, unknown>).output_predictions_path =
+      "Models/evaluations/runs/t.json"
+    expect(
+      proposalJob([job("c", 0.05), trial], keyOf, "w.pt", "low")?.job.id,
+    ).toBe("c")
     // No threshold: the worker's 0.1, enough for drawing by hand.
     expect(
       proposalJob([job("d", undefined)], keyOf, "w.pt", "hand")?.job.id,

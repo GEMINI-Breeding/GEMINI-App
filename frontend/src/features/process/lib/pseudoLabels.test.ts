@@ -6,6 +6,8 @@ import {
   imageScope,
   imagesPrefix,
   novelty,
+  overlapOf,
+  overlapsKept,
   pickByLight,
   predictionsByImage,
   pseudoLabelSet,
@@ -201,5 +203,54 @@ describe("image statistics", () => {
     expect(s.highlights).toBeCloseTo(0.5)
     expect(s.greenness).toBeGreaterThan(0)
     expect(s.brightness).toBeGreaterThan(100)
+  })
+})
+
+describe("a proposal over a kept box", () => {
+  const ann = (
+    id: string,
+    box: [number, number, number, number],
+    status: "kept" | "proposed",
+  ) => ({ id, cls: "flower", box, status, source: "pseudo" as const })
+  const whole = ann("w", [0, 0, 20, 20], "kept")
+  const part = ann("p", [2, 2, 10, 10], "proposed")
+  const apart = ann("x", [40, 40, 50, 50], "proposed")
+  const base = (): LabelSet => ({
+    classes: ["flower"],
+    images: {
+      a: {
+        width: 100,
+        height: 100,
+        done: false,
+        annotations: [whole, part, apart],
+      },
+    },
+  })
+  it("is found by overlap with the smaller box", () => {
+    expect(overlapOf(whole.box, part.box)).toBe(1)
+    expect(overlapOf(whole.box, apart.box)).toBe(0)
+    const img = base().images.a
+    expect(overlapsKept(img, part).map((a) => a.id)).toEqual(["w"])
+    expect(overlapsKept(img, apart)).toEqual([])
+  })
+  it("the same one: dropped, not background", () => {
+    const s = decide(base(), "a", "p", false, { same: true })
+    expect(s.images.a.annotations.map((a) => a.id)).toEqual(["w", "x"])
+    expect(s.images.a.rejected ?? []).toEqual([])
+    const back = undecide(s, "a", part, false, { same: true })
+    expect(back.images.a.annotations.some((a) => a.id === "p")).toBe(true)
+  })
+  it("the same one with this box: replaces the kept one; undo restores it", () => {
+    const s = decide(base(), "a", "p", true, { replace: ["w"] })
+    expect(s.images.a.annotations.map((a) => `${a.id}:${a.status}`)).toEqual([
+      "p:kept",
+      "x:proposed",
+    ])
+    const back = undecide(s, "a", part, true, { replaced: [whole] })
+    expect(back.images.a.annotations.map((a) => a.id).sort()).toEqual([
+      "p",
+      "w",
+      "x",
+    ])
   })
 })

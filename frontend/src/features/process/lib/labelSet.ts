@@ -114,9 +114,26 @@ export function iou(
   return u > 0 ? inter / u : 0
 }
 
-/** Proposals not already covered by an object on the image. */
-export function newProposals(existing: Ann[], proposed: Ann[]): Ann[] {
-  return proposed.filter((p) => !existing.some((e) => iou(e.box, p.box) > 0.5))
+/** Proposals not already on the image: none over a box there (kept or
+ *  proposed) or one the person said no to (IoU > 0.5), nor twice among
+ *  themselves (the higher confidence stays). */
+export function newProposals(
+  existing: Ann[],
+  proposed: Ann[],
+  rejected: [number, number, number, number][] = [],
+): Ann[] {
+  const out: Ann[] = []
+  const byConf = [...proposed].sort(
+    (a, b) => (b.confidence ?? 0) - (a.confidence ?? 0),
+  )
+  for (const p of byConf)
+    if (
+      !existing.some((e) => iou(e.box, p.box) > 0.5) &&
+      !rejected.some((r) => iou(r, p.box) > 0.5) &&
+      !out.some((o) => iou(o.box, p.box) > 0.5)
+    )
+      out.push(p)
+  return out
 }
 
 /** COCO JSON of the kept objects on the images the person saved (and on

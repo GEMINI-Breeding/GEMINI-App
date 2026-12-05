@@ -7,7 +7,9 @@
  *   2. Draw a box (B) or click (P) on ONE object; F finds every similar
  *      object (YOLOE visual prompt) as proposals. Or describe it in words
  *      (D): SAM 3 proposes every match, with outlines (zero-shot).
- *   3. Enter keeps all proposals; clicking one keeps or drops it.
+ *   3. Find similar's proposals are asked yes / no one by one (Y / N, and
+ *      "the same one?" over a kept box); proposals left on the image: Enter
+ *      keeps them all, clicking one keeps or drops it.
  *   4. M turns kept boxes into exact masks (SAM 2).
  *   5. → saves the image and moves on. Objects kept so far are examples for
  *      the next images: their similar objects are proposed on arrival.
@@ -52,6 +54,7 @@ import {
 } from "@/features/process/components/predictionView"
 import {
   type Answer,
+  type AnswerHow,
   QuickVerify,
 } from "@/features/process/components/QuickVerify"
 import { TrainModelDialog } from "@/features/process/components/TrainModelDialog"
@@ -76,6 +79,7 @@ import {
   DEFAULT_PSEUDO,
   decide,
   evenly,
+  overlapsKept,
   type PseudoOptions,
   pseudoLabelImage,
   pseudoLabelSet,
@@ -415,6 +419,12 @@ function LabelingSession({
   const [selected, setSelected] = useState<string | null>(null)
   // Pseudo-labels and quick verification (pseudoLabels.ts, QuickVerify).
   const [verifying, setVerifying] = useState(false)
+  // What Find similar or Describe just proposed on an image: asked yes /
+  // no first, one by one.
+  const [promptAsk, setPromptAsk] = useState<{
+    image: string
+    ids: string[]
+  } | null>(null)
   const [answered, setAnswered] = useState<Answer[]>([])
   const [pseudoOpen, setPseudoOpen] = useState(false)
   const [pseudoOpts, setPseudoOpts] = useState<PseudoOptions>(DEFAULT_PSEUDO)
@@ -598,18 +608,28 @@ function LabelingSession({
         const proposed = preds
           .map((p) => fromPrediction(p, "proposed", "similar"))
           .filter((a): a is Ann => Boolean(a))
-        setAnns((a) => [...a, ...newProposals(a, proposed)])
-        if (!useCarried)
-          toast.success(
-            `${proposed.length} proposed. Enter keeps them all; click any wrong one to drop it.`,
-          )
+        const fresh = newProposals(anns, proposed, img?.rejected)
+        setAnns((a) => [...a, ...newProposals(a, fresh)])
+        // Asked one by one, yes / no, like the model's proposals.
+        if (fresh.length) setPromptAsk({ image, ids: fresh.map((a) => a.id) })
+        else if (!useCarried) toast.info("Nothing new found.")
       } catch (e) {
         fail(e instanceof Error ? e.message : "Finding similar failed")
       } finally {
         setBusy(null)
       }
     },
-    [image, ownExamples, carriedExample, activeClass, setAnns, ask, fail],
+    [
+      image,
+      img,
+      anns,
+      ownExamples,
+      carriedExample,
+      activeClass,
+      setAnns,
+      ask,
+      fail,
+    ],
   )
 
   // Carry-over: an untouched image with earlier examples gets proposals.
@@ -673,19 +693,18 @@ function LabelingSession({
             ...names.filter((n) => !st.classes.includes(n)),
           ],
         }))
-        setAnns((a) => [...a, ...newProposals(a, proposed)])
+        const fresh = newProposals(anns, proposed, img?.rejected)
+        setAnns((a) => [...a, ...newProposals(a, fresh)])
         setLastDescribe(text)
-        if (!auto)
-          toast.success(
-            `${proposed.length} proposed. Enter keeps them all; click any wrong one to drop it.`,
-          )
+        if (fresh.length) setPromptAsk({ image, ids: fresh.map((a) => a.id) })
+        else if (!auto) toast.info("Nothing new found.")
       } catch (e) {
         fail(e instanceof Error ? e.message : "Finding by description failed")
       } finally {
         setBusy(null)
       }
     },
-    [image, ask, describeModel, hfToken, setAnns, fail],
+    [image, img, anns, ask, describeModel, hfToken, setAnns, fail],
   )
   // Carry-over: the next untouched image gets the same description's proposals.
   const described = useRef(new Set<string>())
@@ -792,6 +811,18 @@ function LabelingSession({
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset per plot
   useEffect(() => setPhase("ask"), [image])
   const asking = validate && validateBy === "questions" && phase === "ask"
+  const askingPrompt = promptAsk?.image === image
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset per plot
+  useEffect(() => setPromptAsk(null), [image])
+  const promptQueue = useMemo(() => {
+    if (!promptAsk || promptAsk.image !== image) return []
+    const ids = new Set(promptAsk.ids)
+    return verifyQueue(set, [image]).filter((q) => ids.has(q.ann.id))
+  }, [promptAsk, set, image])
+  const overlaps = useCallback(
+    (q: QueueItem) => overlapsKept(set.images[q.image], q.ann),
+    [set],
+  )
   const plotQueue = useMemo(
     () => (asking ? verifyQueue(set, [image]) : []),
     [asking, set, image],
@@ -931,9 +962,12 @@ function LabelingSession({
   // Answers save in small batches (and on leaving), not on every key.
   const unsaved = useRef(0)
   const answer = useCallback(
-    (item: QueueItem, yes: boolean) => {
+    (item: QueueItem, yes: boolean, how: AnswerHow = {}) => {
       setSet((s) => {
-        const next = decide(s, item.image, item.ann.id, yes)
+        const next = decide(s, item.image, item.ann.id, yes, {
+          same: how.same,
+          replace: how.replace?.map((a) => a.id),
+        })
         unsaved.current += 1
         if (unsaved.current >= 10) {
           unsaved.current = 0
@@ -941,12 +975,20 @@ function LabelingSession({
         }
         return next
       })
-      setAnswered((a) => [...a, { item, yes }])
+      setAnswered((a) => [
+        ...a,
+        { item, yes, same: how.same, replaced: how.replace },
+      ])
     },
     [save],
   )
   const unanswer = useCallback((last: Answer) => {
-    setSet((s) => undecide(s, last.item.image, last.item.ann, last.yes))
+    setSet((s) =>
+      undecide(s, last.item.image, last.item.ann, last.yes, {
+        same: last.same,
+        replaced: last.replaced,
+      }),
+    )
     setAnswered((a) => a.slice(0, -1))
   }, [])
   const leaveVerify = useCallback(() => {
@@ -973,7 +1015,7 @@ function LabelingSession({
   // Keyboard: the whole flow without the mouse leaving the image.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (verifying || asking) return
+      if (verifying || asking || askingPrompt) return
       const t = e.target as HTMLElement | null
       if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return
       const k = e.key.toLowerCase()
@@ -1517,7 +1559,7 @@ function LabelingSession({
             </li>
             <li>
               Every {activeClass} without a box: draw one (B, then drag). Find
-              similar (F) proposes look-alikes; keep them with Enter.
+              similar (F) proposes look-alikes and asks yes / no on each.
             </li>
             <li>
               A box on something that is not a {activeClass}: right-click it to
@@ -1594,6 +1636,22 @@ function LabelingSession({
           onUndo={unanswer}
           onDone={() => setPhase("review")}
           autoDone
+          overlaps={overlaps}
+        />
+      )}
+
+      {promptAsk && askingPrompt && !asking && !verifying && (
+        <QuickVerify
+          key={`similar:${promptAsk.ids[0]}`}
+          queue={promptQueue}
+          answered={answered.filter((x) =>
+            promptAsk.ids.includes(x.item.ann.id),
+          )}
+          onAnswer={answer}
+          onUndo={unanswer}
+          onDone={() => setPromptAsk(null)}
+          autoDone
+          overlaps={overlaps}
         />
       )}
 
@@ -1604,10 +1662,14 @@ function LabelingSession({
           onAnswer={answer}
           onUndo={unanswer}
           onDone={leaveVerify}
+          overlaps={overlaps}
         />
       )}
 
-      <div hidden={verifying || asking} className="flex flex-col gap-2">
+      <div
+        hidden={verifying || asking || askingPrompt}
+        className="flex flex-col gap-2"
+      >
         {describeOpen && (
           <form
             className="bg-muted/40 flex flex-wrap items-start gap-2 rounded-md border p-2 text-xs"
@@ -2294,9 +2356,12 @@ function LabelingSession({
             labeled. The button shows which it will use.
           </li>
           <li>
-            <span className="text-foreground">Review.</span> Proposals are
-            dashed. Enter keeps them all; click one to keep it, right-click to
-            drop it. Select (V) a kept one and Delete to remove it.
+            <span className="text-foreground">Review.</span> Find
+            similar&rsquo;s proposals are asked yes / no first (Y, N; over a box
+            already kept: another one Y, the same N, this box instead R).
+            Proposals left are dashed. Enter keeps them all; click one to keep
+            it, right-click to drop it. Select (V) a kept one and Delete to
+            remove it.
           </li>
           <li>
             <span className="text-foreground">Outlines.</span> Click → outline

@@ -5,6 +5,7 @@ import {
   type LabelledImage,
   type LabelSet,
   needsMissedCheck,
+  newProposals,
   toCoco,
 } from "./labelSet"
 
@@ -37,5 +38,30 @@ describe("fully marked images", () => {
     }
     expect(all.images).toHaveLength(2)
     expect(only.images.map((i) => i.file_name)).toEqual(["b"])
+  })
+})
+
+describe("new proposals", () => {
+  const a = (id: string, x: number, confidence = 0.5) => ({
+    id,
+    cls: "flower",
+    box: [x, 0, x + 10, 10] as [number, number, number, number],
+    status: "proposed" as const,
+    source: "model" as const,
+    confidence,
+  })
+  it("skips boxes already there, said no to, or found twice", () => {
+    const got = newProposals(
+      [a("k", 0)],
+      [
+        a("dup", 1),
+        a("no", 41),
+        a("n1", 20, 0.4),
+        a("n2", 21, 0.9),
+        a("ok", 60),
+      ],
+      [[40, 0, 50, 10]],
+    )
+    expect(got.map((p) => p.id)).toEqual(["n2", "ok"])
   })
 })
