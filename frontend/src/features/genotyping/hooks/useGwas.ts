@@ -12,11 +12,13 @@ import {
   type GwasSubmitInput,
   type JobOutput,
   JobsService,
+  OpenAPI,
   type TraitOutput,
   TraitsService,
 } from "@/client"
 import { idAsString } from "@/features/admin/lib/ids"
 import { useJob, useJobs } from "@/features/process/hooks/useJobs"
+import { getToken } from "@/lib/auth"
 
 export const GWAS_JOB_TYPE = "RUN_GWAS"
 
@@ -41,6 +43,64 @@ export function useDatasetTraits(datasetId: string | null | undefined) {
       DatasetsService.apiDatasetsIdDatasetIdTraitsGetAssociatedTraits({
         datasetId: datasetId as string,
       }) as Promise<TraitOutput[]>,
+  })
+}
+
+/** A trait of the experiment with values, and how many of its lines the
+ *  genotyping study has markers for (what a GWAS of it would use). */
+export interface TraitCoverage {
+  trait_id: string
+  trait_name: string
+  trait_units?: string | null
+  n_records: number
+  n_lines: number
+  n_genotyped: number
+  n_datasets: number
+}
+
+/**
+ * Traits with values for a GWAS scope, each with its genotyped line count
+ * (`GET /api/gwas/coverage`). Null when the server has no such route (an
+ * older stack): the form then lists one dataset's traits.
+ */
+export function useTraitCoverage(scope: {
+  studyId: string
+  experimentId: string
+  datasetId?: string
+  siteId?: string
+  seasonId?: string
+}) {
+  const { studyId, experimentId, datasetId, siteId, seasonId } = scope
+  return useQuery<TraitCoverage[] | null, Error>({
+    queryKey: [
+      "gwas",
+      "coverage",
+      studyId,
+      experimentId,
+      datasetId ?? "",
+      siteId ?? "",
+      seasonId ?? "",
+    ],
+    enabled: Boolean(studyId && experimentId),
+    queryFn: async () => {
+      const q = new URLSearchParams({
+        study_id: studyId,
+        experiment_id: experimentId,
+      })
+      if (datasetId) q.set("dataset_id", datasetId)
+      if (siteId) q.set("site_id", siteId)
+      if (seasonId) q.set("season_id", seasonId)
+      const base = (OpenAPI.BASE ?? "").replace(/\/$/, "")
+      try {
+        const res = await fetch(`${base}/api/gwas/coverage?${q}`, {
+          headers: { Authorization: `Bearer ${getToken()}` },
+        })
+        if (!res.ok) return null
+        return (await res.json()) as TraitCoverage[]
+      } catch {
+        return null
+      }
+    },
   })
 }
 

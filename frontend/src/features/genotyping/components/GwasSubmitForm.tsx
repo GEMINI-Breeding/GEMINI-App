@@ -26,6 +26,7 @@ import {
   useExperimentDatasets,
   useExperimentScopeNames,
   useSubmitGwas,
+  useTraitCoverage,
 } from "@/features/genotyping/hooks/useGwas"
 import useCustomToast from "@/hooks/useCustomToast"
 import { traitLabel } from "@/lib/traitName"
@@ -82,6 +83,15 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
   const datasetsQuery = useExperimentDatasets(experimentId || null)
   const traitsQuery = useDatasetTraits(datasetId || null)
   const scopeNames = useExperimentScopeNames(experimentId || null)
+  const coverageQuery = useTraitCoverage({
+    studyId,
+    experimentId,
+    datasetId: datasetId || undefined,
+    siteId: siteId || undefined,
+    seasonId: seasonId || undefined,
+  })
+  // Null on an older stack (no coverage route, dataset required).
+  const coverage = coverageQuery.data ?? null
 
   // Start from the study's own experiment (and its trait dataset, when it has
   // only one): what a person nearly always picks first.
@@ -92,10 +102,18 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
       setExperimentId(idAsString(linked[0].id))
   }, [linkedExperiments.data, experimentId])
   useEffect(() => {
+    // Without the coverage route a dataset must be picked: take the only one.
+    if (coverageQuery.isLoading || coverage) return
     const ds = (datasetsQuery.data ?? []) as Array<{ id?: unknown }>
     if (experimentId && !datasetId && ds.length === 1 && ds[0]?.id != null)
       setDatasetId(idAsString(ds[0].id))
-  }, [datasetsQuery.data, experimentId, datasetId])
+  }, [
+    datasetsQuery.data,
+    experimentId,
+    datasetId,
+    coverage,
+    coverageQuery.isLoading,
+  ])
 
   const submitMutation = useSubmitGwas()
   const submitError = submitMutation.error?.message ?? null
@@ -103,7 +121,7 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
   const traitIds = useMemo(() => Array.from(selectedTraits), [selectedTraits])
   const canSubmit =
     Boolean(experimentId) &&
-    Boolean(datasetId) &&
+    (Boolean(datasetId) || coverage != null) &&
     traitIds.length > 0 &&
     !submitMutation.isPending &&
     (model !== "mvlmm" || traitIds.length >= 2)
@@ -124,7 +142,8 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
     const payload: GwasSubmitInput = {
       study_id: studyId,
       experiment_id: experimentId,
-      dataset_id: datasetId,
+      // No dataset: every trait record of the experiment.
+      dataset_id: (datasetId || null) as unknown as string,
       model,
       lmm_test: lmmTest,
       n_pcs: nPcs,
@@ -245,9 +264,11 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
               className={SELECT_CLS}
             >
               <option value="">
-                {experimentId
-                  ? "— select a dataset —"
-                  : "pick an experiment first"}
+                {!experimentId
+                  ? "pick an experiment first"
+                  : coverage
+                    ? "All datasets (every trait of the experiment)"
+                    : "— select a dataset —"}
               </option>
               {datasetsQuery.data?.map((d) => (
                 <option key={idAsString(d.id)} value={idAsString(d.id)}>
@@ -326,16 +347,64 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
               data-testid="gwas-trait-list"
               className="max-h-48 overflow-y-auto rounded-md border p-2 text-sm"
             >
-              {!datasetId && (
+              {coverage && coverage.length === 0 && (
+                <p className="text-muted-foreground">
+                  No trait values in this scope yet. Import a trait table
+                  (Upload → Trait Data) with a genotype column, or extract
+                  traits from imagery on plots with a field design.
+                </p>
+              )}
+              {coverage?.map((t) => {
+                const usable = t.n_genotyped > 0
+                return (
+                  <label
+                    key={t.trait_id}
+                    className={`flex items-center gap-2 rounded px-1 py-1 ${usable ? "hover:bg-muted cursor-pointer" : "opacity-60"}`}
+                    title={
+                      usable
+                        ? `${t.n_records} values from ${t.n_lines} lines; ${t.n_genotyped} of them have markers in this study`
+                        : t.n_lines === 0
+                          ? "Its values name no line: give the plots a genotype (field design) or import with a genotype column"
+                          : "None of its lines are in this genotyping study"
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid={`gwas-trait-checkbox-${t.trait_name}`}
+                      checked={selectedTraits.has(t.trait_id)}
+                      disabled={!usable}
+                      onChange={() => toggleTrait(t.trait_id)}
+                    />
+                    <span>{traitLabel(t.trait_name)}</span>
+                    {t.trait_units && (
+                      <span className="text-muted-foreground text-xs">
+                        ({t.trait_units})
+                      </span>
+                    )}
+                    <span
+                      className="text-muted-foreground ml-auto text-xs tabular-nums"
+                      data-testid={`gwas-trait-lines-${t.trait_name}`}
+                    >
+                      {usable
+                        ? `${t.n_genotyped} genotyped lines`
+                        : t.n_lines === 0
+                          ? "no lines named"
+                          : "no lines with markers"}
+                    </span>
+                  </label>
+                )
+              })}
+              {!coverage && !datasetId && (
                 <p className="text-muted-foreground">Pick a dataset first</p>
               )}
-              {datasetId &&
+              {!coverage &&
+                datasetId &&
                 (!traitsQuery.data || traitsQuery.data.length === 0) && (
                   <p className="text-muted-foreground">
                     No traits in this dataset
                   </p>
                 )}
-              {traitsQuery.data?.map((t) => {
+              {(coverage ? [] : (traitsQuery.data ?? [])).map((t) => {
                 const id = idAsString(t.id)
                 return (
                   <label
