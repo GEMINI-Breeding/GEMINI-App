@@ -1621,7 +1621,8 @@ _field(field_layout, "Read field designs and plot lists in any shape breeders ke
 _ID_COLUMNS = re.compile(r"^(project|year|season|location|site|loc|environment|experiment|crop|population.*|species|"
                          r"genotype|line ?id|line|entry.*|codes?|variety.*|accession|plots?|plot.*|field ?plot.*|rep.*|"
                          r"block|bed|tier|row|col|column|range|check.*|experimental|locyearcropplot|.*number|.*id|"
-                         r"order.*|work ?req|.*sample.*|notes?|comments?)$", re.I)
+                         r"order.*|work ?req|.*sample.*|notes?|comments?|stock.*|helper|.*sequence|tube.*|date.*|"
+                         r"time|qc|quick note)$", re.I)
 
 
 def plot_tables(args: dict) -> dict:

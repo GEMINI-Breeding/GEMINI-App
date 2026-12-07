@@ -49,11 +49,13 @@ import {
   type ImportErrorHint,
 } from "@/features/import/lib/importErrorHints"
 import {
+  alignPlotSpecs,
   buildTraitRecords,
   collectPlotSpecs,
   collectPopulationNames,
   collectSeasonAndSiteNames,
   collectTraitUnits,
+  type ExistingPlot,
   type PlotSpec,
 } from "@/features/import/lib/recordBuilder"
 import { rollbackCreatedPlots } from "@/features/import/lib/rollbackPlots"
@@ -965,9 +967,20 @@ async function ingestTraitRecords({
   // couple of chunks in parallel cuts the wall-clock for tens-of-
   // thousands-of-rows spreadsheets in half without flooding the
   // backend.
+  // Plots the experiment already has keep their row / column (a sheet may
+  // count them the other way round), so records attach to them instead of
+  // to new copies.
+  const aligned = alignPlotSpecs(
+    plotSpecs,
+    plotSpecs.length > 0
+      ? await loadExistingPlots(experimentName, plotSpecs)
+      : [],
+  )
+  for (let j = aligned.specs.length; j < plotSpecs.length; j++)
+    tickSetup("plots")
   const plotChunkTasks: Array<() => Promise<void>> = []
-  for (let i = 0; i < plotSpecs.length; i += PLOT_CHUNK) {
-    const chunk = plotSpecs.slice(i, i + PLOT_CHUNK)
+  for (let i = 0; i < aligned.specs.length; i += PLOT_CHUNK) {
+    const chunk = aligned.specs.slice(i, i + PLOT_CHUNK)
     plotChunkTasks.push(async () => {
       if (abortedRef.current) return
       // PlotsService schema requires plot_info on each plot — pass {} so
@@ -980,10 +993,12 @@ async function ingestTraitRecords({
   if (abortedRef.current) return
   // Record what we committed so the orchestrator can roll these plots
   // back if a record-insert fails below (plots are already persisted).
-  if (plotSpecs.length > 0) onPlotsCreated?.(plotSpecs)
+  if (aligned.specs.length > 0) onPlotsCreated?.(aligned.specs)
 
   // Build trait-record groups.
-  const { groups, grandTotal } = buildTraitRecords(mapping)
+  const { groups, grandTotal } = buildTraitRecords(mapping, {
+    alignment: aligned.alignment,
+  })
   setIngestionTotal(grandTotal)
   setIngestionDone(0)
 
@@ -1108,6 +1123,54 @@ async function PlotsServiceCreateBulk(
       ),
     },
   })
+}
+
+/** The experiment's plots in the seasons and sites the sheet uses, named
+ *  by population. Empty when the lookup fails (plots are then created as
+ *  the sheet gives them, as before). */
+async function loadExistingPlots(
+  experimentName: string,
+  specs: import("@/features/import/lib/recordBuilder").PlotSpec[],
+): Promise<ExistingPlot[]> {
+  try {
+    const { PlotsService, PopulationsService } = await import("@/client")
+    const pops = await PopulationsService.apiPopulationsAllGetAllPopulations({
+      limit: 10000,
+    })
+    const popName = new Map<string, string>()
+    for (const p of (pops ?? []) as Array<{
+      id?: unknown
+      population_name?: string
+    }>)
+      if (p.id != null && p.population_name)
+        popName.set(String(p.id), p.population_name)
+    const scopes = new Map<string, { season: string; site: string }>()
+    for (const s of specs)
+      scopes.set(`${s.season}::${s.site}`, { season: s.season, site: s.site })
+    const out: ExistingPlot[] = []
+    for (const { season, site } of scopes.values()) {
+      const plots = await PlotsService.apiPlotsGetPlots({
+        experimentName,
+        seasonName: season,
+        siteName: site,
+      })
+      for (const p of plots ?? [])
+        out.push({
+          season,
+          site,
+          population:
+            p.population_id != null
+              ? popName.get(String(p.population_id))
+              : undefined,
+          plotNumber: p.plot_number,
+          row: p.plot_row_number,
+          col: p.plot_column_number,
+        })
+    }
+    return out
+  } catch {
+    return []
+  }
 }
 
 /** True when the experiment currently has no plots — used to decide

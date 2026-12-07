@@ -106,7 +106,7 @@ function rowsFromAOA(
   // worksheet that carries phantom "" headers doesn't shadow real keys.
   let lastNonEmpty = rawHeaders.length - 1
   while (lastNonEmpty >= 0 && rawHeaders[lastNonEmpty] === "") lastNonEmpty -= 1
-  const headers = rawHeaders.slice(0, lastNonEmpty + 1)
+  const headers = uniqueHeaders(rawHeaders.slice(0, lastNonEmpty + 1))
 
   const rows: Record<string, unknown>[] = []
   for (let i = headerRowIndex + 1; i < aoa.length; i++) {
@@ -136,6 +136,59 @@ function rowsFromAOA(
 export async function parseSpreadsheet(
   file: File,
   options: ParseSpreadsheetOptions = {},
+): Promise<ParsedSheet[]> {
+  return (await parseSheets(file, options)).map(withCleanHeaders)
+}
+
+/** "A", "B", … "AA": a column's letter as a spreadsheet shows it. */
+function columnLetter(i: number): string {
+  let n = i + 1
+  let out = ""
+  while (n > 0) {
+    const r = (n - 1) % 26
+    out = String.fromCharCode(65 + r) + out
+    n = Math.floor((n - 1) / 26)
+  }
+  return out
+}
+
+/**
+ * Header names every column can be picked by: byte-order marks removed
+ * (start of file, or mid-header in some exports), a blank header named
+ * after its column letter ("Column F"), a repeated one numbered
+ * ("Weight (2)").
+ */
+export function uniqueHeaders(raw: string[]): string[] {
+  const seen = new Map<string, number>()
+  return raw.map((h, i) => {
+    let name = h.replace(/\uFEFF/g, "").trim() || `Column ${columnLetter(i)}`
+    const n = (seen.get(name) ?? 0) + 1
+    seen.set(name, n)
+    if (n > 1) name = `${name} (${n})`
+    return name
+  })
+}
+
+/** Rename a parsed sheet's headers (and its row keys) to `uniqueHeaders`. */
+function withCleanHeaders(sheet: ParsedSheet): ParsedSheet {
+  const clean = uniqueHeaders(sheet.headers)
+  if (clean.every((h, i) => h === sheet.headers[i])) return sheet
+  return {
+    ...sheet,
+    headers: clean,
+    rows: sheet.rows.map((r) => {
+      const out: Record<string, unknown> = {}
+      sheet.headers.forEach((h, i) => {
+        out[clean[i]] = r[h]
+      })
+      return out
+    }),
+  }
+}
+
+async function parseSheets(
+  file: File,
+  options: ParseSpreadsheetOptions,
 ): Promise<ParsedSheet[]> {
   const ext = fileExtension(file.name)
 
@@ -175,7 +228,7 @@ export async function parseSpreadsheet(
     const lines = splitTextLines(text)
     if (lines.length === 0) return [{ name: file.name, headers: [], rows: [] }]
     const clamped = Math.min(skipRows, Math.max(0, lines.length - 1))
-    const headers = lines[clamped].split("\t").map((h) => h.trim())
+    const headers = uniqueHeaders(lines[clamped].split("\t"))
     const rows = lines.slice(clamped + 1).map((line) => {
       const fields = line.split("\t")
       const obj: Record<string, unknown> = {}

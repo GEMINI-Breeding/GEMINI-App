@@ -15,6 +15,7 @@ import {
   findHeaderRowIndex,
   parseSpreadsheet,
   readFirstNLines,
+  uniqueHeaders,
 } from "./spreadsheet"
 
 function csvFile(text: string, name = "test.csv"): File {
@@ -186,5 +187,17 @@ describe("readFirstNLines", () => {
     const f = csvFile(["a", "b", "c", "d", "e"].join("\n"))
     const lines = await readFirstNLines(f, 3)
     expect(lines).toEqual(["a", "b", "c"])
+  })
+})
+
+describe("uniqueHeaders", () => {
+  it("names blank headers by column letter and numbers repeats", () => {
+    expect(uniqueHeaders(["﻿plot", "", "Weight", "Weight", " "])).toEqual([
+      "plot",
+      "Column B",
+      "Weight",
+      "Weight (2)",
+      "Column E",
+    ])
   })
 })

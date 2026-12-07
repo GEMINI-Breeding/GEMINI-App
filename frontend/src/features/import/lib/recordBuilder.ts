@@ -16,6 +16,7 @@
  * Mirrors `backend/gemini-ui/src/components/import-wizard/step-upload.tsx`.
  */
 import { germplasmMappingMode } from "./germplasmMode"
+import { parseDateCell } from "./suggestMapping"
 import type {
   ColumnMapping,
   GermplasmReview,
@@ -130,7 +131,7 @@ export function collectSeasonAndSiteNames(
 }
 
 export interface PlotSpec {
-  plotNumber: number
+  plotNumber: number | string
   plotRow: number
   plotCol: number
   season: string
@@ -156,6 +157,19 @@ export interface PlotCollectionResult {
 }
 
 /**
+ * A plot identifier from a cell: a number when it reads as one, else the
+ * trimmed text (field books name plots "KW1", "SG1"; the server keeps plot
+ * numbers as text). Null for an empty cell.
+ */
+export function plotIdOf(raw: unknown): number | string | null {
+  if (raw == null) return null
+  const text = String(raw).trim()
+  if (!text) return null
+  const n = Number(text)
+  return Number.isNaN(n) ? text : n
+}
+
+/**
  * Walk every row of every unskipped sheet and turn it into a deduped
  * list of `PlotSpec`s, plus the auxiliary sets the upload step needs
  * (inline germplasm names to create, missing-from-review names to warn
@@ -178,10 +192,8 @@ export function collectPlotSpecs(
     if (!config || config.skipped || !config.plotNumberColumn) continue
 
     for (const row of sheet.rows) {
-      const plotRaw = row[config.plotNumberColumn]
-      if (plotRaw == null || plotRaw === "") continue
-      const plotNumber = Number(plotRaw)
-      if (Number.isNaN(plotNumber)) continue
+      const plotNumber = plotIdOf(row[config.plotNumberColumn])
+      if (plotNumber == null) continue
 
       let plotRow = 0
       if (config.plotRowColumn && row[config.plotRowColumn] != null) {
@@ -241,6 +253,70 @@ export function collectPlotSpecs(
     }
   }
   return { plotSpecs, inlineGermplasmNames, missingGermplasmRefs }
+}
+
+/** A plot the experiment already has (from the server), by names. */
+export interface ExistingPlot {
+  season: string
+  site: string
+  population?: string
+  plotNumber: number | string
+  row: number
+  col: number
+}
+
+/** Existing row / column per (season, site, population, plot number) for
+ *  plots the sheet places at another row / column. */
+export type PlotAlignment = Map<string, { row: number; col: number }>
+
+const alignKey = (
+  season: string,
+  site: string,
+  population: string | undefined,
+  plotNumber: number | string,
+) => `${season}::${site}::${population ?? ""}::${String(plotNumber)}`
+
+/**
+ * Match the sheet's plots to plots the experiment already has. A plot is
+ * the same plot when its season, site, population and plot number agree;
+ * the server keys plots by number, row and column, so a sheet that counts
+ * rows and columns the other way round (bed as row instead of tier) would
+ * otherwise create a second copy of every plot. Where exactly one existing
+ * plot has that number, its row and column are used.
+ */
+export function alignPlotSpecs(
+  specs: PlotSpec[],
+  existing: ExistingPlot[],
+): { specs: PlotSpec[]; alignment: PlotAlignment; adopted: number } {
+  const byKey = new Map<string, ExistingPlot[]>()
+  for (const p of existing) {
+    const k = alignKey(p.season, p.site, p.population, p.plotNumber)
+    byKey.set(k, [...(byKey.get(k) ?? []), p])
+  }
+  const alignment: PlotAlignment = new Map()
+  const out: PlotSpec[] = []
+  const seen = new Set<string>()
+  let adopted = 0
+  for (const spec of specs) {
+    const k = alignKey(spec.season, spec.site, spec.population, spec.plotNumber)
+    const hits =
+      byKey.get(k) ??
+      byKey.get(alignKey(spec.season, spec.site, undefined, spec.plotNumber))
+    let next = spec
+    if (
+      hits?.length === 1 &&
+      !hits.some((h) => h.row === spec.plotRow && h.col === spec.plotCol)
+    ) {
+      alignment.set(k, { row: hits[0].row, col: hits[0].col })
+      next = { ...spec, plotRow: hits[0].row, plotCol: hits[0].col }
+      adopted++
+    }
+    const dedupe = `${k}::${next.plotRow}::${next.plotCol}`
+    if (seen.has(dedupe)) continue
+    seen.add(dedupe)
+    out.push(next)
+  }
+  return { specs: out, alignment, adopted }
 }
 
 export interface NonNumericPlotRows {
@@ -326,6 +402,8 @@ interface BuildTraitRecordsOptions {
    *  generated timestamps when the sheet has none. Mirrors gemini-ui's
    *  `tsOffset` so unit tests can match its output exactly. */
   tsOffsetStart?: number
+  /** Row / column of existing plots (from `alignPlotSpecs`). */
+  alignment?: PlotAlignment
   /** Override `Date.now()` for stable test timestamps. */
   now?: () => Date
 }
@@ -395,16 +473,15 @@ export function buildTraitRecords(
         if (raw == null || raw === "") continue
         const value = Number(raw)
         if (Number.isNaN(value)) continue
+        if (trait.zeroIsMissing && value === 0) continue
 
-        let plotNumber: number | undefined
+        let plotNumber: number | string | undefined
         let plotRow: number | undefined
         let plotCol: number | undefined
         if (hasPlotColumn) {
-          const plotRaw = row[config.plotNumberColumn as string]
-          if (plotRaw == null || plotRaw === "") continue
-          const n = Number(plotRaw)
-          if (Number.isNaN(n)) continue
-          plotNumber = n
+          const id = plotIdOf(row[config.plotNumberColumn as string])
+          if (id == null) continue
+          plotNumber = id
           plotRow = 0
           if (config.plotRowColumn && row[config.plotRowColumn] != null) {
             const v = Number(row[config.plotRowColumn])
@@ -447,9 +524,13 @@ export function buildTraitRecords(
           config.collectionDateMode === "column" &&
           config.collectionDateColumn
         ) {
-          const cdRaw = row[config.collectionDateColumn]
-          if (cdRaw != null && String(cdRaw).trim() !== "") {
-            timestamp = new Date(`${String(cdRaw)}T12:00:00`).toISOString()
+          // ISO, M/D/YY [h:mm] (combine exports) or an Excel serial day;
+          // an unreadable cell falls back to the sheet date.
+          const cd = parseDateCell(row[config.collectionDateColumn])
+          if (cd) {
+            timestamp = new Date(
+              cd.length > 10 ? `${cd}:00` : `${cd}T12:00:00`,
+            ).toISOString()
           } else {
             timestamp = new Date(
               sheetBaseDate.getTime() + tsOffset * 1000,
@@ -481,6 +562,15 @@ export function buildTraitRecords(
         // from what the bulk POST actually inserts.
         if (!rowSeason || !rowSite) continue
         const key = `${rowSeason}::${rowSite}`
+        if (hasPlotColumn && plotNumber != null && options.alignment) {
+          const a = options.alignment.get(
+            alignKey(rowSeason, rowSite, population, plotNumber),
+          )
+          if (a) {
+            plotRow = a.row
+            plotCol = a.col
+          }
+        }
 
         const record: TraitRecord = {
           trait_value: value,

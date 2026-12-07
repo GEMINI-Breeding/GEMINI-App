@@ -117,6 +117,7 @@ export const dataTypes: Record<string, DataTypeConfig> = {
     defaultSensor: "RGB",
   },
   Orthomosaic: {
+    hint: "A finished orthomosaic GeoTIFF made outside the app",
     fields: [
       "experiment",
       "season",
@@ -166,6 +167,7 @@ export const dataTypes: Record<string, DataTypeConfig> = {
     hidden: true,
   },
   "Field Design": {
+    hint: "The field layout: plot, row / bed, column / tier and the genotype in each plot",
     fields: ["experiment", "season", "location", "population", "date"],
     fileType: ".csv",
     directory: [
@@ -178,6 +180,7 @@ export const dataTypes: Record<string, DataTypeConfig> = {
     ],
   },
   "Reference Data": {
+    hint: "Hand measurements per plot kept as a table to compare with traits from images",
     fields: ["name", "experiment", "season", "location", "population", "date"],
     // A dataset with no population applies to every population at its site
     // (see analyze/lib/referenceJoin). Requiring one forced users to invent
@@ -189,6 +192,7 @@ export const dataTypes: Record<string, DataTypeConfig> = {
     directory: ["ReferenceData", "Experiment", "Location", "Population"],
   },
   "Weather Data": {
+    hint: "Weather station files (Campbell .dat, CSV)",
     // Weather station files (Campbell TOA5 .dat, or CSV): the originals are
     // kept here, then the weather dialog maps their columns and saves one
     // tidy file per station under Processed/…/Weather/.
@@ -197,6 +201,7 @@ export const dataTypes: Record<string, DataTypeConfig> = {
     directory: ["Raw", "Season", "Experiment", "Location", "Weather"],
   },
   "Trait Data": {
+    hint: "Measured traits per plot or line (agronomic sheets, combine yield, lab results; CSV or Excel): used in Analyze and GWAS",
     // Only experiment lives at the page level — site, season, population,
     // and collection date can be invariant for the file or come from per-
     // sheet columns. Those decisions are made in the wizard's Map Columns
@@ -208,6 +213,7 @@ export const dataTypes: Record<string, DataTypeConfig> = {
     customUpload: true,
   },
   "Genomic Data": {
+    hint: "Marker genotypes (HapMap, VCF, or a marker × line matrix) for the Genotyping tab",
     fields: ["experiment"],
     fileType: ".csv,.tsv,.txt,.vcf,.hmp,.hapmap",
     directory: ["Genotyping"],

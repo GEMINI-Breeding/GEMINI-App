@@ -40,7 +40,6 @@ import {
 } from "@/components/ui/table"
 import { useScopeOptions } from "@/features/files/hooks/useUploadScope"
 import {
-  emptySheetConfig,
   isPristine,
   isSheetConfigValid,
   NOT_MAPPED,
@@ -52,6 +51,7 @@ import {
   detectSkipRows,
   parseSpreadsheet,
 } from "@/features/import/lib/spreadsheet"
+import { suggestSheetConfig } from "@/features/import/lib/suggestMapping"
 import type {
   ColumnMapping,
   FileWithPath,
@@ -105,6 +105,9 @@ export function StepColumnMapping({
     () => scopeOptions.population.options.map((o) => o.name),
     [scopeOptions.population.options],
   )
+  // Read at parse time without re-parsing when the list loads.
+  const existingPopulationsRef = useRef(existingPopulations)
+  existingPopulationsRef.current = existingPopulations
 
   useEffect(() => {
     if (initial) return
@@ -144,7 +147,11 @@ export function StepColumnMapping({
         setSkipRows(detected)
         setSheets(parsed)
         setSheetIdx(0)
-        setConfigs(parsed.map((s) => emptySheetConfig(s)))
+        setConfigs(
+          parsed.map((s) =>
+            suggestSheetConfig(s, existingPopulationsRef.current),
+          ),
+        )
       } catch (err) {
         if (!cancelled) {
           setParseError(
@@ -184,7 +191,11 @@ export function StepColumnMapping({
         appliedSkipRowsRef.current = skipRows
         setSheets(parsed)
         setSheetIdx(0)
-        setConfigs(parsed.map((s) => emptySheetConfig(s)))
+        setConfigs(
+          parsed.map((s) =>
+            suggestSheetConfig(s, existingPopulationsRef.current),
+          ),
+        )
       } catch (err) {
         if (!cancelled) {
           setParseError(
@@ -255,8 +266,8 @@ export function StepColumnMapping({
 
   const updateTraitField = (
     header: string,
-    field: "traitName" | "units",
-    value: string,
+    field: "traitName" | "units" | "zeroIsMissing",
+    value: string | boolean,
   ) => {
     setConfigs((prev) => {
       const config = prev[sheetIdx]
@@ -692,12 +703,11 @@ function PlotColumnsSection({
       {nonNumeric.count > 0 && (
         <p
           data-testid="plot-non-numeric-warning"
-          className="text-sm text-amber-700 dark:text-amber-400"
+          className="text-muted-foreground text-sm"
         >
-          {nonNumeric.count} row(s) have a plot number that isn&apos;t a number
-          (e.g. {nonNumeric.examples.join(", ")}) and will be skipped. Plot
-          numbers must be numeric — renumber those plots, or import them from a
-          separate sheet.
+          {nonNumeric.count} row(s) name their plot with text (e.g.{" "}
+          {nonNumeric.examples.join(", ")}): they are kept and match plots of
+          the same name.
         </p>
       )}
       <div className="space-y-2">
@@ -762,8 +772,8 @@ function TraitColumnsSection({
   onToggle: (header: string, enabled: boolean) => void
   onFieldChange: (
     header: string,
-    field: "traitName" | "units",
-    value: string,
+    field: "traitName" | "units" | "zeroIsMissing",
+    value: string | boolean,
   ) => void
 }) {
   const candidates = headers.filter((h) => !reservedColumns.has(h))
@@ -778,7 +788,8 @@ function TraitColumnsSection({
       <p className="text-muted-foreground text-sm">
         Select every column that contains trait measurements. Each selected
         column becomes a separate trait. Edit the trait name and optionally
-        specify its units (e.g., cm, count, g/m²).
+        specify its units (e.g., cm, count, g/m²). Columns that look like
+        measurements are selected for you, with units read from the header.
       </p>
       <div className="space-y-2">
         {candidates.map((header) => {
@@ -816,6 +827,20 @@ function TraitColumnsSection({
                 className="w-28 shrink-0"
                 data-testid={`trait-units-${header}`}
               />
+              <Label
+                className="flex shrink-0 cursor-pointer items-center gap-1 text-muted-foreground text-xs"
+                title="Skip cells holding 0 (a combine writes 0 when it did not measure)"
+              >
+                <Checkbox
+                  checked={entry?.zeroIsMissing ?? false}
+                  disabled={!checked}
+                  onCheckedChange={(v) =>
+                    onFieldChange(header, "zeroIsMissing", v === true)
+                  }
+                  data-testid={`trait-zero-missing-${header}`}
+                />
+                0 = missing
+              </Label>
             </div>
           )
         })}

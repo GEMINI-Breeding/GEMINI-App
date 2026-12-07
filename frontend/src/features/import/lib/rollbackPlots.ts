@@ -72,7 +72,8 @@ export async function rollbackCreatedPlots(
         experimentName,
         seasonName: spec.season,
         siteName: spec.site,
-        plotNumber: spec.plotNumber,
+        // The server reads plot numbers as text ("KW1" too).
+        plotNumber: spec.plotNumber as number,
         plotRowNumber: spec.plotRow,
         plotColumnNumber: spec.plotCol,
       })
