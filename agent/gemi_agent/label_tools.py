@@ -1,4 +1,4 @@
-"""Labelling and training, for the agent: the same labelled sets the app's
+"""Labeling and training, for the agent: the same labeled sets the app's
 Label & train tool keeps (versions next to the plot images, ``…/labels/<name>``
 or ``…/PlotFrames/labels/<name>``), built and corrected from the terminal, and
 a TRAIN_MODEL job from one or several of them (several dates of one crop make
@@ -14,7 +14,7 @@ The loop:
   4. ``train_model``: the done images of one or more sets → TRAIN_MODEL →
      ``train_result`` with the scores and the next calls (run the model).
 
-What the person sees in the app's labelling tool is the same set, so either
+What the person sees in the app's labeling tool is the same set, so either
 can continue where the other stopped.
 """
 from __future__ import annotations
@@ -74,7 +74,7 @@ def _plot_key(name: str) -> tuple:
 
 
 def set_directory(image_path: str, name: str = "default") -> str:
-    """Where the app keeps the labelled set of these images (lib/labelSet.ts)."""
+    """Where the app keeps the labeled set of these images (lib/labelSet.ts)."""
     f = image_path.rfind("/PlotFrames/")
     if f >= 0:
         return f"{image_path[:f]}/PlotFrames/labels/{name}"
@@ -89,7 +89,10 @@ def _load(directory: str) -> dict:
     except Exception:  # noqa: BLE001 — no version yet
         snap = None
     snap = snap if isinstance(snap, dict) else {}
-    return {"classes": list(snap.get("classes") or []), "images": dict(snap.get("images") or {})}
+    out = {"classes": list(snap.get("classes") or []), "images": dict(snap.get("images") or {})}
+    if snap.get("role") in ("train", "test"):
+        out["role"] = snap["role"]   # a test set stays one when the agent edits it
+    return out
 
 
 def _save(directory: str, lset: dict) -> None:
@@ -109,7 +112,7 @@ def _iou(a, b) -> float:
 
 
 def _ann(p: dict, status: str, source: str, cls: Optional[str] = None) -> Optional[dict]:
-    """The app's prediction shape (centre + size) → a box annotation."""
+    """The app's prediction shape (center + size) → a box annotation."""
     if not all(isinstance(p.get(k), (int, float)) for k in ("x", "y", "width", "height")):
         return None
     x, y, w, h = float(p["x"]), float(p["y"]), float(p["width"]), float(p["height"])
@@ -211,7 +214,7 @@ def _wait_predictions(job_id: str, timeout_s: int = 900) -> list[dict]:
 
 
 def label_propose(args: dict) -> dict:
-    """Proposals on some plot images of a run, into its labelled set."""
+    """Proposals on some plot images of a run, into its labeled set."""
     prefix, directory, lset = _set_for(args)
     images = _pick(_images(prefix), args)
     thr = float(args.get("confidence_threshold") if args.get("confidence_threshold") is not None else 0.25)
@@ -434,9 +437,98 @@ def label_edit(args: dict) -> dict:
 
 
 def label_set(args: dict) -> dict:
-    """What a run's labelled set holds."""
+    """What a run's labeled set holds."""
     _, directory, lset = _set_for(args)
     return {"result": _summary(directory, lset)}
+
+
+# -- pseudo-labels -----------------------------------------------------------
+
+def _brightness(name: str) -> float:
+    from PIL import Image, ImageStat
+
+    with Image.open(io.BytesIO(client().thumbnail(name, 48))) as im:
+        return float(ImageStat.Stat(im.convert("L")).mean[0])
+
+
+def pick_by_light(items: list[tuple[str, float]], n: int) -> list[str]:
+    """`n` names spread over the brightness (the app's pickByLight)."""
+    s = sorted(items, key=lambda x: x[1])
+    if len(s) <= n:
+        return [x[0] for x in s]
+    if n <= 1:
+        return [s[len(s) // 2][0]]
+    out: list[str] = []
+    for i in range(n):
+        k = round(i * (len(s) - 1) / (n - 1))
+        if s[k][0] not in out:
+            out.append(s[k][0])
+    return out
+
+
+def pseudo_image(img: Optional[dict], preds: list[dict], keep_at: float, ask_at: float) -> dict:
+    """One image pseudo-labeled (the app's pseudoLabelImage): what a person
+    drew or confirmed stays, earlier unconfirmed pseudo-labels are replaced,
+    rejected boxes are not proposed again; confident detections kept,
+    uncertain ones proposed (questions), the rest dropped."""
+    base = dict(img or {"width": 0, "height": 0, "annotations": [], "done": False})
+    fixed = [a for a in base.get("annotations") or [] if a.get("source") != "pseudo" or a.get("verified")]
+    rejected = base.get("rejected") or []
+    fresh: list[dict] = []
+    for p in preds:
+        c = float(p.get("confidence") or 0)
+        if c < ask_at:
+            continue
+        a = _ann(p, "kept" if c >= keep_at else "proposed", "pseudo")
+        if a is None or any(_iou(f["box"], a["box"]) > 0.5 for f in fixed + fresh) \
+                or any(_iou(r, a["box"]) > 0.5 for r in rejected):
+            continue
+        fresh.append(a)
+    anns = fixed + fresh
+    return {**base, "annotations": anns, "pseudo": True, "done": not any(a["status"] == "proposed" for a in anns)}
+
+
+def label_pseudo(args: dict) -> dict:
+    """Pseudo-label some (or all) plot images of a run from a model's detections."""
+    prefix, directory, lset = _set_for(args)
+    images = _images(prefix)
+    keep_at = float(args.get("keep_at") if args.get("keep_at") is not None else 0.6)
+    ask_at = float(args.get("ask_at") if args.get("ask_at") is not None else 0.25)
+    src = args.get("from_job") or args.get("predictions")
+    if not src:
+        raise ValueError("from_job: the inference job (id) or predictions .json whose detections to use")
+    by_image = _job_predictions(str(src))
+    if args.get("images"):
+        chosen = _pick(images, args)
+    elif args.get("count"):
+        # Frames across the run's light: measure a sample, take them at even brightness steps.
+        n = max(1, min(int(args["count"]), 60))
+        step = max(1, len(images) // max(n * 4, 24))
+        sample = images[::step]
+        chosen = pick_by_light([(name, _brightness(name)) for name in sample], n)
+    else:
+        chosen = [n for n in images if n in by_image]
+    kept = asked = labeled = 0
+    for name in chosen:
+        before = lset["images"].get(name)
+        if before and before.get("done") and not before.get("pseudo"):
+            continue                                     # labeled by hand: left alone
+        img = pseudo_image(before, by_image.get(name, []), keep_at, ask_at)
+        if not img.get("width"):
+            img["width"], img["height"] = _image_size(name)
+        lset["images"][name] = img
+        labeled += 1
+        for a in img["annotations"]:
+            if a.get("source") == "pseudo" and not a.get("verified"):
+                kept += a["status"] == "kept"
+                asked += a["status"] == "proposed"
+                if a["cls"] not in lset["classes"]:
+                    lset["classes"].append(a["cls"])
+    _save(directory, lset)
+    return {"result": {"set": directory, "images": labeled, "kept_as_labels": kept, "questions": asked,
+                       "summary": _summary(directory, lset),
+                       "note": ("the person answers the questions in the app (Label & train → Quick verify); "
+                                "images with no open question already count as labeled")}}
 
 
 # -- training -----------------------------------------------------------------
@@ -446,32 +538,39 @@ def _coco(sets: list[dict], classes: list[str]) -> dict:
     images, annotations, iid, aid = [], [], 0, 0
     for lset in sets:
         for path, img in lset["images"].items():
-            if not img.get("done"):
+            if not img.get("done") and not img.get("pseudo"):
                 continue
             iid += 1
             images.append({"id": iid, "file_name": path, "width": img.get("width") or 0, "height": img.get("height") or 0})
             for a in img.get("annotations") or []:
-                if a.get("status") != "kept" or a.get("cls") not in cat:
+                # Open questions on pseudo-labeled images: ignore boxes (their tiles are left out).
+                if a.get("cls") not in cat or (a.get("status") != "kept" and not img.get("pseudo")):
                     continue
                 aid += 1
                 x1, y1, x2, y2 = a["box"]
                 annotations.append({"id": aid, "image_id": iid, "category_id": cat[a["cls"]],
                                     "bbox": [x1, y1, x2 - x1, y2 - y1], "area": (x2 - x1) * (y2 - y1), "iscrowd": 0,
-                                    "segmentation": [sum(a["points"], [])] if a.get("points") else []})
+                                    "segmentation": [sum(a["points"], [])] if a.get("points") else [],
+                                    "source": ("verified" if a.get("verified") else "pseudo")
+                                    if a.get("source") == "pseudo" else "hand",
+                                    **({"ignore": True} if a.get("status") == "proposed" else {})})
     return {"images": images, "annotations": annotations,
             "categories": [{"id": i, "name": c} for c, i in cat.items()]}
 
 
 def train_model(args: dict) -> dict:
-    """TRAIN_MODEL from the done images of one or more runs' labelled sets."""
+    """TRAIN_MODEL from the done images of one or more runs' labeled sets."""
     runs = args.get("runs") or ([args["run"]] if args.get("run") else [])
     if isinstance(runs, str):
         runs = [r.strip() for r in runs.split(";") if r.strip()]
     if not runs:
-        raise ValueError("runs: the runs whose labelled sets to train on (one or several dates)")
+        raise ValueError("runs: the runs whose labeled sets to train on (one or several dates)")
     sets, where, exp = [], [], None
     for r in runs:
         prefix, directory, lset = _set_for({"run": r, "name": args.get("set") or "default"})
+        if lset.get("role") == "test":
+            raise ValueError(f"{directory} is held out for testing (it scores models, never trains them): "
+                             "leave that run out, or label_set_role role=train first")
         sets.append(lset)
         where.append(directory)
         exp = exp or _experiment_id((scope_from_path(prefix) or {}).get("experiment", ""))
@@ -487,13 +586,22 @@ def train_model(args: dict) -> dict:
     obj = f"Models/training/sets/{int(time.time() * 1000)}-{safe}.json"
     data = json.dumps(coco).encode()
     client().upload_chunk(data, 0, 1, f"agent:{obj}:{len(data)}", obj)
-    params: dict[str, Any] = {"coco_path": obj, "name": name,
+    params: dict[str, Any] = {"coco_path": obj, "name": name, "label_sets": where,
                               "preset": args.get("preset") or ("few" if len(coco["images"]) < 30 else "standard")}
     base = str(args.get("base") or "yolo11s")
     if base.startswith(("Models/", "weights:")) or base.endswith(".pt"):
         params["base_weights_path"] = _model_spec(base if ":" in base else f"weights:{base}", "detection")["weights_path"]
+        if params["base_weights_path"].startswith("Models/weights/"):
+            params["version_of"] = params["base_weights_path"]   # a new version of that model
     else:
         params["base"] = base
+    light = args.get("light_robust")
+    params["light_robust"] = 2 if light is None else int(light)
+    val_dates = args.get("val_dates") or []
+    if isinstance(val_dates, str):
+        val_dates = [d.strip() for d in val_dates.split(",") if d.strip()]
+    if val_dates:
+        params["val_dates"] = list(val_dates)
     for k in ("epochs", "imgsz", "freeze"):
         if args.get(k) is not None:
             params[k] = int(args[k])
@@ -520,7 +628,8 @@ def train_result(args: dict) -> dict:
     if j.get("status") == "COMPLETED":
         out = {"status": "COMPLETED", **{k: r.get(k) for k in (
             "name", "weights_path", "base", "preset", "epochs_run", "device", "metrics", "images_train", "images_val",
-            "tiles_train", "objects", "classes", "validation_is_training")}}
+            "tiles_train", "objects", "classes", "validation_is_training", "metrics_by_date", "val_dates",
+            "objects_by_source", "light_robust", "parent", "version_of")}}
         out["next"] = {"tool": "run_inference", "args": {"run": "<site crop date>", "model": f"weights:{r.get('weights_path')}",
                                                         "count_label": r.get("name")}}
         if r.get("validation_is_training"):
@@ -528,11 +637,11 @@ def train_result(args: dict) -> dict:
     return {"result": out}
 
 
-_app(label_set, "What a run's labelled set holds (the same set the app's Label & train tool shows): images done, "
+_app(label_set, "What a run's labeled set holds (the same set the app's Label & train tool shows): images done, "
      "objects kept per class, images still with proposals.",
      {"run": {**_str, "description": "site, crop and date of the run (or a Processed/… path, or a run id)"},
       "name": {**_str, "description": "the set's name (default: default)"}}, ["run"], "inference")
-_app(label_propose, "Add proposals to a few plot images of a run's labelled set, to correct with label_view / "
+_app(label_propose, "Add proposals to a few plot images of a run's labeled set, to correct with label_view / "
      "label_edit: from_job = an inference job (id) already run on the run, or model = a model run on just these "
      "images ('weights:<path>', 'huggingface:<id>'), or describe = a written description (zero-shot, OWLv2 unless "
      "zero_shot=sam3). images = plot numbers or file names; else count images spread over the run.",
@@ -543,28 +652,273 @@ _app(label_propose, "Add proposals to a few plot images of a run's labelled set,
       "zero_shot": {**_str, "description": "owlv2 (default) | sam3 (needs a Hugging Face token)"},
       "cls": {**_str, "description": "class name for these proposals (default: the model's)"},
       "confidence_threshold": _num}, ["run"], "inference")
-_app(label_view, "One image of a run's labelled set as a picture: each object numbered (green kept, orange "
+_app(label_view, "One image of a run's labeled set as a picture: each object numbered (green kept, orange "
      "proposed), tall images cut into full-resolution panels (each panel names its y range). region = [x0,y0,x1,y1] "
      "in image pixels for a close-up (to find missed objects). gallery=true: every object as a numbered close-up "
      "(quickest way to decide keep / drop). list=true adds each number's box.",
      {"run": _str, "name": _str, "image": {**_str, "description": "plot number or file name"},
       "region": {"type": "array", "items": _num}, "panel_height": _int, "list": _bool, "gallery": _bool,
       "tile": _int}, ["run", "image"], "inference")
-_app(label_edit, "Correct one image of a run's labelled set: keep = numbers (or 'all') to keep, drop = numbers to "
+_app(label_edit, "Correct one image of a run's labeled set: keep = numbers (or 'all') to keep, drop = numbers to "
      "remove (ranges like '7-9' work), drop_rest = drop every number not kept, add = boxes [x1,y1,x2,y2(,class)] "
-     "in image pixels for missed objects, done = true when the image is fully labelled (its unkept proposals are "
+     "in image pixels for missed objects, done = true when the image is fully labeled (its unkept proposals are "
      "then dropped). Numbers are those label_view shows.",
      {"run": _str, "name": _str, "image": _str, "keep": {"description": "numbers, '3,5,7-9', or 'all'"},
       "drop": {"description": "numbers or '3,5,7-9'"}, "drop_rest": _bool,
       "add": {"type": "array", "items": {"type": "array"}}, "cls": _str, "relabel": _bool, "done": _bool},
      ["run", "image"], "inference")
-_app(train_model, "Train a detector (TRAIN_MODEL on the ML worker) from the done images of the labelled sets of "
-     "one or more runs (several dates of one crop make one training set). base = yolo11n | yolo11s (default) | "
+_app(label_pseudo, "Pseudo-label plot images of a run's labeled set from a model's detections (from_job = an "
+     "inference job id or predictions .json on that run): detections at or above keep_at (default 0.6) become labels, "
+     "those between ask_at (default 0.25) and keep_at become yes / no questions the person answers in the app (Label & "
+     "train → Quick verify), the rest are dropped. What a person drew or confirmed stays; boxes they rejected are not "
+     "asked again. count = that many frames picked across the run's brightness (dull and bright); images = named "
+     "plots; neither: every image the job saw. Do this on several dates (sunny and dull) before train_model.",
+     {"run": _str, "name": _str, "from_job": _str, "predictions": _str, "keep_at": _num, "ask_at": _num,
+      "count": _int, "images": _strs}, ["run"], "inference")
+_app(train_model, "Train a detector (TRAIN_MODEL on the ML worker) from the done images of the labeled sets of "
+     "one or more runs (several dates of one crop make one training set; confirmed and confident pseudo-labels count, "
+     "open questions do not). Results are scored per date. base = yolo11n | yolo11s (default) | "
      "yolo11m, or weights to fine-tune ('weights:<path>', e.g. an earlier model of the same object). preset = few "
      "(< 30 images) | standard | quick. Returns the job and the next calls.",
      {"runs": {**_strs, "description": "the runs (site crop date each)"}, "run": _str,
       "set": {**_str, "description": "the sets' name (default: default)"}, "name": {**_str, "description":
       "the model's name (also the trait name)"}, "classes": _strs, "base": _str, "preset": _str, "epochs": _int,
-      "imgsz": _int, "freeze": _int, "val_fraction": _num}, [], "inference")
+      "imgsz": _int, "freeze": _int, "val_fraction": _num,
+      "light_robust": {**_int, "description": "copies of each training tile in other light (0-3, default 2): "
+                       "counts that depend less on the day's light"},
+      "val_dates": {**_strs, "description": "dates held out of training to score it on days it has not seen"}},
+     [], "inference")
 _app(train_result, "A training job's outcome: precision, recall and mAP on the held-out images, the weights path, "
      "and the run_inference call that uses them.", {"job_id": _str}, ["job_id"], "inference")
+
+
+# -- sets, models and scores across experiments (the app's Training tab) ------
+
+def _parse_set_dir(d: str) -> Optional[dict]:
+    seg = [x for x in d.split("/") if x]
+    at = len(seg) - 2
+    if len(seg) < 10 or seg[0] != "Processed" or seg[at] != "labels":
+        return None
+    return {"directory": d, "season": seg[1], "experiment": seg[2], "site": seg[3], "population": seg[4],
+            "date": seg[5], "platform": seg[6], "sensor": seg[7], "name": seg[-1]}
+
+
+def set_sources(lset: dict) -> dict:
+    """Where a set's labels came from (the app's summarizeSet)."""
+    c = {"drawn": 0, "confirmed": 0, "kept": 0, "waiting": 0, "rejected": 0, "images": 0}
+    for img in (lset.get("images") or {}).values():
+        if not img.get("done") and not img.get("pseudo"):
+            continue
+        c["images"] += 1
+        c["rejected"] += len(img.get("rejected") or [])
+        for a in img.get("annotations") or []:
+            if a.get("status") == "proposed":
+                c["waiting"] += a.get("source") == "pseudo"
+            elif a.get("source") == "pseudo":
+                c["confirmed" if a.get("verified") else "kept"] += 1
+            else:
+                c["drawn"] += 1
+    c["objects"] = c["drawn"] + c["confirmed"] + c["kept"]
+    return c
+
+
+def _all_sets(experiment: str = "") -> dict[str, dict]:
+    """Every labeled set, grouped as the app's Training tab does (one name in
+    one experiment across dates = one family)."""
+    rows = client().get_json("/api/plot_geometry/versions/all") or []
+    dirs = sorted({str(r.get("directory") or "") for r in rows})
+    fams: dict[str, dict] = {}
+    for d in dirs:
+        sc = _parse_set_dir(d)
+        if not sc or (experiment and experiment.lower() not in sc["experiment"].lower()):
+            continue
+        lset = _load(d)
+        src = set_sources(lset)
+        if not src["images"] and not src["waiting"]:
+            continue
+        key = "/".join([sc["season"], sc["experiment"], sc["site"], sc["population"], sc["name"]])
+        f = fams.setdefault(key, {"key": key, "name": sc["name"], "experiment": sc["experiment"],
+                                  "season": sc["season"], "site": sc["site"], "population": sc["population"],
+                                  "parts": [], "classes": set()})
+        f["parts"].append({**sc, "role": lset.get("role") or "train", "sources": src, "set": lset})
+        f["classes"].update(lset.get("classes") or [])
+    return fams
+
+
+def label_sets(args: dict) -> dict:
+    """Every labeled set with where its labels came from and its role."""
+    out = []
+    for f in _all_sets(_str_arg(args, "experiment")).values():
+        tot = {k: sum(p["sources"][k] for p in f["parts"]) for k in ("drawn", "confirmed", "kept", "waiting", "images", "objects")}
+        roles = {p["role"] for p in f["parts"]}
+        out.append({"set": f["key"], "classes": sorted(f["classes"]), "dates": sorted(p["date"] for p in f["parts"]),
+                    "role": "mixed" if len(roles) > 1 else roles.pop(), **tot,
+                    "unchecked_share": round(tot["kept"] / tot["objects"], 2) if tot["objects"] else 0})
+    return {"result": {"sets": out, "note": "role test = held out to score models (model_score), never trained on; "
+                                            "unchecked_share above 0.6 means the model mostly learns its own detections"}}
+
+
+def label_set_role(args: dict) -> dict:
+    """Hold a run's labeled set out for testing, or use it for training again."""
+    role = str(args.get("role") or "test")
+    if role not in ("train", "test"):
+        raise ValueError("role: train or test")
+    _, directory, lset = _set_for(args)
+    lset["role"] = role
+    client().save_version(directory, lset, name="labels: held out for testing" if role == "test" else "labels: training")
+    return {"result": {"set": directory, "role": role}}
+
+
+def _str_arg(args: dict, k: str) -> str:
+    return str(args.get(k) or "").strip()
+
+
+def _lineage(weights: str) -> dict:
+    try:
+        return json.loads(client().download(weights[: -len(".pt")] + ".json"))
+    except Exception:  # noqa: BLE001 — trained elsewhere: no record
+        return {}
+
+
+def model_list(args: dict) -> dict:
+    """Every weights file with its training record and the default per object."""
+    c = client()
+    try:
+        reg = json.loads(c.download("Models/registry.json"))
+    except Exception:  # noqa: BLE001
+        reg = {"defaults": {}}
+    want = _str_arg(args, "object").lower()
+    out = []
+    for f in c.list_dir("Models/weights"):
+        name = str(f.get("object_name") or "")
+        if not name.endswith(".pt"):
+            continue
+        lin = _lineage(name)
+        classes = lin.get("classes") or []
+        label = lin.get("name") or name.rsplit("/", 1)[-1]
+        if want and want not in (" ".join(classes) + " " + label).lower():
+            continue
+        out.append({"model": f"weights:{name}", "name": label, "classes": classes, "base": lin.get("base"),
+                    "version_of": lin.get("version_of"), "trained": lin.get("created"),
+                    "objects_by_source": lin.get("objects_by_source"), "metrics": lin.get("metrics"),
+                    "measured_on": "held-out dates" if lin.get("val_dates") else
+                    ("its own training images" if lin.get("validation_is_training") else
+                     ("its own validation tiles" if lin.get("metrics") else None)),
+                    "count_threshold": (lin.get("thresholds") or {}).get("count_threshold"),
+                    "default_for": [o for o, k in (reg.get("defaults") or {}).items() if k == name]})
+    return {"result": {"models": out}}
+
+
+def _pearson(a: list[float], b: list[float]) -> Optional[float]:
+    n = len(a)
+    if n < 3:
+        return None
+    ma, mb = sum(a) / n, sum(b) / n
+    sab = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+    saa = sum((x - ma) ** 2 for x in a)
+    sbb = sum((y - mb) ** 2 for y in b)
+    return sab / (saa * sbb) ** 0.5 if saa and sbb else None
+
+
+def count_score(rows: list[tuple[str, int, int]], threshold: float) -> dict:
+    """Hand vs model counts per image (the app's countScore)."""
+    n = len(rows)
+    hand = [r[1] for r in rows]
+    model = [r[2] for r in rows]
+    hm = sum(hand) / n if n else 0.0
+    mm = sum(model) / n if n else 0.0
+    return {"threshold": threshold, "images": n, "handMean": hm, "modelMean": mm,
+            "mae": sum(abs(m - h) for h, m in zip(hand, model)) / n if n else 0.0,
+            "bias": mm - hm, "biasShare": (mm - hm) / hm if hm else 0.0, "r": _pearson(hand, model),
+            "missedImages": sum(1 for h, m in zip(hand, model) if h > 0 and m == 0)}
+
+
+def model_score(args: dict) -> dict:
+    """Score a model on a test set: the set's images, hand counts against the
+    model's counts at its own threshold; saved where the app reads it."""
+    test = _str_arg(args, "test_set")
+    fams = _all_sets()
+    f = fams.get(test) or next((v for k, v in fams.items() if test and test in k), None)
+    if not f:
+        raise ValueError(f"no labeled set {test!r}: label_sets lists them (set = season/experiment/site/population/name)")
+    images: dict[str, dict] = {}
+    for p in f["parts"]:
+        for name, img in (p["set"].get("images") or {}).items():
+            anns = img.get("annotations") or []
+            if img.get("done") and not any(a.get("source") == "pseudo" and not a.get("verified") for a in anns):
+                images[name] = img
+    if not images:
+        raise ValueError("that set has no fully labeled images to score on")
+    spec = _model_spec(str(args["model"]), "detection")
+    weights = spec.get("weights_path") or ""
+    thr = _num_arg(args.get("count_threshold")) or ((_lineage(weights).get("thresholds") or {}).get("count_threshold")
+                                                    if weights.endswith(".pt") else None) or 0.25
+    names = sorted(images)
+    prefix = names[0][: names[0].rfind("/") + 1]
+    while prefix and not all(n.startswith(prefix) for n in names):
+        prefix = prefix[: prefix[:-1].rfind("/") + 1]
+    out_path = f"Models/evaluations/runs/{int(time.time() * 1000)}-agent.json"
+    job = client().submit_job("LOCATE_PLANTS", {"images_prefix": prefix, "image_names": names, **spec,
+                                                "output_predictions_path": out_path, "confidence_threshold": 0.05}, None)
+    jid = str(job.get("id"))
+    deadline = time.time() + int(args.get("timeout_s") or 1800)
+    while time.time() < deadline:
+        st = client().job(jid).get("status")
+        if st in ("COMPLETED", "FAILED", "CANCELLED"):
+            break
+        time.sleep(10)
+    else:
+        return {"result": {"job_id": jid, "status": "still running", "note": "call model_score again later"}}
+    if st != "COMPLETED":
+        raise RuntimeError(f"scoring job {jid} {st}: {client().job(jid).get('error_message')}")
+    by_image = json.loads(client().download(out_path))
+    rows = [(n, sum(1 for a in images[n].get("annotations") or [] if a.get("status") == "kept"),
+             sum(1 for d in (by_image.get(n) or {}).get("predictions") or [] if float(d.get("confidence") or 0) >= thr))
+            for n in names if n in by_image]
+    counts = count_score(rows, float(thr))
+    key = spec.get("weights_path") or spec.get("hf_model_id") or spec.get("model_id") or str(args["model"])
+    by_date: dict[str, list] = {}
+    for n, h, m in rows:
+        seg = [s for s in n.split("/") if len(s) == 10 and s[4] == "-" and s[7] == "-"]
+        by_date.setdefault(seg[0] if seg else "undated", []).append((h, m))
+    score = {"testSet": f["key"], "scored": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "modelKey": key,
+             "modelName": str(args.get("name") or key.rsplit("/", 1)[-1]), "detection": None, "counts": counts,
+             "byDate": [{"date": d, "images": len(v), "hand": sum(x[0] for x in v) / len(v),
+                         "model": sum(x[1] for x in v) / len(v), "mae": sum(abs(x[1] - x[0]) for x in v) / len(v)}
+                        for d, v in sorted(by_date.items())]}
+    path = "Models/evaluations/" + "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in f["key"]) + ".json"
+    try:
+        cur = json.loads(client().download(path))
+    except Exception:  # noqa: BLE001
+        cur = {}
+    cur[key] = score
+    data = json.dumps(cur).encode()
+    client().upload_chunk(data, 0, 1, f"agent:{path}:{len(data)}:{time.time()}", path)
+    return {"result": {"test_set": f["key"], "model": key, "counts": counts, "by_date": score["byDate"],
+                       "note": "count error (mae) and bias are per image; compare models on the same test set"}}
+
+
+def _num_arg(v: Any) -> Optional[float]:
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+_app(label_sets, "Every labeled set across experiments (as the app's Training tab shows them): dates, objects, where "
+     "the labels came from (drawn by hand, proposals confirmed, sure detections kept without asking, waiting for yes / "
+     "no), and its role (train, or test = held out to score models).",
+     {"experiment": {**_str, "description": "only sets of this experiment (part of its name)"}}, [], "inference")
+_app(label_set_role, "Hold a run's labeled set out for testing (role=test: it scores models with model_score and is "
+     "never trained on) or use it for training again (role=train). Best test sets are drawn by hand or fully checked.",
+     {"run": _str, "name": _str, "role": {**_str, "description": "test | train"}}, ["run"], "inference")
+_app(model_list, "Every trained or uploaded weights file, shared by all experiments: its name, classes, versions, "
+     "what it learned from, its scores and what they were measured on, its count threshold, and whether it is the "
+     "default for an object.", {"object": {**_str, "description": "only models for this object (flower, pod, …)"}},
+     [], "inference")
+_app(model_score, "Score a model on a test set (a labeled set held out for testing): runs it on the set's images and "
+     "compares its counts with the hand counts (count error, bias, correlation, images it found nothing on), saved "
+     "where the app's Training → Performance shows it. Models compared on the same test set are comparable.",
+     {"model": {**_str, "description": "'weights:<path>' | 'huggingface:<id>' | 'roboflow:<id>'"},
+      "test_set": {**_str, "description": "the set's key from label_sets (season/experiment/site/population/name)"},
+      "count_threshold": _num, "name": _str, "timeout_s": _int}, ["model", "test_set"], "inference")

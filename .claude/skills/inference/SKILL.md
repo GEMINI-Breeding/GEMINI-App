@@ -104,7 +104,7 @@ with an import or unknown-source error — report that rather than retrying.
 ## Label and train a model of your own
 
 When no model counts the object well (check with a few `label_view`
-pictures first), build a labelled set and train one. It is the same set the
+pictures first), build a labeled set and train one. It is the same set the
 app's Label & train tool shows, so the person can review or continue it there.
 
 1. `label_propose` with `run`, a set `name` (one per object, e.g. `flowers`)
@@ -122,17 +122,52 @@ app's Label & train tool shows, so the person can review or continue it there.
    should work across the season; each run keeps its own set.
 4. `train_model` with `runs` (all the runs whose sets to use), `name` (also the
    trait name), `base` (`yolo11s`, or `weights:<path>` of an earlier model of the
-   same object to fine-tune it). Then `wait_jobs` and `train_result`: precision,
-   recall and mAP50 on held-out images.
+   same object to fine-tune it: a new version of it). `light_robust` (default 2)
+   also trains on darker, brighter, glare and shadow copies; `val_dates` holds
+   one or two dates out (a sunny and a dull one) to score the model on days it
+   has not seen. Then `wait_jobs` and `train_result`: precision, recall and
+   mAP50, overall and per date (`metrics_by_date`).
+
+### Faster: pseudo-labels and quick verification
+
+When a model already finds most objects, its own detections can be the
+labels. `label_pseudo` with `run`, `name`, `from_job` (that model's inference
+job on the run) and `count` (frames picked across the run's brightness):
+detections at or above `keep_at` (0.6) become labels, those down to `ask_at`
+(0.25) become yes / no questions. The person answers them in the app (Label
+& train → Quick verify, Y / N per object); tell them how many there are. Do
+this on several dates, dull and sunny, then `train_model` from the current
+model's weights. Unchecked pseudo-labels repeat the model's mistakes: keep
+`keep_at` high, and compare the new version with the old on a pair of days
+with different light (counts per plot should agree) before replacing it.
 5. Run it with `run_inference` (`model` = `weights:<weights_path>`), check with
    `inference_stats` and a few `label_view`-style looks, and compare with the
    old model (`compare_predictions`) before running every date.
 
 `label_set` shows how far a set is (images done, objects per class).
 
+### Sets, models and scores across experiments
+
+The app's Training tab shows every labeled set and model; these tools see the same:
+
+- `label_sets` lists every set: its dates, objects, where the labels came from (drawn,
+  confirmed, kept without asking, waiting) and its role. An `unchecked_share` above 0.6
+  means the model mostly learns its own detections: have the person check more proposals
+  before training again.
+- `label_set_role role=test` holds a set out for testing (drawn by hand or fully checked
+  sets are best). Test sets are never trained on: `train_model` refuses them.
+- `model_list` lists every model (shared by all experiments) with what its numbers were
+  measured on and the default per object.
+- `model_score model=… test_set=…` scores a model on a test set's images: count error,
+  bias, correlation and the images it found nothing on, saved where the app shows it.
+  Compare models only on the same test set; their own validation numbers are not
+  comparable. A model that finds nothing on many test images, or a new version worse
+  than its parent there, needs checked labels from images like those (another date, the
+  other light) before the next version.
+
 ## A measurement without a model
 
 `canopy_cover` with a `…/PlotImages/` prefix measures green cover (0-1) of
-every plot image from colour and stores it as a per-plot trait. It needs no
+every plot image from color and stores it as a per-plot trait. It needs no
 model and no worker. When a detector finds little (objects only a few pixels
 wide), this is the honest fallback: report it as cover, not as a count.
