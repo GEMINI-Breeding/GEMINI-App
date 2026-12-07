@@ -122,6 +122,50 @@ export function ValidatePlan({
           .map((e) => scopeKey(e.scope))
           .sort((a, b) => labeledIn(b) - labeledIn(a))[0] ?? "")
   const exp = experiments.find((e) => scopeKey(e.scope) === expKey)
+  // Sets answered automatically (a classifier's answers, saved with an
+  // "auto" note) with plots still to look at, on this experiment.
+  const reviewReady = families
+    .filter((f) => scopeKey(f) === expKey)
+    .flatMap((f) => f.parts)
+    .flatMap((part) => {
+      const set = part.set as unknown as {
+        auto?: unknown
+        images?: Record<
+          string,
+          { auto?: { proposals?: number; shown?: number } }
+        >
+      }
+      const left = part.summary.images - part.summary.complete
+      if (!set.auto || left <= 0) return []
+      const imgs = Object.values(set.images ?? {})
+      return [
+        {
+          part,
+          left,
+          shown: imgs.reduce((n, i) => n + (i.auto?.shown ?? 0), 0),
+          proposals: imgs.reduce((n, i) => n + (i.auto?.proposals ?? 0), 0),
+        },
+      ]
+    })
+    .sort((a, b) => a.part.scope.date.localeCompare(b.part.scope.date))
+  const openReview = (part: SetFamily["parts"][number]) => {
+    const run = runFor(runs, part.scope)
+    if (!run) {
+      toast.error(`No run for ${part.scope.date}`)
+      return
+    }
+    navigate({
+      to: "/process/$workspaceId/tool",
+      params: { workspaceId: String(run.workspaceId) },
+      search: {
+        runId: String(run.id),
+        step: "inference",
+        task: "blank",
+        set: part.scope.name,
+        start: "review",
+      },
+    })
+  }
   const saved = registry.experiments?.[expKey]
   const [draft, setDraft] = useState<Record<string, ExperimentPlan>>({})
   const plan: ExperimentPlan = draft[expKey] ?? saved ?? emptyPlan()
@@ -418,6 +462,35 @@ export function ValidatePlan({
           </label>
         ))}
       </fieldset>
+
+      {reviewReady.map((r) => (
+        <div
+          key={r.part.scope.directory}
+          className="border-primary/50 bg-primary/5 flex flex-wrap items-center gap-3 rounded-lg border p-3"
+          data-testid="validate-review"
+        >
+          <div className="flex-1 text-sm">
+            <p className="font-medium">
+              Answered automatically: {r.part.scope.name} on{" "}
+              {fmt(r.part.scope.date)} · {r.left} plot
+              {r.left === 1 ? "" : "s"} to review
+            </p>
+            <p className="text-muted-foreground text-xs">
+              {r.shown
+                ? `${r.shown} candidates left of ${r.proposals} proposals (the rest answered no). `
+                : ""}
+              Each plot whole: click the real ones to keep, drag a box around
+              any missed, then Next.
+            </p>
+          </div>
+          <Button
+            onClick={() => openReview(r.part)}
+            data-testid="validate-review-go"
+          >
+            Review whole plots <ArrowRight className="ml-1.5 h-4 w-4" />
+          </Button>
+        </div>
+      ))}
 
       {first?.next && (
         <div

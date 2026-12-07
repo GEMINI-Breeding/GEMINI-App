@@ -12,6 +12,7 @@ import type { SetFamily } from "./sets"
 export type AdviceAction =
   | { kind: "verify"; family: string }
   | { kind: "missed"; family: string }
+  | { kind: "review"; family: string }
   | { kind: "label-date"; date?: string; family?: string }
   | { kind: "make-test" }
   | { kind: "new-version"; model: string }
@@ -36,6 +37,18 @@ const pct = (v: number) => `${Math.round(v * 100)}%`
 
 export function adviseFamily(f: SetFamily, experimentDates = 0): Advice[] {
   const out: Advice[] = []
+  // Plots answered automatically (pseudo-labels, a classifier) and not yet
+  // looked at whole: one look per plot validates it.
+  const toReview = f.images - f.complete
+  if (toReview > 0 && (f.sources.unanswered > 0 || f.autoShare > 0))
+    out.push({
+      id: "review",
+      level: "info",
+      title: `${toReview} plot${toReview === 1 ? "" : "s"} answered automatically, waiting for your look`,
+      detail:
+        "Each plot whole with its answers: solid boxes are yeses (click a wrong one to drop it), dashed ones are not sure (click a right one to keep it); drag a box around any missed. Next counts the plot as validated and drops the dashed ones you left.",
+      action: { kind: "review", family: f.key, label: "Review whole plots" },
+    })
   if (f.sources.unanswered > 0)
     out.push({
       id: "unanswered",

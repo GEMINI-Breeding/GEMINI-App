@@ -17,7 +17,10 @@ const toolSearchSchema = z.object({
   set: z.string().optional(),
   /** …and start with its open questions, the missed check, or validating
    *  whole plots (from the Training tab's plan). */
-  start: z.enum(["verify", "missed", "validate"]).optional().catch(undefined),
+  start: z
+    .enum(["verify", "missed", "validate", "review"])
+    .optional()
+    .catch(undefined),
   /** Validating: how missed objects are found (training/lib/validate.ts). */
   method: z.enum(["low", "hand"]).optional().catch(undefined),
   /** Validating: plots to validate on this date. */

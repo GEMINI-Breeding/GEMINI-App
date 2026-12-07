@@ -103,7 +103,7 @@ export function InferenceTaskView({
   onUseTrained?: (m: InferenceModel) => void
   /** Labeling: open this set, and start with its questions or missed check. */
   initialSet?: string
-  startWith?: "verify" | "missed" | "validate"
+  startWith?: "verify" | "missed" | "validate" | "review"
 }) {
   const [trainSignal, setTrainSignal] = useState(0)
   const latest = groups

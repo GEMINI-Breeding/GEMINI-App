@@ -157,7 +157,7 @@ export function InferenceJobView({
   /** Labeling: open this set, and start with its questions, the missed
    *  check, or validating whole plots. */
   initialSet?: string
-  startWith?: "verify" | "missed" | "validate"
+  startWith?: "verify" | "missed" | "validate" | "review"
 }) {
   const params = (job.parameters ?? {}) as JobParams
   const result = ((job as { result?: unknown }).result ?? {}) as {

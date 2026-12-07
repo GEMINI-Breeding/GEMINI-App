@@ -232,7 +232,8 @@ export const defaultSetName = (object: string) =>
  *  The spread covers how much the model found (plots with few or no
  *  proposals, where misses hide; middling ones; dense ones, where objects
  *  crowd) and the field: the plots are split by proposal count into three
- *  equal groups, each group's share of the goal is taken evenly over its
+ *  equal groups (the dense group keeps its less crowded half, so no one
+ *  has to answer every proposal of the most crowded plots), each group's share of the goal is taken evenly over its
  *  plots in plot order, and the groups take turns (few, many, middling), so
  *  even a person who stops early has seen each kind. Deterministic: everyone
  *  validating a date sees the same plots. */
@@ -249,16 +250,30 @@ export function spreadOrder(
       (at.get(a.name) as number) - (at.get(b.name) as number),
   )
   const third = Math.ceil(byCount.length / 3)
+  // Dense plots are taken from the less crowded half of the densest third:
+  // crowding shows there as well, with far fewer proposals to check than on
+  // the most crowded plots (every proposal of a validated plot is answered).
+  const dense = byCount.slice(2 * third)
   const groups = [
     byCount.slice(0, third),
-    byCount.slice(2 * third),
+    dense.slice(0, Math.max(1, Math.ceil(dense.length / 2))),
     byCount.slice(third, 2 * third),
   ].map((g) =>
     g.sort((a, b) => (at.get(a.name) as number) - (at.get(b.name) as number)),
   )
   // Each group's share of the goal (at least one when it has plots).
-  const share = groups.map((g) =>
-    g.length ? Math.max(1, Math.round((goal * g.length) / items.length)) : 0,
+  const sizes = [
+    third,
+    dense.length,
+    Math.max(0, byCount.length - third - dense.length),
+  ]
+  const share = groups.map((g, j) =>
+    g.length
+      ? Math.min(
+          g.length,
+          Math.max(1, Math.round((goal * sizes[j]) / items.length)),
+        )
+      : 0,
   )
   while (share.reduce((s, k) => s + k, 0) > goal) {
     const i = share.indexOf(Math.max(...share))

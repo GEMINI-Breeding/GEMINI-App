@@ -18,7 +18,7 @@
  * The set is saved as versions next to the plot images; COCO export, or
  * Train → a YOLO model fine-tuned on it (TrainModelDialog, TRAIN_MODEL).
  */
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useSearch } from "@tanstack/react-router"
 import {
   BoxSelect,
@@ -200,8 +200,15 @@ interface WorkspaceProps {
   /** Open this set (from the Training tab). */
   initialSet?: string
   /** Start with the set's open questions, or with the missed check. */
-  startWith?: "verify" | "missed" | "validate"
+  startWith?: "verify" | "missed" | "validate" | "review"
 }
+
+// Box colors when a set has one object: chosen to stand out against green
+// leaves, brown soil and white glare at whole-plot size.
+const BOX_KEPT = "#ffe14d"
+const BOX_PROPOSED = "#ff3df2"
+/** Smallest mark on screen (px): a 10 px flower on a fitted plot is ~5 px. */
+const MIN_MARK = 14
 
 /** The labeled sets these images already have (one per object, e.g.
  *  "flowers", "pods"; made here or by the agent), and which one is open. A
@@ -291,7 +298,7 @@ export function LabelingWorkspace(outer: WorkspaceProps) {
     )
   return (
     <div className="flex flex-col gap-2">
-      {outer.startWith !== "validate" && (
+      {outer.startWith !== "validate" && outer.startWith !== "review" && (
         <LabelAcrossDates
           currentImage={props.images[0] ?? ""}
           setName={current}
@@ -326,7 +333,7 @@ export function LabelingWorkspace(outer: WorkspaceProps) {
 }
 
 function LabelingSession({
-  images,
+  images: allImages,
   initial,
   experimentId,
   onClose,
@@ -342,23 +349,26 @@ function LabelingSession({
   setNames: string[]
   onSetName: (name: string) => void
 }) {
-  const directory = labelSetDirectory(images[0] ?? "", setName)
+  const directory = labelSetDirectory(allImages[0] ?? "", setName)
+  // Reviewing a set answered automatically: its plots only, whole, by
+  // clicking boxes (validation's "boxes" way).
+  const review = startWith === "review"
   // Validating whole plots (Training tab's plan): the method and the goal
   // come with the link.
-  const validate = startWith === "validate"
+  const validate = startWith === "validate" || review
   const search = useSearch({ strict: false }) as {
     method?: ValidationMethod
     goal?: number
   }
   const method: ValidationMethod = search.method ?? "low"
-  const goal = search.goal ?? DEFAULT_GOAL
+  const goalAsked = search.goal ?? DEFAULT_GOAL
   const [goalReached, setGoalReached] = useState(false)
   const [moreTools, setMoreTools] = useState(false)
   // Validating a plot: yes / no / not sure on each proposal, then the whole
   // plot (not-sure ones dashed); or, the other way, clicking boxes on the
   // plot part by part.
   const [validateBy, setValidateBy] = useState<"questions" | "boxes">(
-    "questions",
+    review ? "boxes" : "questions",
   )
   const [phase, setPhase] = useState<"ask" | "review">("ask")
   // Boxes dropped on each plot while validating (remembered as "no").
@@ -378,6 +388,14 @@ function LabelingSession({
     },
     staleTime: Number.POSITIVE_INFINITY,
   })
+  // Reviewing: only the plots the set holds, in the run's order.
+  const images = useMemo(
+    () =>
+      review && saved.data
+        ? allImages.filter((p) => saved.data?.images[p])
+        : allImages,
+    [review, saved.data, allImages],
+  )
   const [set, setSet] = useState<LabelSet>({ classes: [], images: {} })
   const [loaded, setLoaded] = useState(false)
   useEffect(() => {
@@ -390,6 +408,7 @@ function LabelingSession({
     setLoaded(true)
   }, [saved.isLoading, saved.data, initial, loaded])
 
+  const goal = review ? images.length : goalAsked
   const [idx, setIdx] = useState(() =>
     Math.max(
       0,
@@ -401,6 +420,19 @@ function LabelingSession({
     ),
   )
   const image = images[idx]
+  // Reviewing: the set's plots are known once it loads; start at the first
+  // one not yet reviewed.
+  const reviewStarted = useRef(false)
+  useEffect(() => {
+    if (!review || reviewStarted.current || !saved.data) return
+    reviewStarted.current = true
+    setIdx(
+      Math.max(
+        0,
+        images.findIndex((p) => !isComplete(saved.data?.images[p])),
+      ),
+    )
+  }, [review, saved.data, images])
   const [tool, setTool] = useState<Tool>("box")
   const [cls, setCls] = useState<string>("")
   const activeClass = cls || set.classes[0] || "object"
@@ -515,7 +547,8 @@ function LabelingSession({
     }
     seeded.current.add(image)
     setSeededImage(image)
-    if (isComplete(set.images[image])) return
+    // Reviewing: the plot already holds its answers (nothing to seed).
+    if (review || isComplete(set.images[image])) return
     const preds = (initial?.[image] ?? []).filter(
       (p) => (p.confidence ?? 0) >= methodConf(method),
     )
@@ -531,7 +564,7 @@ function LabelingSession({
         }),
       },
     }))
-  }, [validate, loaded, image, initial, set.images, method, validateBy])
+  }, [validate, review, loaded, image, initial, set.images, method, validateBy])
 
   // First visit: the model's detections, as proposals.
   useEffect(() => {
@@ -786,19 +819,49 @@ function LabelingSession({
     [image, activeClass, setAnns, ask, fail],
   )
 
-  const save = useMutation({
-    mutationFn: async (next: LabelSet) =>
-      PlotGeometryService.apiPlotGeometryVersionsSaveSaveVersion({
+  const queryClient = useQueryClient()
+  const saveSet = useCallback(
+    (next: LabelSet) => {
+      // The cached copy follows every save: coming back to this set later
+      // must start from what was saved, not from the copy first loaded.
+      queryClient.setQueryData(["label-set", directory], next)
+      return PlotGeometryService.apiPlotGeometryVersionsSaveSaveVersion({
         requestBody: {
           directory,
           state_snapshot: next as unknown as Record<string, unknown>,
           name: `labels: ${Object.values(next.images).filter((i) => i.done).length} images`,
         },
-      }),
+      })
+    },
+    [queryClient, directory],
+  )
+  const save = useMutation({
+    mutationFn: async (next: LabelSet) => saveSet(next),
     onSuccess: () => setDirty(false),
     onError: (e) =>
       fail(e instanceof Error ? e.message : "Could not save labels"),
   })
+  // Answers not yet saved (they go in batches) are saved when the page is
+  // left, by a link, the back button or closing the window: a half-checked
+  // plot keeps every answer given.
+  const latest = useRef<{ set: LabelSet; loaded: boolean }>({
+    set,
+    loaded,
+  })
+  latest.current = { set, loaded }
+  const pending = useRef(false)
+  useEffect(() => {
+    const flush = () => {
+      if (!pending.current || !latest.current.loaded) return
+      pending.current = false
+      void saveSet(latest.current.set).catch(() => undefined)
+    }
+    window.addEventListener("pagehide", flush)
+    return () => {
+      window.removeEventListener("pagehide", flush)
+      flush()
+    }
+  }, [saveSet])
 
   // Missed check: the pseudo-labeled images, one by one, whole, for the
   // objects the model missed (drawn by hand) before "All marked".
@@ -840,7 +903,7 @@ function LabelingSession({
       save.mutate(next)
       setSelected(null)
       const n = images.filter((p) => isComplete(next.images[p])).length
-      if (n >= goal && validatedCount < goal) setGoalReached(true)
+      if (!review && n >= goal && validatedCount < goal) setGoalReached(true)
       const after =
         images.find((p, i) => i > idx && !isComplete(next.images[p])) ??
         images.find((p) => !isComplete(next.images[p]))
@@ -966,6 +1029,13 @@ function LabelingSession({
   }, [autoPseudo, loaded, applyPseudo, pseudoOpts])
   // Answers save in small batches (and on leaving), not on every key.
   const unsaved = useRef(0)
+  // Any change after the set loaded is saved on leaving (see `pending`).
+  const loadedSet = useRef<LabelSet | null>(null)
+  useEffect(() => {
+    if (!loaded) return
+    if (loadedSet.current === null) loadedSet.current = set
+    else if (set !== loadedSet.current) pending.current = true
+  }, [set, loaded])
   const answer = useCallback(
     (item: QueueItem, yes: boolean) => {
       setSet((s) => {
@@ -1171,7 +1241,7 @@ function LabelingSession({
   // objects are big enough to box (at least 1:1 and twice the fitted size,
   // at most 4x): no zooming or scrolling while drawing. ← / → step through
   // the parts (then to the next image); "Whole plot" shows it fitted.
-  const [chunkMode, setChunkMode] = useState(true)
+  const [chunkMode, setChunkMode] = useState(!review)
   const [chunk, setChunk] = useState(0)
   const [visited, setVisited] = useState<Set<number>>(new Set())
   const chunkGrid = useMemo(
@@ -1206,10 +1276,11 @@ function LabelingSession({
     },
     [chunkGrid],
   )
-  // Validating by questions ends on the whole plot; by boxes, in parts.
+  // Validating by questions ends on the whole plot; by boxes, in parts;
+  // reviewing automatic answers, the whole plot at once.
   useEffect(() => {
-    if (validate) setChunkMode(validateBy === "boxes")
-  }, [validate, validateBy])
+    if (validate) setChunkMode(validateBy === "boxes" && !review)
+  }, [validate, validateBy, review])
   // A new image starts at its first part.
   const chunkedFor = useRef<string | null>(null)
   useEffect(() => {
@@ -1588,6 +1659,14 @@ function LabelingSession({
                   <span className="font-medium">Dashed</span> ones you were not
                   sure about: click to keep, or leave them as background. Missed
                   one? Drag a box around it.
+                </span>
+              ) : review ? (
+                <span>
+                  The classifier&rsquo;s candidates are{" "}
+                  <span className="font-medium">dashed</span>: click the real
+                  ones to keep them (they turn solid; click a solid one to drop
+                  it). Missed one? Drag a box. Next drops the dashed ones left
+                  and counts the plot as validated.
                 </span>
               ) : (
                 <span>
@@ -2264,8 +2343,24 @@ function LabelingSession({
                 >
                   <title>Labels</title>
                   {anns.map((a) => {
-                    const color = classColour(a.cls)
-                    const [x1, y1, x2, y2] = a.box.map((v) => v * scale)
+                    // One object: colors that stand out on leaves and soil
+                    // (yellow = kept, magenta = to decide); several: each
+                    // class its own color.
+                    const color =
+                      set.classes.length <= 1
+                        ? a.status === "kept"
+                          ? BOX_KEPT
+                          : BOX_PROPOSED
+                        : classColour(a.cls)
+                    const [bx1, by1, bx2, by2] = a.box.map((v) => v * scale)
+                    // Small objects on a whole plot: the mark is drawn at
+                    // least MIN_MARK px wide so it can be seen and clicked.
+                    const grow = (lo: number, hi: number) => {
+                      const pad = Math.max(0, (MIN_MARK - (hi - lo)) / 2)
+                      return [lo - pad, hi + pad]
+                    }
+                    const [x1, x2] = grow(bx1, bx2)
+                    const [y1, y2] = grow(by1, by2)
                     const isSel = a.id === selected
                     return (
                       // biome-ignore lint/a11y/noStaticElementInteractions: SVG shapes; the keyboard flow covers the same actions
@@ -2316,6 +2411,18 @@ function LabelingSession({
                             stroke="none"
                           />
                         )}
+                        {/* A dark halo under the colored line: visible on
+                            bright soil and glare as well as on leaves. */}
+                        <rect
+                          x={x1}
+                          y={y1}
+                          width={x2 - x1}
+                          height={y2 - y1}
+                          fill="transparent"
+                          stroke="#000000"
+                          strokeOpacity={0.65}
+                          strokeWidth={(isSel ? 3 : 2) + 2}
+                        />
                         <rect
                           x={x1}
                           y={y1}
@@ -2325,7 +2432,7 @@ function LabelingSession({
                           stroke={color}
                           strokeWidth={isSel ? 3 : 2}
                           strokeDasharray={
-                            a.status === "proposed" ? "5 4" : undefined
+                            a.status === "proposed" ? "4 3" : undefined
                           }
                         />
                       </g>

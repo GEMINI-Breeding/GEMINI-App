@@ -138,7 +138,7 @@ export function LabelsView({
   const navigate = useNavigate()
   // Open the set's labeling on the date with the most of that work left:
   // its questions (verify) or its images not fully marked (missed check).
-  const openWork = (f: SetFamily, then: "verify" | "missed") => {
+  const openWork = (f: SetFamily, then: "verify" | "missed" | "review") => {
     const left = (p: SetPart) =>
       then === "verify"
         ? p.summary.sources.unanswered
@@ -155,7 +155,9 @@ export function LabelsView({
       toast.info(
         then === "verify"
           ? "No open questions in this set."
-          : "Every labeled image in this set is fully marked.",
+          : then === "review"
+            ? "Every plot in this set is reviewed."
+            : "Every labeled image in this set is fully marked.",
       )
       return
     }
@@ -174,6 +176,7 @@ export function LabelsView({
   const act = (f: SetFamily) => (a: AdviceAction) => {
     if (a.kind === "verify") return openWork(f, "verify")
     if (a.kind === "missed") return openWork(f, "missed")
+    if (a.kind === "review") return openWork(f, "review")
     if (a.kind === "label-date") onLabelDate(f, a.date ?? f.dates.at(-1))
     if (a.kind === "open-set") onOpen(a.family)
   }

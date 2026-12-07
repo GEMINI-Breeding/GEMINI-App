@@ -197,6 +197,13 @@ describe("which plots to validate first", () => {
       first.filter((c) => c >= lowCut && c < highCut).length,
     ).toBeGreaterThanOrEqual(2)
   })
+  it("takes dense plots from the less crowded half of the densest third", () => {
+    const first = order
+      .slice(0, 9)
+      .map((n) => items.find((i) => i.name === n)!.count)
+    // The densest third is 18–29 (after the empty ones): its upper half is left.
+    expect(Math.max(...first)).toBeLessThan(25)
+  })
   it("leaves the rest in plot order and is the same every time", () => {
     const rest = order.slice(9).map((n) => Number(n.slice(1)))
     expect(rest).toEqual([...rest].sort((a, b) => a - b))
