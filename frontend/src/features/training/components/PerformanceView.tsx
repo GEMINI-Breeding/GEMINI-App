@@ -25,6 +25,7 @@ import {
 } from "recharts"
 import { toast } from "sonner"
 import { JobsService } from "@/client"
+import { FigureFrame } from "@/components/Common/FigureFrame"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -38,6 +39,7 @@ import {
 } from "@/components/ui/select"
 import { chartTooltip } from "@/lib/chartTheme"
 import { experimentLabel } from "@/lib/experimentAlias"
+import { rowsToCsv } from "@/lib/figureExport"
 import { lineageScope, type ModelEntry, type Scope } from "../lib/models"
 import {
   finishScoring,
@@ -306,45 +308,51 @@ export function PerformanceView({
                   </tbody>
                 </table>
                 {byDate.length > 0 && (
-                  <div className="h-56">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={byDate}>
-                        <CartesianGrid
-                          strokeDasharray="3 3"
-                          stroke="var(--border)"
-                        />
-                        <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                        <YAxis
-                          tick={{ fontSize: 11 }}
-                          label={{
-                            value: "mean count per image",
-                            angle: -90,
-                            position: "insideLeft",
-                            fontSize: 11,
-                          }}
-                        />
-                        <Tooltip
-                          {...chartTooltip}
-                          formatter={(v) =>
-                            typeof v === "number" ? v.toFixed(1) : String(v)
-                          }
-                        />
-                        <Legend wrapperStyle={{ fontSize: 11 }} />
-                        <Bar
-                          dataKey="hand"
-                          name="hand count"
-                          fill="var(--muted-foreground)"
-                        />
-                        {onTest.map((x, i) => (
-                          <Bar
-                            key={x.e.key}
-                            dataKey={x.e.name}
-                            fill={COLORS[i % COLORS.length]}
+                  <FigureFrame
+                    name="Counts per date - hand vs models"
+                    csv={() => rowsToCsv(byDate as Record<string, unknown>[])}
+                    testId="perf-counts-figure"
+                  >
+                    <div className="h-56">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={byDate}>
+                          <CartesianGrid
+                            strokeDasharray="3 3"
+                            stroke="var(--border)"
                           />
-                        ))}
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
+                          <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                          <YAxis
+                            tick={{ fontSize: 11 }}
+                            label={{
+                              value: "mean count per image",
+                              angle: -90,
+                              position: "insideLeft",
+                              fontSize: 11,
+                            }}
+                          />
+                          <Tooltip
+                            {...chartTooltip}
+                            formatter={(v) =>
+                              typeof v === "number" ? v.toFixed(1) : String(v)
+                            }
+                          />
+                          <Legend wrapperStyle={{ fontSize: 11 }} />
+                          <Bar
+                            dataKey="hand"
+                            name="hand count"
+                            fill="var(--muted-foreground)"
+                          />
+                          {onTest.map((x, i) => (
+                            <Bar
+                              key={x.e.key}
+                              dataKey={x.e.name}
+                              fill={COLORS[i % COLORS.length]}
+                            />
+                          ))}
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </FigureFrame>
                 )}
               </div>
             )}
@@ -467,25 +475,31 @@ function DateBreakdown({ entries }: { entries: ModelEntry[] }) {
           . A date far below the others is where to label next.
         </span>
       </div>
-      <div className="h-52">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={data}>
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-            <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-            <YAxis domain={[0, 1]} tick={{ fontSize: 11 }} />
-            <Tooltip
-              {...chartTooltip}
-              formatter={(v) =>
-                typeof v === "number" ? v.toFixed(2) : String(v)
-              }
-            />
-            <Legend wrapperStyle={{ fontSize: 11 }} />
-            <Bar dataKey="recall" fill="#3b82f6" />
-            <Bar dataKey="precision" fill="#22c55e" />
-            <Bar dataKey="map50" name="mAP50" fill="#f59e0b" />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+      <FigureFrame
+        name={`${e.name} - detection by date`}
+        csv={() => rowsToCsv(data as Record<string, unknown>[])}
+        testId="perf-dates-figure"
+      >
+        <div className="h-52">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={data}>
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+              <YAxis domain={[0, 1]} tick={{ fontSize: 11 }} />
+              <Tooltip
+                {...chartTooltip}
+                formatter={(v) =>
+                  typeof v === "number" ? v.toFixed(2) : String(v)
+                }
+              />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar dataKey="recall" fill="#3b82f6" />
+              <Bar dataKey="precision" fill="#22c55e" />
+              <Bar dataKey="map50" name="mAP50" fill="#f59e0b" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </FigureFrame>
     </section>
   )
 }

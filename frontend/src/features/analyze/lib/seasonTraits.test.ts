@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest"
 
 import type { TraitRecordOutput } from "@/client"
-import { byDate, recordDate, seasonCsv, seasonTable } from "./seasonTraits"
+import {
+  byDate,
+  compactAxisLabel,
+  dateMs,
+  dateTicks,
+  recordDate,
+  seasonCsv,
+  seasonTable,
+  tickDate,
+} from "./seasonTraits"
 
 const rec = (
   plot: number,
@@ -66,5 +75,24 @@ describe("season views", () => {
     const [clean] = byDate(day, { excludeOutliers: true })
     expect(clean).toMatchObject({ n: 6, outliers: 1, max: 0.35 })
     expect(clean.mean).toBeCloseTo(0.325)
+  })
+})
+
+describe("chart axes", () => {
+  it("shortens a long trait label to name and units", () => {
+    expect(
+      compactAxisLabel("panicle count (Sorghum panicle detection) (count)"),
+    ).toBe("panicle count (count)")
+    expect(compactAxisLabel("Plant Height (cm)")).toBe("Plant Height (cm)")
+  })
+
+  it("spaces date ticks evenly over the season", () => {
+    const a = dateMs("2026-07-10")
+    const b = dateMs("2026-09-08")
+    const ticks = dateTicks(a, b)
+    expect(ticks[0]).toBe(a)
+    expect(ticks.length).toBeLessThanOrEqual(10)
+    expect(new Set(ticks.slice(1).map((t, i) => t - ticks[i])).size).toBe(1)
+    expect(tickDate(a)).toBe("Jul 10")
   })
 })

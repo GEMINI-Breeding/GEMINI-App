@@ -22,7 +22,68 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { chartActiveDot, chartTooltip } from "@/lib/chartTheme"
 import { usePlotPolygons } from "../hooks/usePlotPolygons"
-import { byDate, seasonCsv, seasonTable } from "../lib/seasonTraits"
+import {
+  byDate,
+  compactAxisLabel,
+  dateMs,
+  dateTicks,
+  seasonCsv,
+  seasonTable,
+  tickDate,
+} from "../lib/seasonTraits"
+
+// The two bands: the spread of plots (light) and the middle half (darker).
+const RANGE_OPACITY = 0.1
+const IQR_OPACITY = 0.32
+
+type LegendEntry = { label: string; kind: "line" | "band"; opacity?: number }
+
+/** The chart's key, drawn with the marks it names (a line with a dot, a
+ *  shaded band). Uses Recharts' legend class names so a saved figure
+ *  carries it (see figureExport). */
+function SwatchLegend({ entries }: { entries: LegendEntry[] }) {
+  return (
+    <ul className="recharts-default-legend m-0 flex flex-wrap justify-center gap-x-5 gap-y-1 p-0 text-xs">
+      {entries.map((e) => (
+        <li
+          key={e.label}
+          className="recharts-legend-item flex items-center gap-1.5"
+        >
+          <svg width={22} height={12} viewBox="0 0 22 12" aria-hidden="true">
+            {e.kind === "line" ? (
+              <>
+                <line
+                  x1={1}
+                  x2={21}
+                  y1={6}
+                  y2={6}
+                  stroke="var(--primary)"
+                  strokeWidth={2}
+                />
+                <circle cx={11} cy={6} r={3} fill="var(--primary)" />
+              </>
+            ) : (
+              <rect
+                x={1}
+                y={1}
+                width={20}
+                height={10}
+                fill="var(--primary)"
+                fillOpacity={e.opacity}
+                stroke="var(--primary)"
+                strokeOpacity={0.45}
+                strokeWidth={0.75}
+              />
+            )}
+          </svg>
+          <span className="recharts-legend-item-text text-muted-foreground">
+            {e.label}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
 
 const fmt = (v: number) =>
   Math.abs(v) >= 100
@@ -51,59 +112,95 @@ export function SeasonDateTrend({
         No dated readings for these filters.
       </p>
     )
+  const data = points.map((p) => ({ ...p, t: dateMs(p.date) }))
+  const first = data[0].t
+  const last = data[data.length - 1].t
+  const years = [...new Set(points.map((p) => p.date.slice(0, 4)))]
+  const rangeName = keepOutliers
+    ? "Range (min – max)"
+    : "Range (min – max), outliers excluded"
+  const iqrName = "Interquartile range (middle 50% of plots)"
   return (
     <div className="space-y-2" data-testid="season-date-trend">
       <ResponsiveContainer width="100%" height={420}>
         <ComposedChart
-          data={points}
-          margin={{ top: 5, right: 20, bottom: 25, left: 10 }}
+          data={data}
+          margin={{ top: 8, right: 24, bottom: 28, left: 12 }}
         >
-          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+          <CartesianGrid
+            vertical={false}
+            stroke="var(--border)"
+            strokeDasharray="2 4"
+          />
           <XAxis
-            dataKey="date"
+            dataKey="t"
+            type="number"
+            scale="time"
+            domain={[first, last]}
+            ticks={dateTicks(first, last)}
+            tickFormatter={tickDate}
+            padding={{ left: 10, right: 10 }}
             tick={{ fontSize: 11 }}
             label={{
-              value: "Flight date",
+              value: `Flight date${years.length === 1 ? ` (${years[0]})` : ""}`,
               position: "insideBottom",
-              offset: -15,
+              offset: -18,
+              fontSize: 12,
             }}
           />
           <YAxis
             tick={{ fontSize: 11 }}
             label={{
-              value: valueLabel,
+              value: compactAxisLabel(valueLabel),
               angle: -90,
               position: "insideLeft",
               offset: 10,
+              fontSize: 12,
+              style: { textAnchor: "middle" },
             }}
           />
           <Tooltip
             {...chartTooltip}
+            labelFormatter={(t) =>
+              new Date(Number(t)).toISOString().slice(0, 10)
+            }
             formatter={(v, name) =>
               Array.isArray(v)
                 ? [`${fmt(Number(v[0]))} – ${fmt(Number(v[1]))}`, String(name)]
                 : [fmt(Number(v)), String(name)]
             }
           />
-          <Legend verticalAlign="top" height={28} />
+          <Legend
+            verticalAlign="top"
+            height={30}
+            content={() => (
+              <SwatchLegend
+                entries={[
+                  { label: "Mean", kind: "line" },
+                  { label: iqrName, kind: "band", opacity: IQR_OPACITY },
+                  { label: rangeName, kind: "band", opacity: RANGE_OPACITY },
+                ]}
+              />
+            )}
+          />
           <Area
             dataKey="range"
-            name={
-              keepOutliers
-                ? "All plots (min – max)"
-                : "Plots, outliers left out (min – max)"
-            }
-            stroke="none"
+            name={rangeName}
+            stroke="var(--primary)"
+            strokeOpacity={0.45}
+            strokeWidth={0.75}
             fill="var(--primary)"
-            fillOpacity={0.12}
+            fillOpacity={RANGE_OPACITY}
             isAnimationActive={false}
           />
           <Area
             dataKey="iqr"
-            name="Middle half of plots"
-            stroke="none"
+            name={iqrName}
+            stroke="var(--primary)"
+            strokeOpacity={0.45}
+            strokeWidth={0.75}
             fill="var(--primary)"
-            fillOpacity={0.28}
+            fillOpacity={IQR_OPACITY}
             isAnimationActive={false}
           />
           <Line

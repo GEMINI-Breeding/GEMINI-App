@@ -14,6 +14,7 @@ import {
   YAxis,
 } from "recharts"
 import type { TraitRecordOutput } from "@/client"
+import { FigureFrame } from "@/components/Common/FigureFrame"
 import { MultiSelectFilter } from "@/components/Common/MultiSelectFilter"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { chartTooltip } from "@/lib/chartTheme"
+import { rowsToCsv } from "@/lib/figureExport"
 import { traitLabel } from "@/lib/traitName"
 import {
   fetchAnova,
@@ -94,6 +96,21 @@ export type ChartType =
   | "heritability"
   | "gge"
 type GroupBy = "none" | "experiment" | "season" | "site"
+
+/** Chart names as the chart picker shows them (also saved figures' names). */
+const CHART_TITLES: Record<ChartType, string> = {
+  "genotype-trend": "Genotypes through the season",
+  "date-trend": "Field through the season",
+  "season-table": "Season table",
+  histogram: "Histogram",
+  forest: "Genotype range",
+  "season-trend": "Season trend",
+  "site-trend": "Site trend",
+  spatial: "Field layout",
+  anova: "ANOVA",
+  heritability: "Heritability + BLUPs",
+  gge: "GGE biplot",
+}
 
 function extractUnique(
   records: TraitRecordOutput[],
@@ -558,73 +575,100 @@ export function TraitCharts({
         {filtered.length} of {allRecords.length} records
       </div>
 
-      {chartType === "genotype-trend" && (
-        <GenotypeTrends records={filtered} valueLabel={valueLabel} />
-      )}
-      {chartType === "date-trend" && (
-        <SeasonDateTrend records={filtered} valueLabel={valueLabel} />
-      )}
-      {chartType === "season-table" && (
-        <SeasonTable
-          records={filtered}
-          valueLabel={valueLabel}
-          fileName={`${traitName}-${[...filterExperiment, ...filterSeason, ...filterSite].join("-") || "all"}.csv`}
-        />
-      )}
-      {chartType === "histogram" && (
-        <Histogram
-          records={filtered}
-          groupBy={groupBy}
-          valueLabel={valueLabel}
-        />
-      )}
-      {chartType === "forest" && (
-        <ForestPlot
-          records={filtered}
-          groupBy={groupBy}
-          valueLabel={valueLabel}
-        />
-      )}
-      {chartType === "season-trend" && (
-        <SeasonTrend records={filtered} valueLabel={valueLabel} />
-      )}
-      {chartType === "site-trend" && (
-        <SiteTrend records={filtered} valueLabel={valueLabel} />
-      )}
-      {chartType === "spatial" && (
-        <SpatialChart
-          traitName={traitName}
-          experimentNames={[...filterExperiment]}
-          seasonNames={[...filterSeason]}
-          siteNames={[...filterSite]}
-          populations={[...filterPopulation]}
-          dates={[...new Set(filtered.map(recordDate).filter(Boolean))].sort()}
-        />
-      )}
-      {chartType === "anova" && (
-        <AnovaChart
-          traitName={traitName}
-          experimentNames={[...filterExperiment]}
-          seasonNames={[...filterSeason]}
-          siteNames={[...filterSite]}
-        />
-      )}
-      {chartType === "heritability" && (
-        <HeritabilityChart
-          traitName={traitName}
-          experimentNames={[...filterExperiment]}
-          seasonNames={[...filterSeason]}
-          siteNames={[...filterSite]}
-        />
-      )}
-      {chartType === "gge" && (
-        <GgeChart
-          traitName={traitName}
-          experimentNames={[...filterExperiment]}
-          seasonNames={[...filterSeason]}
-          siteNames={[...filterSite]}
-        />
-      )}
+      <FigureFrame
+        name={`${traitName} - ${CHART_TITLES[chartType]}${
+          filterExperiment.size ? ` - ${[...filterExperiment].join(", ")}` : ""
+        }${filterSite.size ? ` - ${[...filterSite].join(", ")}` : ""}`}
+        csv={() =>
+          rowsToCsv(
+            filtered.map((r) => ({
+              date: recordDate(r),
+              experiment: r.experiment_name,
+              season: r.season_name,
+              site: r.site_name,
+              population: (r as { population_name?: string }).population_name,
+              dataset: r.dataset_name,
+              plot: (r as { plot_number?: string | number }).plot_number,
+              row: (r as { plot_row_number?: number }).plot_row_number,
+              column: (r as { plot_column_number?: number }).plot_column_number,
+              genotype: pickGenotype(r),
+              trait: traitName,
+              value: r.trait_value,
+            })),
+          )
+        }
+        testId="trait-figure"
+      >
+        {chartType === "genotype-trend" && (
+          <GenotypeTrends records={filtered} valueLabel={valueLabel} />
+        )}
+        {chartType === "date-trend" && (
+          <SeasonDateTrend records={filtered} valueLabel={valueLabel} />
+        )}
+        {chartType === "season-table" && (
+          <SeasonTable
+            records={filtered}
+            valueLabel={valueLabel}
+            fileName={`${traitName}-${[...filterExperiment, ...filterSeason, ...filterSite].join("-") || "all"}.csv`}
+          />
+        )}
+        {chartType === "histogram" && (
+          <Histogram
+            records={filtered}
+            groupBy={groupBy}
+            valueLabel={valueLabel}
+          />
+        )}
+        {chartType === "forest" && (
+          <ForestPlot
+            records={filtered}
+            groupBy={groupBy}
+            valueLabel={valueLabel}
+          />
+        )}
+        {chartType === "season-trend" && (
+          <SeasonTrend records={filtered} valueLabel={valueLabel} />
+        )}
+        {chartType === "site-trend" && (
+          <SiteTrend records={filtered} valueLabel={valueLabel} />
+        )}
+        {chartType === "spatial" && (
+          <SpatialChart
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
+            dates={[
+              ...new Set(filtered.map(recordDate).filter(Boolean)),
+            ].sort()}
+          />
+        )}
+        {chartType === "anova" && (
+          <AnovaChart
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+          />
+        )}
+        {chartType === "heritability" && (
+          <HeritabilityChart
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+          />
+        )}
+        {chartType === "gge" && (
+          <GgeChart
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+          />
+        )}
+      </FigureFrame>
     </div>
   )
 }

@@ -13,11 +13,13 @@ import {
   SitesService,
   type TraitOutput,
 } from "@/client"
+import { FigureFrame } from "@/components/Common/FigureFrame"
 import { MultiSelectFilter } from "@/components/Common/MultiSelectFilter"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useTraitRecords } from "@/features/dashboard/hooks/useTraitData"
 import { pinWidget } from "@/features/dashboard/store"
 import { correlationSentence } from "@/features/dashboard/widgets/AnalysisWidget"
+import { rowsToCsv } from "@/lib/figureExport"
 import { traitLabel } from "@/lib/traitName"
 import { AggregationControl } from "../components/AggregationControl"
 import { CorrelationHeatmap } from "../components/CorrelationHeatmap"
@@ -417,10 +419,27 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
             </div>
           )}
           {corrResults && corrResults.matrix.status === "ok" && (
-            <CorrelationHeatmap
-              matrix={corrResults.matrix}
-              correlation={corrResults.correlation}
-            />
+            <FigureFrame
+              name="Trait correlations"
+              csv={() => {
+                const m = corrResults.correlation.pearson
+                if (!m) return ""
+                return rowsToCsv(
+                  m.trait_names.map((t, i) => ({
+                    trait: t,
+                    ...Object.fromEntries(
+                      m.trait_names.map((u, j) => [u, m.matrix[i][j]]),
+                    ),
+                  })),
+                )
+              }}
+              testId="mv-corr-figure"
+            >
+              <CorrelationHeatmap
+                matrix={corrResults.matrix}
+                correlation={corrResults.correlation}
+              />
+            </FigureFrame>
           )}
         </TabsContent>
 
@@ -482,7 +501,9 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
             </div>
           )}
           {pcaResult && pcaResult.status === "ok" && (
-            <PcaBiplot response={pcaResult} />
+            <FigureFrame name="PCA biplot" testId="mv-pca-figure">
+              <PcaBiplot response={pcaResult} />
+            </FigureFrame>
           )}
         </TabsContent>
 

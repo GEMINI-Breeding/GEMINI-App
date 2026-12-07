@@ -199,3 +199,53 @@ export function seasonCsv(table: ReturnType<typeof seasonTable>): string {
     )
   return `${lines.join("\n")}\n`
 }
+
+/** A value-axis label short enough to fit beside a chart: a long trait name's
+ *  inner parentheses (the model that made it) are dropped, the units kept.
+ *  "panicle count (Sorghum panicle detection) (count)" → "panicle count (count)". */
+export function compactAxisLabel(label: string, max = 32): string {
+  if (label.length <= max) return label
+  const units = /\s*\(([^()]*)\)\s*$/.exec(label)
+  const head = (units ? label.slice(0, units.index) : label)
+    .replace(/\s*\([^()]*\)/g, "")
+    .trim()
+  return units ? `${head} (${units[1]})` : head
+}
+
+const DAY = 86_400_000
+
+/** Milliseconds (UTC midnight) of a "YYYY-MM-DD" date. */
+export const dateMs = (d: string) => Date.parse(`${d.slice(0, 10)}T00:00:00Z`)
+
+/** "Jul 13" for an axis tick (UTC, so no date shifts by time zone). */
+export const tickDate = (ms: number) =>
+  new Date(ms).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  })
+
+/** Evenly spaced date ticks (every 1, 2 or 4 weeks, or by month) covering
+ *  [first, last] with at most about `most` ticks. */
+export function dateTicks(first: number, last: number, most = 9): number[] {
+  if (!(last > first)) return [first]
+  const days = (last - first) / DAY
+  for (const step of [1, 2, 7, 14, 28]) {
+    if (days / step <= most) {
+      const out: number[] = []
+      for (let t = first; t <= last + 1; t += step * DAY) out.push(t)
+      return out
+    }
+  }
+  // Long spans: the first of each month (every few months when longer).
+  const months: number[] = []
+  const d = new Date(first)
+  d.setUTCDate(1)
+  d.setUTCMonth(d.getUTCMonth() + 1)
+  while (d.getTime() <= last) {
+    months.push(d.getTime())
+    d.setUTCMonth(d.getUTCMonth() + 1)
+  }
+  const every = Math.max(1, Math.ceil(months.length / most))
+  return months.filter((_, i) => i % every === 0)
+}
