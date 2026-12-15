@@ -16,7 +16,7 @@ import * as XLSX from "xlsx"
 import { parseCSV } from "@/features/process/lib/csv"
 import type { ParsedSheet } from "./types"
 
-const SPREADSHEET_EXTS = new Set(["xlsx", "xls", "ods"])
+const SPREADSHEET_EXTS = new Set(["xlsx", "xlsm", "xls", "ods"])
 
 function fileExtension(name: string): string {
   return name.split(".").pop()?.toLowerCase() ?? ""

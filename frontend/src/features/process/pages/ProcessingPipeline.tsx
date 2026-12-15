@@ -187,6 +187,7 @@ type OdmPreset =
   | "High Quality"
   | "Ultra"
   | "Detailed map"
+  | "Plant height"
   | "Quick (boundaries + raw frames)"
   | "Custom"
 
@@ -210,6 +211,10 @@ const ODM_PRESETS: Record<OdmPreset, { label: string; desc: string }> = {
   "Detailed map": {
     label: "Detailed map",
     desc: "Fine map, light 3D — 1 cm/px orthophoto for plant counts and plot images; matching, point cloud and mesh kept light, no textured 3D model. Fits where Ultra runs out of memory.",
+  },
+  "Plant height": {
+    label: "Plant height",
+    desc: "For canopy height — a dense point cloud and a 2 cm surface model (DSM), which height is read from, with a 2 cm orthophoto. Needs some bare soil in or near each plot.",
   },
   "Quick (boundaries + raw frames)": {
     label: "Quick (boundaries + raw frames)",

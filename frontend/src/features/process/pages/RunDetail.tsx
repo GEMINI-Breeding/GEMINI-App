@@ -987,23 +987,26 @@ const RECONSTRUCTION_QUALITY = [
   "High Quality",
   "Ultra",
   "Detailed map",
+  "Plant height",
   "Quick (boundaries + raw frames)",
   "Custom",
 ] as const
 
 const QUALITY_HINTS: Record<(typeof RECONSTRUCTION_QUALITY)[number], string> = {
   Draft:
-    "Fastest, lowest quality — good for quick previews (5 cm/px, pc-quality lowest, feature-quality low).",
+    "Fastest, lowest quality — good for quick previews (5 cm/px, pc-quality lowest, feature-quality low). Canopy height: too rough to use.",
   Standard:
-    "Balanced speed and quality — recommended for most surveys (3 cm/px, pc-quality medium, feature-quality high).",
+    "Balanced speed and quality — recommended for most surveys (3 cm/px, pc-quality medium, feature-quality high). Good for: plot boundaries, canopy cover, temperature; canopy height is rough.",
   "High Quality":
-    "Slower but detailed — suitable for final deliverables (2 cm/px, pc-quality high, feature-quality ultra).",
+    "Slower but detailed — suitable for final deliverables (2 cm/px, pc-quality high, feature-quality ultra). Good for: counts of larger objects and canopy height.",
   Ultra:
-    "Maximum quality, very slow — use for critical analysis (1 cm/px, pc-quality ultra, feature-quality ultra).",
+    "Maximum quality, very slow — use for critical analysis (1 cm/px, pc-quality ultra, feature-quality ultra). Good for: small objects and canopy height, if memory allows.",
   "Detailed map":
-    "Fine map, light 3D — the orthophoto at 1 cm/px for plant counts and plot images; image matching, point cloud and mesh kept light, no textured 3D model, 5 cm surface model. Fits where Ultra runs out of memory.",
+    "Fine map, light 3D — the orthophoto at 1 cm/px for plant counts and plot images; image matching, point cloud and mesh kept light, no textured 3D model, 5 cm surface model. Fits where Ultra runs out of memory. Good for: counts of small objects; canopy height is rough.",
+  "Plant height":
+    "For canopy height — a dense point cloud and a 2 cm surface model (DSM), which height is read from (canopy top minus the bare soil in each plot), with a 2 cm orthophoto. Good for: canopy height, cover and counts of larger objects. Needs some bare soil in or near each plot.",
   "Quick (boundaries + raw frames)":
-    "Quick map for placing plot boundaries and picking raw frames per plot — 5 cm/px from the sparse reconstruction (no dense point cloud, so wind-blown plants do not smear it); fast. Use when the full orthomosaic falls apart in wind.",
+    "Quick map for placing plot boundaries and picking raw frames per plot — 5 cm/px from the sparse reconstruction (no dense point cloud, so wind-blown plants do not smear it); fast. Use when the full orthomosaic falls apart in wind. No canopy height.",
   Custom: "Use the textbox below to pass raw NodeODM CLI flags.",
 }
 

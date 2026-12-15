@@ -23,6 +23,7 @@ import {
   BORDER,
   readSheets,
 } from "@/features/process/components/FieldMapPicker"
+import { FIELD_DESIGN_ACCEPT } from "@/features/process/lib/designFile"
 import {
   designExtent,
   type FieldDesign,
@@ -143,7 +144,7 @@ function SheetView() {
           <span className="sr-only">Field map sheet</span>
           <input
             type="file"
-            accept=".xlsx,.xls,.xlsm,.csv"
+            accept={FIELD_DESIGN_ACCEPT}
             className="text-xs"
             data-testid="field-map-sheet-file"
             onChange={async (e) => {

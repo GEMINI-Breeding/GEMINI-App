@@ -3,7 +3,9 @@
  * labels rather than guessed: from the plots labeled on this run (by hand,
  * or pseudo-labels all confirmed), else from the model's own validation when
  * it was trained here. Shows where the number comes from and sets it in one
- * click (then "Use … in Analyze" recounts at it).
+ * click (then "Use … in Analyze" recounts at it). A model with neither (an
+ * uploaded model, say) gets a prompt to check a few plots instead, so the
+ * threshold is never a guess: the labels then choose it.
  */
 import { useQuery } from "@tanstack/react-query"
 
@@ -112,11 +114,14 @@ export function SuggestedThreshold({
   rows,
   threshold,
   onSet,
+  onCalibrate,
 }: {
   weightsPath?: string | null
   rows: { objectName: string; predictions: Prediction[] }[]
   threshold: number
   onSet: (t: number) => void
+  /** Open labeling on this run's detections, to check a few plots. */
+  onCalibrate?: () => void
 }) {
   const fromLabels = useLabeledPairs(rows)
   const trained = useTrainedThresholds(weightsPath)
@@ -125,7 +130,30 @@ export function SuggestedThreshold({
       ? fromLabels.data
       : null
   const t = lab?.countThreshold ?? trained.data?.count_threshold
-  if (t == null) return null
+  if (t == null) {
+    if (fromLabels.isLoading || trained.isLoading || !onCalibrate) return null
+    const have = fromLabels.data?.labeledObjects ?? 0
+    return (
+      <span
+        className="bg-muted/50 flex items-center gap-1.5 rounded px-2 py-0.5 text-xs"
+        title={`This model has no counting threshold chosen from labels. Check every object on a few plots (${MIN_OBJECTS} objects in all) and the threshold at which detections match your count is suggested here.`}
+        data-testid="calibrate-threshold"
+      >
+        No counting threshold yet
+        <span className="text-muted-foreground">
+          ({have} of {MIN_OBJECTS} objects checked)
+        </span>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-5 px-1.5 text-xs"
+          onClick={onCalibrate}
+        >
+          Check plots
+        </Button>
+      </span>
+    )
+  }
   const why = lab
     ? `Detections at ≥ ${t.toFixed(2)} match the ${lab.labeledObjects} objects you labeled on ${lab.images} plots (best F1 ${lab.f1.toFixed(2)} at ${lab.f1Threshold.toFixed(2)}).`
     : `Chosen when the model was trained: at ≥ ${t.toFixed(2)} its detections match the ${trained.data?.labeled_objects ?? ""} labeled objects it was checked on${

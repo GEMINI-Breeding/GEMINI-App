@@ -46,6 +46,7 @@ import {
   recountable,
   thresholdOf,
 } from "@/features/process/lib/recountThreshold"
+import { saveDetectionFigure } from "@/lib/detectionFigure"
 
 interface PlotResult {
   plot: string
@@ -364,6 +365,7 @@ export function InferenceJobView({
             rows={rows}
             threshold={threshold}
             onSet={setThreshold}
+            onCalibrate={() => setLabeling(true)}
           />
         )}
         {!classification && recountable(job) && (
@@ -550,6 +552,58 @@ export function InferenceJobView({
                   </p>
                   {!classification && (
                     <OverlayControls look={look} onChange={setLook} />
+                  )}
+                  {!classification && imageUrl && natural && (
+                    <span
+                      className="text-muted-foreground flex items-center gap-1 text-xs"
+                      data-testid="save-detection-figure"
+                    >
+                      Save figure
+                      {(["svg", "png"] as const).map((fmt) => (
+                        <Button
+                          key={fmt}
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-1.5 text-[11px] uppercase"
+                          title={`This plot image at full resolution with the boxes shown and a legend, as ${fmt.toUpperCase()}`}
+                          onClick={() => {
+                            const date =
+                              current.objectName?.match(
+                                /(\d{4}-\d{2}-\d{2})/,
+                              )?.[1] ?? ""
+                            const caption = [
+                              rows.length > 1
+                                ? `Plot ${plotLabel(current.plot)}`
+                                : current.plot,
+                              current.accession,
+                              date,
+                              modelName,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                            void saveDetectionFigure(
+                              imageUrl,
+                              {
+                                width: natural.w,
+                                height: natural.h,
+                                boxes: look.showBoxes
+                                  ? current.kept.filter(hasBox)
+                                  : [],
+                                colorOf: classColour,
+                                showLabels: look.showLabels,
+                                opacity: look.opacity,
+                                caption,
+                                threshold,
+                              },
+                              caption,
+                              fmt,
+                            )
+                          }}
+                        >
+                          {fmt}
+                        </Button>
+                      ))}
+                    </span>
                   )}
                   <span className="text-muted-foreground text-xs">
                     {idx + 1} / {ordered.length}

@@ -1794,6 +1794,7 @@ function LabelingSession({
           autoDone
           groups={groups}
           onGroup={answerGroup}
+          logKey={directory}
         />
       )}
 
@@ -1810,6 +1811,7 @@ function LabelingSession({
           autoDone
           groups={groups}
           onGroup={answerGroup}
+          logKey={directory}
         />
       )}
 
@@ -1822,6 +1824,7 @@ function LabelingSession({
           onDone={leaveVerify}
           groups={groups}
           onGroup={answerGroup}
+          logKey={directory}
         />
       )}
 

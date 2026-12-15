@@ -19,7 +19,10 @@ import { Button } from "@/components/ui/button"
 import { DEFAULT_BUCKET } from "@/features/files/lib/download"
 import { AssociationPanel } from "@/features/process/components/AssociationPanel"
 import { PlotImageGrid } from "@/features/process/components/PlotImageGrid"
-import { parseCSV } from "@/features/process/lib/csv"
+import {
+  FIELD_DESIGN_ACCEPT,
+  readDesignFile,
+} from "@/features/process/lib/designFile"
 import { readGroundFrames } from "@/features/process/lib/groundFrames"
 import {
   type AerialScope,
@@ -59,14 +62,14 @@ function DesignPicker({
       <label className="flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1">
         <input
           type="file"
-          accept=".csv,.txt"
+          accept={FIELD_DESIGN_ACCEPT}
           className="hidden"
           data-testid="ground-design-file"
           onChange={async (e) => {
             const f = e.target.files?.[0]
             e.target.value = ""
             if (!f) return
-            const { rows } = parseCSV(await f.text())
+            const { rows } = await readDesignFile(f)
             onPick({ name: f.name, rows })
           }}
         />

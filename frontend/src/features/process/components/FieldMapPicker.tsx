@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { FIELD_DESIGN_ACCEPT } from "@/features/process/lib/designFile"
 
 type Grid = string[][]
 type Cell = { r: number; c: number }
@@ -223,7 +224,7 @@ export function FieldMapPicker({
         </p>
         <Input
           type="file"
-          accept=".xlsx,.xlsm,.xls,.csv"
+          accept={FIELD_DESIGN_ACCEPT}
           data-testid="fieldmap-file"
           onChange={async (e) => {
             const f = e.target.files?.[0]
@@ -377,7 +378,7 @@ export function FieldMapPicker({
         <Label className="text-xs">Genotypes (optional)</Label>
         <Input
           type="file"
-          accept=".xlsx,.xlsm,.xls,.csv"
+          accept={FIELD_DESIGN_ACCEPT}
           className="h-8 max-w-64"
           data-testid="fieldmap-genotypes"
           onChange={async (e) => {

@@ -18,10 +18,17 @@
  * around each object in the close-up instead (drawn boxes are kept).
  */
 import { Check, SkipForward, Undo2, X } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { useAuthedBlobUrl } from "@/features/process/components/predictionView"
+import {
+  type AnswerKind,
+  answerLogCsv,
+  logAnswer,
+  readAnswerLog,
+  summarizeAnswers,
+} from "@/features/process/lib/answerLog"
 import {
   type Ann,
   type LabelledImage,
@@ -56,7 +63,11 @@ export function QuickVerify({
   onUndo,
   onDone,
   autoDone = false,
+  logKey,
 }: {
+  /** Label set the answers belong to: answer times are logged under it on
+   *  this computer (answerLog.ts; never uploaded). Without: no log. */
+  logKey?: string
   /** Open questions, in order. */
   queue: QueueItem[]
   /** Answers given in this session (newest last), for the count and undo. */
@@ -94,11 +105,48 @@ export function QuickVerify({
   const members = useMemo(() => [...asked, ...drawn], [asked, drawn])
   const many = members.length > 1
   const [chosen, setChosen] = useState<string[]>([])
+  // When the current question came on screen, for the answer-time log.
+  const shownAt = useRef(performance.now())
   // biome-ignore lint/correctness/useExhaustiveDependencies: per question
   useEffect(() => {
     setDrawn([])
     setChosen(group && asked.length > 1 ? suggestChoice(group) : [])
+    shownAt.current = performance.now()
   }, [groupKey])
+  const [times, setTimes] = useState(() =>
+    logKey ? summarizeAnswers(readAnswerLog(logKey)) : null,
+  )
+  const log = (kind: AnswerKind, n: number, drawnN?: number) => {
+    if (!logKey) return
+    logAnswer(logKey, {
+      kind,
+      ms: performance.now() - shownAt.current,
+      n,
+      ...(drawnN ? { drawn: drawnN } : {}),
+      image: item?.image,
+    })
+    shownAt.current = performance.now()
+    setTimes(summarizeAnswers(readAnswerLog(logKey)))
+  }
+  const onAnswerTimed = (q: QueueItem, yes: boolean) => {
+    log(yes ? "yes" : "no", 1)
+    onAnswer(q, yes)
+  }
+  const onUndoTimed = (last: Answer) => {
+    log("undo", last.items?.length ?? 1)
+    onUndo(last)
+  }
+  const downloadTimes = () => {
+    if (!logKey) return
+    const url = URL.createObjectURL(
+      new Blob([answerLogCsv(readAnswerLog(logKey))], { type: "text/csv" }),
+    )
+    const a = document.createElement("a")
+    a.href = url
+    a.download = "answer-times.csv"
+    a.click()
+    URL.revokeObjectURL(url)
+  }
   const draw = (box: Ann["box"]) => {
     if (!item) return
     const a: Ann = {
@@ -115,20 +163,25 @@ export function QuickVerify({
   }
   const toggle = (id: string) =>
     setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))
-  const confirm = (ids: string[]) =>
-    group &&
-    onGroup?.(
+  const confirm = (ids: string[]) => {
+    if (!group || !onGroup) return
+    const added = drawn.filter((d) => ids.includes(d.id))
+    log("group", group.items.length, added.length)
+    onGroup(
       group,
       ids.filter((id) => !drawn.some((d) => d.id === id)),
-      drawn.filter((d) => ids.includes(d.id)),
+      added,
     )
-  const skip = () =>
-    group &&
+  }
+  const skip = () => {
+    if (!group) return
+    log("skip", group.items.length)
     setSkipped((s) => {
       const n = new Set(s)
       for (const i of group.items) n.add(i.ann.id)
       return n
     })
+  }
 
   const done = answeredCount(answered)
   const total = done + queue.length
@@ -155,21 +208,21 @@ export function QuickVerify({
           (k === "z" || e.key === "Backspace" || e.key === "ArrowLeft") &&
           answered.length
         )
-          onUndo(answered[answered.length - 1])
+          onUndoTimed(answered[answered.length - 1])
         else if (e.key === "Escape") onDone()
         else return
         e.preventDefault()
         return
       }
       if (item && (k === "y" || e.key === "ArrowRight" || e.key === "Enter"))
-        onAnswer(item, true)
-      else if (item && k === "n") onAnswer(item, false)
+        onAnswerTimed(item, true)
+      else if (item && k === "n") onAnswerTimed(item, false)
       else if (item && k === "s") skip()
       else if (
         (k === "z" || e.key === "Backspace" || e.key === "ArrowLeft") &&
         answered.length
       )
-        onUndo(answered[answered.length - 1])
+        onUndoTimed(answered[answered.length - 1])
       else if (e.key === "Escape") onDone()
       else return
       e.preventDefault()
@@ -188,6 +241,18 @@ export function QuickVerify({
           {yes} yes · {answered.length - yes} no
           {skipped.size ? ` · ${skipped.size} skipped` : ""}
         </span>
+        {times?.medianSec != null && (
+          <button
+            type="button"
+            className="text-muted-foreground underline-offset-2 hover:underline"
+            onClick={downloadTimes}
+            title="Answer times are kept on this computer only. Click to download them as CSV."
+            data-testid="verify-times"
+          >
+            {times.medianSec.toFixed(1)} s per answer ·{" "}
+            {times.activeMin.toFixed(1)} min in all
+          </button>
+        )}
         <div className="bg-secondary h-1.5 min-w-32 flex-1 overflow-hidden rounded-full">
           <div
             className="bg-primary h-full"
@@ -284,7 +349,7 @@ export function QuickVerify({
                 <>
                   <Button
                     className="h-10 min-w-28"
-                    onClick={() => onAnswer(item, true)}
+                    onClick={() => onAnswerTimed(item, true)}
                     data-testid="verify-yes"
                   >
                     <Check className="mr-1 h-4 w-4" /> Yes <Kbd>Y</Kbd>
@@ -292,7 +357,7 @@ export function QuickVerify({
                   <Button
                     variant="destructive"
                     className="h-10 min-w-28"
-                    onClick={() => onAnswer(item, false)}
+                    onClick={() => onAnswerTimed(item, false)}
                     data-testid="verify-no"
                   >
                     <X className="mr-1 h-4 w-4" /> No <Kbd>N</Kbd>
@@ -306,7 +371,7 @@ export function QuickVerify({
                 variant="ghost"
                 className="h-10"
                 disabled={!answered.length}
-                onClick={() => onUndo(answered[answered.length - 1])}
+                onClick={() => onUndoTimed(answered[answered.length - 1])}
               >
                 <Undo2 className="mr-1 h-4 w-4" /> Back <Kbd>←</Kbd>
               </Button>

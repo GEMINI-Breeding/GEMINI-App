@@ -71,6 +71,9 @@ The scope is the six path parts of the upload:
   with a light reconstruction (fewer image features, light point cloud and
   mesh, no textured 3D model, 5 cm DSM): use it for fine detail on large
   flights, where `Ultra` runs out of memory.
+  `Plant height` builds a dense point cloud and a 2 cm DSM: use it when canopy
+  height is wanted (height is canopy top minus bare soil in each plot, so it
+  needs some soil in view); `Quick` and `Draft` heights are too rough.
 - `dataset_short_ids`: restrict to given upload batches (8-character ids).
 - `custom_options`: raw ODM options as text.
 
