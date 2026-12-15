@@ -49,6 +49,8 @@ export interface Answer {
    *  (undo puts it back). */
   items?: QueueItem[]
   before?: LabelledImage
+  /** A grid page's answer (GridVerify): the items that were yes. */
+  yesIds?: string[]
 }
 
 const answeredCount = (a: Answer[]) =>

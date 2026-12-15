@@ -46,6 +46,7 @@ import { toast } from "sonner"
 import { type JobOutput, JobsService, PlotGeometryService } from "@/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { GridVerify } from "@/features/process/components/GridVerify"
 import { LabelAcrossDates } from "@/features/process/components/LabelAcrossDates"
 import { LabelingWorker } from "@/features/process/components/LabelingWorker"
 import {
@@ -75,10 +76,16 @@ import {
   toCoco,
 } from "@/features/process/lib/labelSet"
 import {
+  bandRate,
   DEFAULT_PSEUDO,
   decide,
   decideGroup,
+  decideMany,
   evenly,
+  GRID_MIN,
+  GRID_NO_BELOW,
+  GRID_YES_AT,
+  gridBands,
   type PseudoOptions,
   pseudoLabelImage,
   pseudoLabelSet,
@@ -1074,6 +1081,58 @@ function LabelingSession({
     },
     [set, save],
   )
+  // A grid page answered at once (GridVerify); undo puts the image back.
+  const answerPage = useCallback(
+    (ids: string[], yes: Set<string>) => {
+      const before = set.images[image]
+      if (!before) return
+      const items = ids
+        .map((id) => before.annotations.find((a) => a.id === id))
+        .filter((a): a is Ann => Boolean(a))
+        .map((ann) => ({ image, ann }))
+      const next = decideMany(set, image, ids, yes)
+      setSet(next)
+      unsaved.current = 0
+      save.mutate(next)
+      setAnswered((a) => [
+        ...a,
+        {
+          item: items[0],
+          yes: yes.size > 0,
+          items,
+          before,
+          yesIds: [...yes],
+        },
+      ])
+    },
+    [set, image, save],
+  )
+  // Grids the person chose to answer one by one instead, per plot and band.
+  const [gridOff, setGridOff] = useState<Set<string>>(new Set())
+  const bands = useMemo(
+    () => (asking ? gridBands(set, image) : { likelyYes: [], likelyNo: [] }),
+    [asking, set, image],
+  )
+  const bandAnswers = useMemo(
+    () =>
+      answered.flatMap((a) =>
+        a.yesIds
+          ? (a.items ?? []).map((i) => ({
+              yes: a.yesIds?.includes(i.ann.id) ?? false,
+              confidence: i.ann.confidence,
+            }))
+          : a.items
+            ? []
+            : [{ yes: a.yes, confidence: a.item.ann.confidence }],
+      ),
+    [answered],
+  )
+  const grid: "yes" | "no" | null =
+    bands.likelyYes.length >= GRID_MIN && !gridOff.has(`${image}|yes`)
+      ? "yes"
+      : bands.likelyNo.length >= GRID_MIN && !gridOff.has(`${image}|no`)
+        ? "no"
+        : null
   const unanswer = useCallback((last: Answer) => {
     setSet((s) =>
       last.before
@@ -1783,7 +1842,30 @@ function LabelingSession({
         </div>
       )}
 
-      {asking && seededImage === image && (
+      {asking && seededImage === image && grid && (
+        <GridVerify
+          key={`${image}|${grid}`}
+          image={image}
+          width={img?.width || natural?.[0] || 0}
+          height={img?.height || natural?.[1] || 0}
+          items={grid === "yes" ? bands.likelyYes : bands.likelyNo}
+          defaultYes={grid === "yes"}
+          cls={activeClass}
+          rate={bandRate(bandAnswers, (c) =>
+            grid === "yes" ? c >= GRID_YES_AT : c < GRID_NO_BELOW,
+          )}
+          onConfirm={answerPage}
+          onUndo={(() => {
+            const mine = answered.filter((x) => x.item.image === image)
+            const last = mine[mine.length - 1]
+            return last ? () => unanswer(last) : undefined
+          })()}
+          onSkip={() => setGridOff((g) => new Set(g).add(`${image}|${grid}`))}
+          logKey={directory}
+        />
+      )}
+
+      {asking && seededImage === image && !grid && (
         <QuickVerify
           key={image}
           queue={plotQueue}

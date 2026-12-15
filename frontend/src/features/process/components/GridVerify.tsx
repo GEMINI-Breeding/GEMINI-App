@@ -1,0 +1,232 @@
+/**
+ * GridVerify — many proposals at once, as tiles already marked with the
+ * likely answer: the person clicks only the tiles that are wrong and
+ * confirms the page (Enter). Used while validating a plot for the
+ * proposals the model is sure of (marked yes) and the ones it is nearly
+ * sure are not the object (marked no); see pseudoLabels.gridBands.
+ *
+ * Every tile is still seen by the person, so a plot validated this way is
+ * as fully checked as one answered question by question, at a fraction of
+ * the clicks. Each page counts as one answer plus one per tile changed, and
+ * its time goes to the local answer-time log (answerLog.ts).
+ */
+import { Check, SkipForward, Undo2, X } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+
+import { Button } from "@/components/ui/button"
+import { useAuthedBlobUrl } from "@/features/process/components/predictionView"
+import { logAnswer } from "@/features/process/lib/answerLog"
+import type { QueueItem } from "@/features/process/lib/pseudoLabels"
+
+const TILE = 92
+export const PAGE = 40
+
+export function GridVerify({
+  image,
+  width,
+  height,
+  items,
+  defaultYes,
+  cls,
+  rate,
+  onConfirm,
+  onSkip,
+  onUndo,
+  logKey,
+}: {
+  /** Take back the last answer on this plot (a page or a question). */
+  onUndo?: () => void
+  image: string
+  /** The image's size in pixels (tiles are cut from it). */
+  width: number
+  height: number
+  items: QueueItem[]
+  /** Tiles start as yes (likely objects) or as no (likely not). */
+  defaultYes: boolean
+  cls: string
+  /** Answers so far in this band (header: is it as sure as it looks?). */
+  rate?: { yes: number; n: number }
+  /** One page answered: the ids shown and the ones that are the object. */
+  onConfirm: (ids: string[], yes: Set<string>) => void
+  /** Ask these one by one instead. */
+  onSkip: () => void
+  logKey?: string
+}) {
+  const page = useMemo(() => items.slice(0, PAGE), [items])
+  const key = page.map((p) => p.ann.id).join(",")
+  const [flipped, setFlipped] = useState<Set<string>>(new Set())
+  const shownAt = useRef(performance.now())
+  // biome-ignore lint/correctness/useExhaustiveDependencies: per page
+  useEffect(() => {
+    setFlipped(new Set())
+    shownAt.current = performance.now()
+  }, [key])
+  const url = useAuthedBlobUrl(`gemini/${image}`)
+  const isYes = (id: string) => defaultYes !== flipped.has(id)
+  const toggle = (id: string) =>
+    setFlipped((f) => {
+      const n = new Set(f)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  const confirm = () => {
+    const ids = page.map((p) => p.ann.id)
+    const yes = new Set(ids.filter(isYes))
+    if (logKey)
+      logAnswer(logKey, {
+        kind: "group",
+        ms: performance.now() - shownAt.current,
+        n: ids.length,
+        drawn: 0,
+        image,
+      })
+    onConfirm(ids, yes)
+  }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === "Enter") {
+        e.preventDefault()
+        confirm()
+      } else if (onUndo && (e.key === "Backspace" || e.key === "ArrowLeft")) {
+        e.preventDefault()
+        onUndo()
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  })
+
+  const changed = flipped.size
+  const yesN = page.filter((p) => isYes(p.ann.id)).length
+  return (
+    <div className="space-y-3" data-testid="grid-verify">
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <span className="font-medium">
+          {defaultYes ? `Likely ${cls}s` : `Likely not ${cls}s`} · {page.length}{" "}
+          of {items.length}
+        </span>
+        <span className="text-muted-foreground">
+          {defaultYes
+            ? "All marked yes: click any that is not one."
+            : "All marked no: click any that is one."}{" "}
+          Least sure first.
+          {rate && rate.n >= 5
+            ? ` So far in this band: ${rate.yes} of ${rate.n} were yes.`
+            : ""}
+        </span>
+        <div className="ml-auto flex gap-2">
+          <Button
+            size="sm"
+            className="h-7"
+            onClick={confirm}
+            data-testid="grid-confirm"
+          >
+            <Check className="mr-1 h-3.5 w-3.5" />
+            Confirm {yesN} yes · {page.length - yesN} no
+            {changed ? ` (${changed} changed)` : ""}
+            <kbd className="bg-background/30 ml-1.5 rounded border px-1 font-mono text-[10px]">
+              Enter
+            </kbd>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7"
+            onClick={onSkip}
+            data-testid="grid-skip"
+          >
+            <SkipForward className="mr-1 h-3.5 w-3.5" /> One by one
+          </Button>
+          {onUndo && (
+            <Button size="sm" variant="ghost" className="h-7" onClick={onUndo}>
+              <Undo2 className="mr-1 h-3.5 w-3.5" /> Back
+            </Button>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {page.map((p) => (
+          <Tile
+            key={p.ann.id}
+            url={url}
+            width={width}
+            height={height}
+            box={p.ann.box}
+            confidence={p.ann.confidence}
+            yes={isYes(p.ann.id)}
+            onClick={() => toggle(p.ann.id)}
+          />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** One proposal: the box at the center of a square with three times its
+ *  size of surroundings (at least 40 image pixels); green when yes, dimmed
+ *  and crossed when no. */
+function Tile({
+  url,
+  width,
+  height,
+  box,
+  confidence,
+  yes,
+  onClick,
+}: {
+  url: string | null
+  width: number
+  height: number
+  box: [number, number, number, number]
+  confidence?: number
+  yes: boolean
+  onClick: () => void
+}) {
+  const bw = box[2] - box[0]
+  const bh = box[3] - box[1]
+  const side = Math.max(40, 3 * Math.max(bw, bh))
+  const s = TILE / side
+  const cx = (box[0] + box[2]) / 2
+  const cy = (box[1] + box[3]) / 2
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={`Confidence ${Math.round((confidence ?? 0) * 100)} % · click to change`}
+      className={`relative overflow-hidden rounded border-2 ${
+        yes ? "border-green-500" : "border-red-500 opacity-50"
+      }`}
+      style={{
+        width: TILE,
+        height: TILE,
+        backgroundColor: "#111",
+        backgroundImage: url ? `url(${url})` : undefined,
+        backgroundSize: `${width * s}px ${height * s}px`,
+        backgroundPosition: `${-(cx - side / 2) * s}px ${-(cy - side / 2) * s}px`,
+        backgroundRepeat: "no-repeat",
+      }}
+      data-testid="grid-tile"
+      data-yes={yes}
+    >
+      <span
+        className={`pointer-events-none absolute border ${yes ? "border-green-400" : "border-red-400"}`}
+        style={{
+          left: TILE / 2 - (bw * s) / 2 - 2,
+          top: TILE / 2 - (bh * s) / 2 - 2,
+          width: bw * s + 4,
+          height: bh * s + 4,
+        }}
+      />
+      {!yes && (
+        <X className="absolute right-0.5 top-0.5 h-4 w-4 text-red-500" />
+      )}
+      <span className="absolute bottom-0 left-0 bg-black/60 px-1 text-[9px] text-white">
+        {Math.round((confidence ?? 0) * 100)}
+      </span>
+    </button>
+  )
+}

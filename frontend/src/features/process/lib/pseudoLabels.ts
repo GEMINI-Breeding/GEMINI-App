@@ -582,3 +582,71 @@ export function suggestNext(all: DateChoice[]): DateChoice | null {
     Math.min(...done.map((x) => Math.abs(day(x) - day(d))))
   return [...open].sort((a, b) => gap(b) - gap(a))[0]
 }
+
+/** Grid bands (validating a plot): proposals the model is sure of are shown
+ *  together as tiles marked yes, the ones it is nearly sure are not as tiles
+ *  marked no, and the person clicks only the tiles that are wrong. In
+ *  between stays one question at a time. Proposals that overlap another box
+ *  stay out of the grids (asked as a group: "the same one or another?").
+ *  On 2026 cowpea flowers, a refined model's proposals at 0.5 or more were
+ *  all yeses on plots it had not learned from (97 of 97), and below 0.3
+ *  almost all were no. */
+export const GRID_YES_AT = 0.5
+export const GRID_NO_BELOW = 0.3
+/** Fewer tiles than this: plain questions are as quick. */
+export const GRID_MIN = 6
+
+export interface GridBands {
+  likelyYes: QueueItem[]
+  likelyNo: QueueItem[]
+}
+
+export function gridBands(
+  set: LabelSet,
+  image: string,
+  o: { yesAt?: number; noBelow?: number } = {},
+): GridBands {
+  const yesAt = o.yesAt ?? GRID_YES_AT
+  const noBelow = o.noBelow ?? GRID_NO_BELOW
+  const img = set.images[image]
+  if (!img) return { likelyYes: [], likelyNo: [] }
+  const all = img.annotations
+  const alone = (a: Ann) =>
+    !all.some((b) => b.id !== a.id && overlapOf(a.box, b.box) >= SAME_OVERLAP)
+  const open = all.filter((a) => a.status === "proposed" && alone(a))
+  // Least sure first: the tiles worth a look come before the easy ones.
+  const asc = (x: Ann, y: Ann) => (x.confidence ?? 0) - (y.confidence ?? 0)
+  return {
+    likelyYes: open
+      .filter((a) => (a.confidence ?? 0) >= yesAt)
+      .sort(asc)
+      .map((ann) => ({ image, ann })),
+    likelyNo: open
+      .filter((a) => (a.confidence ?? 0) < noBelow)
+      .sort((x, y) => -asc(x, y))
+      .map((ann) => ({ image, ann })),
+  }
+}
+
+/** A grid page's answers in one step: `yes` kept (confirmed), the other
+ *  `ids` dropped and remembered as not the object. */
+export function decideMany(
+  set: LabelSet,
+  image: string,
+  ids: string[],
+  yes: Set<string>,
+): LabelSet {
+  let next = set
+  for (const id of ids) next = decide(next, image, id, yes.has(id))
+  return next
+}
+
+/** Share of yes among answered proposals at or above / below a confidence,
+ *  for the grid's header (is the band still as sure as it looks?). */
+export function bandRate(
+  answers: { yes: boolean; confidence?: number }[],
+  test: (c: number) => boolean,
+): { yes: number; n: number } {
+  const inBand = answers.filter((a) => test(a.confidence ?? 0))
+  return { yes: inBand.filter((a) => a.yes).length, n: inBand.length }
+}
