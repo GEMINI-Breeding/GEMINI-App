@@ -79,7 +79,8 @@ export const jobConf = (j: JobOutput): number => {
 }
 
 /** A job over a run's plot images whose detections are kept with the run
- *  (not one image, not a test set or a trial written elsewhere). */
+ *  (not one image, not a test set or a trial written elsewhere, not a
+ *  model check over validated plots: modelCheck.ts). */
 export const isPlotJob = (j: JobOutput): boolean => {
   const p = paramsOf(j)
   return (
@@ -88,7 +89,8 @@ export const isPlotJob = (j: JobOutput): boolean => {
     typeof p.output_predictions_path === "string" &&
     p.output_predictions_path.startsWith("Processed/") &&
     p.task_type !== "classification" &&
-    !p.recount
+    !p.recount &&
+    !p.model_check
   )
 }
 

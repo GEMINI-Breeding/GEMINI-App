@@ -62,6 +62,13 @@ import {
   shouldRotate,
   useFillHeight,
 } from "@/features/process/components/ZoomableOverlay"
+import {
+  addCutAnswers,
+  type CutAnswer,
+  learnCuts,
+  readCutAnswers,
+  restNoAllowed,
+} from "@/features/process/lib/gridCuts"
 import type { InferenceModel } from "@/features/process/lib/inferenceModels"
 import { useUploadedWeights } from "@/features/process/lib/knownModels"
 import {
@@ -83,10 +90,7 @@ import {
   decideMany,
   evenly,
   GRID_MIN,
-  GRID_NO_BELOW,
-  GRID_YES_AT,
   gridBands,
-  MID_YES_AT,
   type PseudoOptions,
   pseudoLabelImage,
   pseudoLabelSet,
@@ -209,6 +213,9 @@ interface WorkspaceProps {
   initialSet?: string
   /** Start with the set's open questions, or with the missed check. */
   startWith?: "verify" | "missed" | "validate" | "review"
+  /** Where the proposals come from (a job id): the grid's learned cuts are
+   *  kept per set and source, since each model's confidences differ. */
+  sourceKey?: string
 }
 
 // Box colors when a set has one object: chosen to stand out against green
@@ -349,6 +356,7 @@ function LabelingSession({
   autoPseudo,
   trainSignal,
   startWith,
+  sourceKey,
   setName,
   setNames,
   onSetName,
@@ -467,6 +475,17 @@ function LabelingSession({
     ids: string[]
   } | null>(null)
   const [answered, setAnswered] = useState<Answer[]>([])
+  // The grid's cuts, learned from this person's answers on these proposals.
+  const cutsKey = `${directory}|${sourceKey ?? ""}`
+  const [cutAnswers, setCutAnswers] = useState<CutAnswer[]>(() =>
+    readCutAnswers(cutsKey),
+  )
+  const cuts = useMemo(() => learnCuts(cutAnswers), [cutAnswers])
+  const noteAnswers = useCallback(
+    (add: CutAnswer[]) =>
+      setCutAnswers((prev) => addCutAnswers(cutsKey, prev, add)),
+    [cutsKey],
+  )
   const [pseudoOpen, setPseudoOpen] = useState(false)
   const [pseudoOpts, setPseudoOpts] = useState<PseudoOptions>(DEFAULT_PSEUDO)
   const [newClass, setNewClass] = useState("")
@@ -1056,8 +1075,10 @@ function LabelingSession({
         return next
       })
       setAnswered((a) => [...a, { item, yes }])
+      if (typeof item.ann.confidence === "number")
+        noteAnswers([{ id: item.ann.id, c: item.ann.confidence, yes }])
     },
-    [save],
+    [save, noteAnswers],
   )
   // Overlapping boxes answered together; undo puts the image back.
   const answerGroup = useCallback(
@@ -1092,6 +1113,15 @@ function LabelingSession({
         .filter((a): a is Ann => Boolean(a))
         .map((ann) => ({ image, ann }))
       const next = decideMany(set, image, ids, yes)
+      noteAnswers(
+        items
+          .filter((i) => typeof i.ann.confidence === "number")
+          .map((i) => ({
+            id: i.ann.id,
+            c: i.ann.confidence as number,
+            yes: yes.has(i.ann.id),
+          })),
+      )
       setSet(next)
       unsaved.current = 0
       save.mutate(next)
@@ -1106,16 +1136,19 @@ function LabelingSession({
         },
       ])
     },
-    [set, image, save],
+    [set, image, save, noteAnswers],
   )
   // Grids the person chose to answer one by one instead, per plot and band.
   const [gridOff, setGridOff] = useState<Set<string>>(new Set())
   const bands = useMemo(
     () =>
       asking
-        ? gridBands(set, image)
+        ? gridBands(set, image, {
+            yesAt: cuts.yesAt,
+            noBelow: cuts.noBelow,
+          })
         : { likelyYes: [], unsure: [], likelyNo: [] },
-    [asking, set, image],
+    [asking, set, image, cuts.yesAt, cuts.noBelow],
   )
   const bandAnswers = useMemo(
     () =>
@@ -1865,15 +1898,17 @@ function LabelingSession({
                 ? bands.unsure
                 : bands.likelyNo
           }
-          defaultYes={grid === "mid" ? { from: MID_YES_AT } : grid === "yes"}
+          defaultYes={grid === "mid" ? { from: cuts.midYesAt } : grid === "yes"}
           cls={activeClass}
           rate={bandRate(bandAnswers, (c) =>
             grid === "yes"
-              ? c >= GRID_YES_AT
+              ? c >= cuts.yesAt
               : grid === "mid"
-                ? c >= GRID_NO_BELOW && c < GRID_YES_AT
-                : c < GRID_NO_BELOW,
+                ? c >= cuts.noBelow && c < cuts.yesAt
+                : c < cuts.noBelow,
           )}
+          cuts={cuts}
+          restNo={grid === "no" && restNoAllowed(cuts)}
           onConfirm={answerPage}
           onUndo={(() => {
             const mine = answered.filter((x) => x.item.image === image)

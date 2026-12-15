@@ -42,6 +42,8 @@ export interface Lineage {
   } | null
   classes?: string[]
   label_sets?: string[]
+  /** The COCO file it was trained from (its training images). */
+  coco_path?: string
   objects?: number
   images_train?: number
   images_val?: number

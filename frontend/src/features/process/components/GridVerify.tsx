@@ -20,6 +20,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { useAuthedBlobUrl } from "@/features/process/components/predictionView"
 import { logAnswer } from "@/features/process/lib/answerLog"
+import type { GridCuts } from "@/features/process/lib/gridCuts"
 import type { QueueItem } from "@/features/process/lib/pseudoLabels"
 
 /** Tile sizes in screen pixels; medium (92) shows 40 tiles a page. */
@@ -59,7 +60,14 @@ export function GridVerify({
   onSkip,
   onUndo,
   logKey,
+  cuts,
+  restNo,
 }: {
+  /** The cuts in use (learned from the person's answers once enough). */
+  cuts?: GridCuts
+  /** Offer "all the rest are no" (likely-no band, when the person's answers
+   *  there were almost all no). */
+  restNo?: boolean
   /** Take back the last answer on this plot (a page or a question). */
   onUndo?: () => void
   image: string
@@ -115,9 +123,10 @@ export function GridVerify({
       else n.add(id)
       return n
     })
-  const confirm = () => {
-    const ids = page.map((p) => p.ann.id)
-    const yes = new Set(ids.filter(isYes))
+  /** This page as marked; with `rest`, every tile after it too, as no. */
+  const confirm = (rest = false) => {
+    const ids = (rest ? items : page).map((p) => p.ann.id)
+    const yes = new Set(page.map((p) => p.ann.id).filter(isYes))
     if (logKey)
       logAnswer(logKey, {
         kind: "group",
@@ -128,6 +137,7 @@ export function GridVerify({
       })
     onConfirm(ids, yes)
   }
+  const left = items.length - page.length
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
@@ -175,6 +185,20 @@ export function GridVerify({
           {rate && rate.n >= 5
             ? ` So far in this band: ${rate.yes} of ${rate.n} were yes.`
             : ""}
+          {cuts && (
+            <span
+              className="ml-1"
+              title={
+                cuts.n
+                  ? "Bands follow your answers on these proposals: yes where at least 9 in 10 were yes, no where at most 1 in 10 were"
+                  : "Starting bands; they follow your answers after 30"
+              }
+            >
+              Bands: yes from {cuts.yesAt > 1 ? "–" : cuts.yesAt.toFixed(2)}, no
+              below {cuts.noBelow.toFixed(2)}
+              {cuts.n ? ` (from your ${cuts.n} answers)` : " (starting)"}.
+            </span>
+          )}
         </span>
         <div className="ml-auto flex gap-2">
           <div
@@ -202,7 +226,7 @@ export function GridVerify({
           <Button
             size="sm"
             className="h-7"
-            onClick={confirm}
+            onClick={() => confirm()}
             data-testid="grid-confirm"
           >
             <Check className="mr-1 h-3.5 w-3.5" />
@@ -212,6 +236,18 @@ export function GridVerify({
               Enter
             </kbd>
           </Button>
+          {restNo && left > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7"
+              onClick={() => confirm(true)}
+              title="This page as marked, and every tile after it as no without showing it. For training sets; plots held out for testing should be seen whole."
+              data-testid="grid-rest-no"
+            >
+              This page, and the {left} left as no
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"

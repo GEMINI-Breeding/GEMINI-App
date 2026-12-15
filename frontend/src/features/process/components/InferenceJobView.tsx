@@ -322,6 +322,7 @@ export function InferenceJobView({
           trainSignal={trainSignal}
           initialSet={initialSet}
           startWith={startWith}
+          sourceKey={String(job.id)}
         />
       </div>
     )

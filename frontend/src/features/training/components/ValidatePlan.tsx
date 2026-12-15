@@ -67,6 +67,7 @@ import {
   sampleSize,
   type ValidationMethod,
 } from "../lib/validate"
+import { ModelCheck } from "./ModelCheck"
 
 const fmt = (d: string) => {
   const t = new Date(`${d}T12:00:00`)
@@ -705,6 +706,24 @@ export function ValidatePlan({
           </div>
         </div>
       )}
+      {rows.map((row) => (
+        <ModelCheck
+          key={`check:${row.object}`}
+          object={row.object}
+          setName={row.set}
+          planModel={row.plan.model}
+          entries={entries}
+          families={families.filter((f) => scopeKey(f) === expKey)}
+          cols={cols.map((c) => ({
+            date: c.date,
+            base: c.base,
+            imagesPrefix: c.imagesPrefix,
+            jobs: c.jobs,
+            experimentId: c.run.uploadScope?.experimentId,
+          }))}
+          onUse={(k) => setObject(row.object, { model: k })}
+        />
+      ))}
       <p className="text-muted-foreground text-xs">
         Validating opens the date's plots one at a time: yes, no or not sure on
         each proposal, then the whole plot, where you keep any not-sure ones

@@ -1,0 +1,211 @@
+/**
+ * Model check on fresh plots: how well a model counts on validated plots it
+ * was not trained on, and whether a newer model is really better.
+ *
+ * Validating a date already runs the plan's model over a sample of plots
+ * (proposals at 0.05) and ends with each plot's hand count, so every plot
+ * validated after a model was trained is a free test of that model. Three
+ * things come out of that:
+ *
+ *   Threshold (spot check)  the count threshold that best matches the hand
+ *                           counts on the fresh plots. Training picks its
+ *                           threshold on a few validation tiles, and in
+ *                           replays that threshold swung from 0.05 to 0.74
+ *                           while the counts tracked the hand counts
+ *                           (r 0.95–1.0): the threshold, not the model, made
+ *                           most of the count error.
+ *   Keep the better model   a model retrained on a few dozen plots is not
+ *                           always better; the newer one is kept only if
+ *                           its error on plots fresh to both is lower.
+ *   When to stop            more labels stop paying when the last two
+ *                           versions brought no clear improvement (the
+ *                           difference's interval includes zero).
+ *
+ * Errors are leave-one-out: each plot is counted with the threshold chosen
+ * on the other plots, so the threshold never sees the plot it is scored on.
+ */
+import type { LabelSet } from "@/features/process/lib/labelSet"
+
+/** Thresholds tried when matching counts (0.05 … 0.90). */
+export const THRESHOLDS = Array.from(
+  { length: 86 },
+  (_, i) => Math.round((0.05 + i * 0.01) * 100) / 100,
+)
+/** Fewer fresh plots than this: no verdict. */
+export const MIN_FRESH = 4
+
+/** One fresh plot: its hand count and the model's confidences there. */
+export interface FreshPlot {
+  name: string
+  hand: number
+  confidences: number[]
+}
+
+export interface FreshScore {
+  plots: number
+  /** Threshold matching the hand counts on all the fresh plots. */
+  threshold: number
+  /** Leave-one-out mean absolute count error, with a 95 % interval. */
+  mae: number
+  ci: [number, number]
+  /** Mean of (model − hand) at `threshold`. */
+  bias: number
+  handMean: number
+  /** Per-plot leave-one-out absolute errors (for paired comparisons). */
+  errors: Record<string, number>
+}
+
+const countAt = (p: FreshPlot, t: number) =>
+  p.confidences.filter((c) => c >= t).length
+
+/** The threshold whose counts are closest to the hand counts (ties: the
+ *  lower threshold). */
+export function matchThreshold(plots: FreshPlot[]): number {
+  let best = THRESHOLDS[0]
+  let bestErr = Number.POSITIVE_INFINITY
+  for (const t of THRESHOLDS) {
+    const e = plots.reduce((s, p) => s + Math.abs(countAt(p, t) - p.hand), 0)
+    if (e < bestErr - 1e-9) {
+      bestErr = e
+      best = t
+    }
+  }
+  return best
+}
+
+/** A small seeded random generator (the same interval every time). */
+function rng(seed: number) {
+  let s = seed >>> 0 || 1
+  return () => {
+    s ^= s << 13
+    s ^= s >>> 17
+    s ^= s << 5
+    return (s >>> 0) / 4294967296
+  }
+}
+
+/** 95 % bootstrap interval of the mean of `xs` (by plot). */
+export function bootMean(xs: number[], n = 1000, seed = 7): [number, number] {
+  if (xs.length < 2) {
+    const m = xs[0] ?? 0
+    return [m, m]
+  }
+  const r = rng(seed)
+  const means: number[] = []
+  for (let i = 0; i < n; i++) {
+    let s = 0
+    for (let j = 0; j < xs.length; j++) s += xs[Math.floor(r() * xs.length)]
+    means.push(s / xs.length)
+  }
+  means.sort((a, b) => a - b)
+  return [means[Math.floor(0.025 * n)], means[Math.ceil(0.975 * n) - 1]]
+}
+
+export function freshScore(plots: FreshPlot[]): FreshScore | null {
+  if (plots.length < MIN_FRESH) return null
+  const errors: Record<string, number> = {}
+  for (const p of plots) {
+    const t = matchThreshold(plots.filter((q) => q !== p))
+    errors[p.name] = Math.abs(countAt(p, t) - p.hand)
+  }
+  const e = Object.values(errors)
+  const threshold = matchThreshold(plots)
+  const n = plots.length
+  return {
+    plots: n,
+    threshold,
+    mae: e.reduce((s, v) => s + v, 0) / n,
+    ci: bootMean(e),
+    bias: plots.reduce((s, p) => s + countAt(p, threshold) - p.hand, 0) / n,
+    handMean: plots.reduce((s, p) => s + p.hand, 0) / n,
+    errors,
+  }
+}
+
+export interface Comparison {
+  plots: number
+  /** Mean of (newer error − older error) on plots fresh to both: below
+   *  zero, the newer model is better. */
+  diff: number
+  ci: [number, number]
+  verdict: "newer" | "older" | "same"
+}
+
+/** Compare two models on the plots fresh to both (each scored with its own
+ *  leave-one-out threshold on those plots). */
+export function compareFresh(
+  newer: FreshPlot[],
+  older: FreshPlot[],
+): Comparison | null {
+  const names = new Set(older.map((p) => p.name))
+  const common = newer.filter((p) => names.has(p.name)).map((p) => p.name)
+  if (common.length < MIN_FRESH) return null
+  const pick = (ps: FreshPlot[]) =>
+    common.map((n) => ps.find((p) => p.name === n) as FreshPlot)
+  const a = freshScore(pick(newer))
+  const b = freshScore(pick(older))
+  if (!a || !b) return null
+  const d = common.map((n) => a.errors[n] - b.errors[n])
+  const ci = bootMean(d)
+  return {
+    plots: common.length,
+    diff: d.reduce((s, v) => s + v, 0) / d.length,
+    ci,
+    verdict: ci[1] < 0 ? "newer" : ci[0] > 0 ? "older" : "same",
+  }
+}
+
+/** Stop advice from the versions' comparisons, newest first: stop when the
+ *  last two brought no clear improvement. */
+export function stopAdvice(
+  steps: (Comparison | null)[],
+): "stop" | "continue" | "unknown" {
+  const known = steps.filter((s): s is Comparison => s !== null)
+  if (known.length < 2) return "unknown"
+  return known[0].verdict !== "newer" && known[1].verdict !== "newer"
+    ? "stop"
+    : "continue"
+}
+
+/** A predictions file (keyed by plot or image) → confidences by image
+ *  name, for one class (all classes when `cls` is empty). */
+export function confidencesByImage(
+  file: Record<
+    string,
+    {
+      object_name?: string
+      predictions?: { class?: string; confidence?: number }[]
+    }
+  >,
+  cls?: string,
+): Record<string, number[]> {
+  const out: Record<string, number[]> = {}
+  for (const [k, v] of Object.entries(file ?? {})) {
+    const name = v?.object_name ?? k
+    out[name] = (v?.predictions ?? [])
+      .filter((p) => !cls || !p.class || p.class === cls)
+      .map((p) => p.confidence ?? 0)
+  }
+  return out
+}
+
+/** Validated plots of a set → hand counts by image (complete plots only). */
+export function handCounts(set: LabelSet): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const [name, img] of Object.entries(set.images ?? {}))
+    if (img.complete || (img.done && !img.pseudo))
+      out[name] = img.annotations.filter((a) => a.status === "kept").length
+  return out
+}
+
+/** Fresh plots for a model: validated, run by the model, not trained on. */
+export function freshPlots(
+  hand: Record<string, number>,
+  conf: Record<string, number[]>,
+  trained: Set<string>,
+): FreshPlot[] {
+  return Object.keys(hand)
+    .filter((n) => n in conf && !trained.has(n))
+    .sort()
+    .map((name) => ({ name, hand: hand[name], confidences: conf[name] }))
+}
