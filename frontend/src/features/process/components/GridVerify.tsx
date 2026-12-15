@@ -41,8 +41,9 @@ export function GridVerify({
   width: number
   height: number
   items: QueueItem[]
-  /** Tiles start as yes (likely objects) or as no (likely not). */
-  defaultYes: boolean
+  /** How tiles start: yes (likely objects), no (likely not), or each by
+   *  the model's guess (yes from this confidence). */
+  defaultYes: boolean | { from: number }
   cls: string
   /** Answers so far in this band (header: is it as sure as it looks?). */
   rate?: { yes: number; n: number }
@@ -62,7 +63,13 @@ export function GridVerify({
     shownAt.current = performance.now()
   }, [key])
   const url = useAuthedBlobUrl(`gemini/${image}`)
-  const isYes = (id: string) => defaultYes !== flipped.has(id)
+  const startsYes = (c?: number) =>
+    typeof defaultYes === "boolean" ? defaultYes : (c ?? 0) >= defaultYes.from
+  const conf = useMemo(
+    () => new Map(page.map((p) => [p.ann.id, p.ann.confidence])),
+    [page],
+  )
+  const isYes = (id: string) => startsYes(conf.get(id)) !== flipped.has(id)
   const toggle = (id: string) =>
     setFlipped((f) => {
       const n = new Set(f)
@@ -106,14 +113,22 @@ export function GridVerify({
     <div className="space-y-3" data-testid="grid-verify">
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <span className="font-medium">
-          {defaultYes ? `Likely ${cls}s` : `Likely not ${cls}s`} · {page.length}{" "}
-          of {items.length}
+          {defaultYes === true
+            ? `Likely ${cls}s`
+            : defaultYes === false
+              ? `Likely not ${cls}s`
+              : `Unsure`}{" "}
+          · {page.length} of {items.length}
         </span>
         <span className="text-muted-foreground">
-          {defaultYes
+          {defaultYes === true
             ? "All marked yes: click any that is not one."
-            : "All marked no: click any that is one."}{" "}
-          Least sure first.
+            : defaultYes === false
+              ? "All marked no: click any that is one."
+              : "Each marked by the model's guess (green yes, red no): click the wrong ones."}{" "}
+          {typeof defaultYes === "boolean"
+            ? "Least sure first."
+            : "Most likely first."}
           {rate && rate.n >= 5
             ? ` So far in this band: ${rate.yes} of ${rate.n} were yes.`
             : ""}

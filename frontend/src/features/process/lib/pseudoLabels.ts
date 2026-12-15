@@ -585,19 +585,24 @@ export function suggestNext(all: DateChoice[]): DateChoice | null {
 
 /** Grid bands (validating a plot): proposals the model is sure of are shown
  *  together as tiles marked yes, the ones it is nearly sure are not as tiles
- *  marked no, and the person clicks only the tiles that are wrong. In
- *  between stays one question at a time. Proposals that overlap another box
- *  stay out of the grids (asked as a group: "the same one or another?").
+ *  marked no, and the ones in between as tiles marked by the model's guess
+ *  (yes from MID_YES_AT); the person clicks only the tiles that are wrong.
+ *  Judging tiles side by side is quicker than one question at a time, even
+ *  where the answers are mixed. Proposals that overlap another box stay out
+ *  of the grids (asked as a group: "the same one or another?").
  *  On 2026 cowpea flowers, a refined model's proposals at 0.5 or more were
  *  all yeses on plots it had not learned from (97 of 97), and below 0.3
  *  almost all were no. */
 export const GRID_YES_AT = 0.5
 export const GRID_NO_BELOW = 0.3
-/** Fewer tiles than this: plain questions are as quick. */
-export const GRID_MIN = 6
+/** In the middle band, tiles start as yes from here (0.4–0.5: 3 in 4 yes). */
+export const MID_YES_AT = 0.4
+/** Fewer tiles than this: one question. */
+export const GRID_MIN = 2
 
 export interface GridBands {
   likelyYes: QueueItem[]
+  unsure: QueueItem[]
   likelyNo: QueueItem[]
 }
 
@@ -609,7 +614,7 @@ export function gridBands(
   const yesAt = o.yesAt ?? GRID_YES_AT
   const noBelow = o.noBelow ?? GRID_NO_BELOW
   const img = set.images[image]
-  if (!img) return { likelyYes: [], likelyNo: [] }
+  if (!img) return { likelyYes: [], unsure: [], likelyNo: [] }
   const all = img.annotations
   const alone = (a: Ann) =>
     !all.some((b) => b.id !== a.id && overlapOf(a.box, b.box) >= SAME_OVERLAP)
@@ -620,6 +625,14 @@ export function gridBands(
     likelyYes: open
       .filter((a) => (a.confidence ?? 0) >= yesAt)
       .sort(asc)
+      .map((ann) => ({ image, ann })),
+    unsure: open
+      .filter((a) => {
+        const c = a.confidence ?? 0
+        return c >= noBelow && c < yesAt
+      })
+      // Most likely first: the tiles marked yes come together, then the no.
+      .sort((x, y) => -asc(x, y))
       .map((ann) => ({ image, ann })),
     likelyNo: open
       .filter((a) => (a.confidence ?? 0) < noBelow)

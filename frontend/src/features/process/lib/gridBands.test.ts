@@ -46,6 +46,7 @@ describe("gridBands", () => {
     ])
     const b = gridBands(set, "a")
     expect(b.likelyYes.map((q) => q.ann.id)).toEqual(["hi2", "hi1"])
+    expect(b.unsure.map((q) => q.ann.id)).toEqual(["mid"])
     expect(b.likelyNo.map((q) => q.ann.id)).toEqual(["lo2", "lo1"])
     expect(GRID_YES_AT).toBe(0.5)
   })

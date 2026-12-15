@@ -86,6 +86,7 @@ import {
   GRID_NO_BELOW,
   GRID_YES_AT,
   gridBands,
+  MID_YES_AT,
   type PseudoOptions,
   pseudoLabelImage,
   pseudoLabelSet,
@@ -1110,7 +1111,10 @@ function LabelingSession({
   // Grids the person chose to answer one by one instead, per plot and band.
   const [gridOff, setGridOff] = useState<Set<string>>(new Set())
   const bands = useMemo(
-    () => (asking ? gridBands(set, image) : { likelyYes: [], likelyNo: [] }),
+    () =>
+      asking
+        ? gridBands(set, image)
+        : { likelyYes: [], unsure: [], likelyNo: [] },
     [asking, set, image],
   )
   const bandAnswers = useMemo(
@@ -1127,12 +1131,18 @@ function LabelingSession({
       ),
     [answered],
   )
-  const grid: "yes" | "no" | null =
-    bands.likelyYes.length >= GRID_MIN && !gridOff.has(`${image}|yes`)
-      ? "yes"
-      : bands.likelyNo.length >= GRID_MIN && !gridOff.has(`${image}|no`)
-        ? "no"
-        : null
+  // Sure ones first, then the unsure, then the likely-not ones.
+  const grid: "yes" | "mid" | "no" | null =
+    (["yes", "mid", "no"] as const).find(
+      (b) =>
+        !gridOff.has(`${image}|${b}`) &&
+        (b === "yes"
+          ? bands.likelyYes
+          : b === "mid"
+            ? bands.unsure
+            : bands.likelyNo
+        ).length >= GRID_MIN,
+    ) ?? null
   const unanswer = useCallback((last: Answer) => {
     setSet((s) =>
       last.before
@@ -1848,11 +1858,21 @@ function LabelingSession({
           image={image}
           width={img?.width || natural?.[0] || 0}
           height={img?.height || natural?.[1] || 0}
-          items={grid === "yes" ? bands.likelyYes : bands.likelyNo}
-          defaultYes={grid === "yes"}
+          items={
+            grid === "yes"
+              ? bands.likelyYes
+              : grid === "mid"
+                ? bands.unsure
+                : bands.likelyNo
+          }
+          defaultYes={grid === "mid" ? { from: MID_YES_AT } : grid === "yes"}
           cls={activeClass}
           rate={bandRate(bandAnswers, (c) =>
-            grid === "yes" ? c >= GRID_YES_AT : c < GRID_NO_BELOW,
+            grid === "yes"
+              ? c >= GRID_YES_AT
+              : grid === "mid"
+                ? c >= GRID_NO_BELOW && c < GRID_YES_AT
+                : c < GRID_NO_BELOW,
           )}
           onConfirm={answerPage}
           onUndo={(() => {
