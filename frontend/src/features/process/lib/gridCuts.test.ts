@@ -53,4 +53,20 @@ describe("learnCuts", () => {
     expect(c.yesAt).toBeLessThanOrEqual(0.35)
     expect(restNoAllowed(c)).toBe(true)
   })
+  it("keeps confident yeses out of the no band on a sparse plot", () => {
+    // Many proposals, few flowers: 200 no up to 0.4, the flowers at 0.6+.
+    const c = learnCuts(
+      make([
+        [0.07, 0, 80],
+        [0.15, 0, 60],
+        [0.25, 1, 40],
+        [0.37, 0, 20],
+        [0.62, 7, 0],
+        [0.83, 4, 0],
+      ]),
+    )
+    expect(c.noBelow).toBeLessThanOrEqual(0.4)
+    expect(c.yesAt).toBeGreaterThanOrEqual(0.6)
+    expect(c.yesAt).toBeLessThanOrEqual(0.85)
+  })
 })
