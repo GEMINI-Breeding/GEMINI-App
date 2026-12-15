@@ -9,6 +9,10 @@
  * as fully checked as one answered question by question, at a fraction of
  * the clicks. Each page counts as one answer plus one per tile changed, and
  * its time goes to the local answer-time log (answerLog.ts).
+ *
+ * Tile size is the person's choice (small to extra large), remembered per
+ * object on this computer: larger tiles show each box bigger and fewer
+ * tiles per page (a page covers about the same screen area).
  */
 import { Check, SkipForward, Undo2, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -18,8 +22,30 @@ import { useAuthedBlobUrl } from "@/features/process/components/predictionView"
 import { logAnswer } from "@/features/process/lib/answerLog"
 import type { QueueItem } from "@/features/process/lib/pseudoLabels"
 
-const TILE = 92
+/** Tile sizes in screen pixels; medium (92) shows 40 tiles a page. */
+export const TILE_SIZES = [
+  { label: "S", name: "Small", px: 72 },
+  { label: "M", name: "Medium", px: 92 },
+  { label: "L", name: "Large", px: 140 },
+  { label: "XL", name: "Extra large", px: 200 },
+] as const
+const DEFAULT_TILE = 92
 export const PAGE = 40
+
+/** Tiles per page at a tile size: about the screen area of 40 medium
+ *  tiles, at least 6 and at most 80. */
+export const pageSizeFor = (px: number) =>
+  Math.max(6, Math.min(80, Math.round((PAGE * DEFAULT_TILE ** 2) / px ** 2)))
+
+const tileKey = (cls: string) => `gemini.gridTile.${cls}`
+const readTile = (cls: string): number => {
+  try {
+    const v = Number(localStorage.getItem(tileKey(cls)))
+    return TILE_SIZES.some((t) => t.px === v) ? v : DEFAULT_TILE
+  } catch {
+    return DEFAULT_TILE
+  }
+}
 
 export function GridVerify({
   image,
@@ -53,8 +79,20 @@ export function GridVerify({
   onSkip: () => void
   logKey?: string
 }) {
-  const page = useMemo(() => items.slice(0, PAGE), [items])
-  const key = page.map((p) => p.ann.id).join(",")
+  const [tile, setTileState] = useState(() => readTile(cls))
+  const setTile = (px: number) => {
+    setTileState(px)
+    try {
+      localStorage.setItem(tileKey(cls), String(px))
+    } catch {
+      // private mode: the size holds for this session only
+    }
+  }
+  const perPage = pageSizeFor(tile)
+  const page = useMemo(() => items.slice(0, perPage), [items, perPage])
+  // A new page when the items change (a page confirmed), not when the tile
+  // size does: clicks made before a resize are kept.
+  const key = items.map((p) => p.ann.id).join(",")
   const [flipped, setFlipped] = useState<Set<string>>(new Set())
   const shownAt = useRef(performance.now())
   // biome-ignore lint/correctness/useExhaustiveDependencies: per page
@@ -98,6 +136,11 @@ export function GridVerify({
       if (e.key === "Enter") {
         e.preventDefault()
         confirm()
+      } else if (e.key === "+" || e.key === "=" || e.key === "-") {
+        e.preventDefault()
+        const i = TILE_SIZES.findIndex((t) => t.px === tile)
+        const j = e.key === "-" ? i - 1 : i + 1
+        if (j >= 0 && j < TILE_SIZES.length) setTile(TILE_SIZES[j].px)
       } else if (onUndo && (e.key === "Backspace" || e.key === "ArrowLeft")) {
         e.preventDefault()
         onUndo()
@@ -134,6 +177,28 @@ export function GridVerify({
             : ""}
         </span>
         <div className="ml-auto flex gap-2">
+          <div
+            className="flex overflow-hidden rounded border"
+            title="Tile size: larger shows each box bigger, fewer per page (keys − and +)"
+          >
+            {TILE_SIZES.map((t) => (
+              <button
+                key={t.px}
+                type="button"
+                onClick={() => setTile(t.px)}
+                aria-label={`${t.name} tiles`}
+                aria-pressed={tile === t.px}
+                data-testid={`grid-size-${t.label}`}
+                className={`h-7 px-2 text-[11px] ${
+                  tile === t.px
+                    ? "bg-primary text-primary-foreground"
+                    : "hover:bg-muted"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
           <Button
             size="sm"
             className="h-7"
@@ -168,6 +233,7 @@ export function GridVerify({
           <Tile
             key={p.ann.id}
             url={url}
+            tile={tile}
             width={width}
             height={height}
             box={p.ann.box}
@@ -186,6 +252,7 @@ export function GridVerify({
  *  and crossed when no. */
 function Tile({
   url,
+  tile: TILE,
   width,
   height,
   box,
@@ -194,6 +261,7 @@ function Tile({
   onClick,
 }: {
   url: string | null
+  tile: number
   width: number
   height: number
   box: [number, number, number, number]
@@ -239,7 +307,9 @@ function Tile({
       {!yes && (
         <X className="absolute right-0.5 top-0.5 h-4 w-4 text-red-500" />
       )}
-      <span className="absolute bottom-0 left-0 bg-black/60 px-1 text-[9px] text-white">
+      <span
+        className={`absolute bottom-0 left-0 bg-black/60 px-1 text-white ${TILE >= 140 ? "text-[11px]" : "text-[9px]"}`}
+      >
         {Math.round((confidence ?? 0) * 100)}
       </span>
     </button>
