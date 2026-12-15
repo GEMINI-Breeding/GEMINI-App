@@ -85,6 +85,23 @@ export function QuickVerify({
   autoDone?: boolean
 }) {
   const [skipped, setSkipped] = useState<Set<string>>(new Set())
+  // Box numbers in a group's close-up: on by default; hidden when they cover
+  // the object (L, or the switch), remembered on this computer.
+  const [numbers, setNumbersState] = useState(() => {
+    try {
+      return localStorage.getItem(NUMBERS_KEY) !== "off"
+    } catch {
+      return true
+    }
+  })
+  const setNumbers = (on: boolean) => {
+    setNumbersState(on)
+    try {
+      localStorage.setItem(NUMBERS_KEY, on ? "on" : "off")
+    } catch {
+      // private mode: for this session only
+    }
+  }
   const open = useMemo(
     () => queue.filter((q) => !skipped.has(q.ann.id)),
     [queue, skipped],
@@ -206,6 +223,7 @@ export function QuickVerify({
           confirm(chosen)
         else if (k === "n" || e.key === "0") confirm([])
         else if (k === "s") skip()
+        else if (k === "l") setNumbers(!numbers)
         else if (
           (k === "z" || e.key === "Backspace" || e.key === "ArrowLeft") &&
           answered.length
@@ -279,6 +297,7 @@ export function QuickVerify({
             chosen={chosen}
             onToggle={toggle}
             onDraw={canDraw ? draw : undefined}
+            numbers={numbers}
           />
           <div className="min-w-56 flex-1 space-y-3 text-sm">
             {many ? (
@@ -325,6 +344,17 @@ export function QuickVerify({
                         : ` · ${Math.round((m.confidence ?? 0) * 100)} %`}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setNumbers(!numbers)}
+                  className="text-muted-foreground rounded border border-dashed px-2 py-0.5 text-xs"
+                  title="Show or hide the numbers on the boxes (L)"
+                  aria-pressed={numbers}
+                  data-testid="verify-numbers"
+                >
+                  {numbers ? "Hide numbers" : "Show numbers"}{" "}
+                  <kbd className="font-mono text-[10px]">L</kbd>
+                </button>
               </div>
             )}
             <div className="flex flex-wrap gap-2">
@@ -416,6 +446,8 @@ function Kbd({ children }: { children: React.ReactNode }) {
  *  surroundings (at least 96 image pixels), and its box drawn. For a group,
  *  every member numbered (chosen ones green, the rest dashed amber), the
  *  view covering them all; a click on a box toggles it. */
+const NUMBERS_KEY = "gemini.groupNumbers"
+
 function CloseUp({
   image,
   ann,
@@ -424,7 +456,10 @@ function CloseUp({
   chosen = [],
   onToggle,
   onDraw,
+  numbers = true,
 }: {
+  /** Number tags on a group's boxes (off: only the outlines). */
+  numbers?: boolean
   image: string
   ann: Ann
   members?: Ann[]
@@ -550,13 +585,15 @@ function CloseUp({
               }`}
               style={at(m.box)}
             >
-              <span
-                className={`absolute -top-0.5 -left-0.5 rounded-br px-1 font-mono text-[11px] leading-4 ${
-                  on ? "bg-green-500 text-black" : "bg-amber-400 text-black"
-                }`}
-              >
-                {i + 1}
-              </span>
+              {numbers && (
+                <span
+                  className={`absolute -top-0.5 -left-0.5 rounded-br px-1 font-mono text-[11px] leading-4 ${
+                    on ? "bg-green-500 text-black" : "bg-amber-400 text-black"
+                  }`}
+                >
+                  {i + 1}
+                </span>
+              )}
             </div>
           )
         })

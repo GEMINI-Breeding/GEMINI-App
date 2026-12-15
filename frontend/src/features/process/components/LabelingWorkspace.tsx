@@ -47,6 +47,11 @@ import { type JobOutput, JobsService, PlotGeometryService } from "@/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { GridVerify } from "@/features/process/components/GridVerify"
+import {
+  type GroupAnswer,
+  GroupGrid,
+  topConf,
+} from "@/features/process/components/GroupGrid"
 import { LabelAcrossDates } from "@/features/process/components/LabelAcrossDates"
 import { LabelingWorker } from "@/features/process/components/LabelingWorker"
 import {
@@ -1138,6 +1143,40 @@ function LabelingSession({
     },
     [set, image, save, noteAnswers],
   )
+  // Overlapping proposals of this plot, as groups for the group grid (most
+  // likely first); answered a page at a time, undone a page at a time.
+  const plotGroups = useMemo(
+    () =>
+      asking
+        ? questionGroups(set, plotQueue)
+            .filter((g) => g.items.length + g.kept.length > 1)
+            .sort((a, b) => topConf(b) - topConf(a))
+        : [],
+    [asking, set, plotQueue],
+  )
+  const answerGroups = useCallback(
+    (list: GroupAnswer[]) => {
+      const before = set.images[image]
+      if (!before || !list.length) return
+      let next = set
+      for (const a of list) next = decideGroup(next, a.group, a.chosen)
+      setSet(next)
+      unsaved.current = 0
+      save.mutate(next)
+      const items = list.flatMap((a) => a.group.items)
+      setAnswered((x) => [
+        ...x,
+        {
+          item: items[0],
+          yes: list.some((a) => a.chosen.length > 0),
+          items,
+          before,
+          yesIds: list.flatMap((a) => a.chosen),
+        },
+      ])
+    },
+    [set, image, save],
+  )
   // Grids the person chose to answer one by one instead, per plot and band.
   const [gridOff, setGridOff] = useState<Set<string>>(new Set())
   const bands = useMemo(
@@ -1176,6 +1215,9 @@ function LabelingSession({
             : bands.likelyNo
         ).length >= GRID_MIN,
     ) ?? null
+  // After the band grids: the overlapping groups as a grid (2 or more).
+  const groupGrid =
+    !gridOff.has(`${image}|groups`) && plotGroups.length >= GRID_MIN
   const unanswer = useCallback((last: Answer) => {
     setSet((s) =>
       last.before
@@ -1908,7 +1950,8 @@ function LabelingSession({
                 : c < cuts.noBelow,
           )}
           cuts={cuts}
-          restNo={grid === "no" && restNoAllowed(cuts)}
+          // Test plots are seen whole: no skipping the rest.
+          restNo={grid === "no" && set.role !== "test" && restNoAllowed(cuts)}
           onConfirm={answerPage}
           onUndo={(() => {
             const mine = answered.filter((x) => x.item.image === image)
@@ -1920,7 +1963,28 @@ function LabelingSession({
         />
       )}
 
-      {asking && seededImage === image && !grid && (
+      {asking && seededImage === image && !grid && groupGrid && (
+        <GroupGrid
+          key={`${image}|groups`}
+          image={image}
+          width={img?.width || natural?.[0] || 0}
+          height={img?.height || natural?.[1] || 0}
+          groups={plotGroups}
+          cls={activeClass}
+          restNone={set.role !== "test"}
+          keepFrom={cuts.midYesAt}
+          onConfirm={answerGroups}
+          onUndo={(() => {
+            const mine = answered.filter((x) => x.item.image === image)
+            const last = mine[mine.length - 1]
+            return last ? () => unanswer(last) : undefined
+          })()}
+          onSkip={() => setGridOff((g) => new Set(g).add(`${image}|groups`))}
+          logKey={directory}
+        />
+      )}
+
+      {asking && seededImage === image && !grid && !groupGrid && (
         <QuickVerify
           key={image}
           queue={plotQueue}
