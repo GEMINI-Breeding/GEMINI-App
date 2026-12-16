@@ -151,3 +151,39 @@ export function addCutAnswers(
  *  objects (≤ 5 % of at least 20 answers). */
 export const restNoAllowed = (c: GridCuts) =>
   c.noRate !== null && c.noN >= 20 && c.noRate <= 0.05
+
+/** A model proposing this many times the objects the person found per plot
+ *  is not trusted with a likely-yes band. */
+export const OVER_PROPOSE = 3
+
+export interface OverProposing {
+  /** Proposals per plot at the likely-yes cut. */
+  confident: number
+  /** Objects per plot on the person's validated plots. */
+  found: number
+}
+
+/**
+ * A guard on a newly trained model's proposals, before the person's answers
+ * on them teach the cuts. In a replay of 2026 cowpea flower labeling a
+ * model retrained on a few plots put 300–450 confident boxes on plots with
+ * no flowers; the grid started them as yes and every one cost a click. When
+ * a model's confident proposals per plot exceed OVER_PROPOSE times what the
+ * person found on their validated plots (at least 2 of them), nothing starts
+ * as yes: tiles above the no cut start as no and the person marks the real
+ * ones. Once the cuts are learned from answers on this model, they decide.
+ */
+export function guardCuts(
+  cuts: GridCuts,
+  confidentPerPlot: number,
+  foundPerPlot: number[],
+): { cuts: GridCuts; over: OverProposing | null } {
+  if (cuts.n > 0 || foundPerPlot.length < 2) return { cuts, over: null }
+  const found = foundPerPlot.reduce((s, v) => s + v, 0) / foundPerPlot.length
+  if (confidentPerPlot <= OVER_PROPOSE * Math.max(found, 1))
+    return { cuts, over: null }
+  return {
+    cuts: { ...cuts, yesAt: 1.01, midYesAt: 1.01 },
+    over: { confident: confidentPerPlot, found },
+  }
+}

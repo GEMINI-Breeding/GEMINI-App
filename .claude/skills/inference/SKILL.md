@@ -59,6 +59,11 @@ Never print or repeat an API key or token back to the person.
   5, 50–59, 500–599.
 - `count_label` names the result (use a different one per model);
   `iou_threshold` merges overlapping boxes.
+- A trained model (`weights:`) without `confidence_threshold` counts at its
+  own threshold for that date when the Training tab's model check set one
+  (from the date's validated plots), else at the model's threshold. Say which
+  when reporting counts: a date without its own threshold is provisional, and
+  dense dates then tend to come out low and sparse ones high.
 
 ## Look at the numbers
 
@@ -127,6 +132,16 @@ app's Label & train tool shows, so the person can review or continue it there.
    one or two dates out (a sunny and a dull one) to score the model on days it
    has not seen. Then `wait_jobs` and `train_result`: precision, recall and
    mAP50, overall and per date (`metrics_by_date`).
+5. Quicker, when a detector already finds the object roughly (a model trained
+   elsewhere on the same kind of object, or an earlier version): `train_model`
+   with `kind=classifier` and `proposer=weights:<that detector>`. It trains in
+   minutes without a GPU, from the fully validated (complete) plots only, and
+   sets a counting threshold per date. On cowpea flowers it counted as well as
+   a detector trained on every labeled plot after ~300 labeling decisions.
+   It cannot count objects the proposer never boxes: `train_result` gives
+   `proposer_recall`; below ~0.7, say the counts are a lower bound and suit
+   comparing plots and genotypes rather than absolute counts. Run it with
+   `run_inference` like any weights.
 
 ### Faster: pseudo-labels and quick verification
 

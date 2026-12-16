@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest"
 import type { FileMetadata } from "@/client"
 import {
   findGroundTracks,
+  frameCountOutliers,
   nextStitchPrefix,
   type PlotSelection,
   parseTrack,
   plotMarkingsDirectory,
+  plotOfFrames,
   stitchVersions,
   translateMarkings,
   withGps,
@@ -219,5 +221,46 @@ describe("stitchVersions", () => {
       },
       { plotId: "3", path: `${PROC}AgRowStitch_v0/AgRowStitch_plot-id-3.png` },
     ])
+  })
+})
+
+describe("plotOfFrames", () => {
+  const images = ["a", "b", "c", "d", "e", "f"]
+  it("puts each frame in the plot whose stretch holds it", () => {
+    const plots = [
+      { plot_id: 1, start_image: "b", end_image: "c", direction: "" },
+      { plot_id: 2, start_image: "e", end_image: "d", direction: "" },
+      { plot_id: 3, start_image: null, end_image: null, direction: "" },
+    ]
+    expect(plotOfFrames(images, plots)).toEqual([-1, 0, 0, 1, 1, -1])
+  })
+})
+
+describe("frameCountOutliers", () => {
+  const images = Array.from({ length: 200 }, (_, i) => `f${i}`)
+  const stretch = (id: number, a: number, n: number) => ({
+    plot_id: id,
+    start_image: `f${a}`,
+    end_image: `f${a + n - 1}`,
+    direction: "",
+  })
+  it("flags stretches far from the median plot's frame count", () => {
+    const plots = [
+      stretch(1, 0, 10),
+      stretch(2, 10, 10),
+      stretch(3, 20, 4),
+      stretch(4, 30, 11),
+      stretch(5, 50, 25),
+      stretch(6, 80, 9),
+    ]
+    const out = frameCountOutliers(images, plots)
+    expect(out.get(2)).toBe("short")
+    expect(out.get(4)).toBe("long")
+    expect(out.size).toBe(2)
+  })
+  it("says nothing with fewer than five marked plots", () => {
+    expect(
+      frameCountOutliers(images, [stretch(1, 0, 10), stretch(2, 10, 2)]).size,
+    ).toBe(0)
   })
 })

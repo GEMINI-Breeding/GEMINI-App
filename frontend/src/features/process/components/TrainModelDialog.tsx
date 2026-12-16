@@ -1,6 +1,12 @@
 /**
  * Train a detector from a labeled set (TRAIN_MODEL on the ML worker).
  *
+ * Or a crop classifier (crop_classifier.py): a detector the person already
+ * has proposes boxes and a small classifier, trained from the labels in
+ * minutes, decides which are the object. In replays on cowpea flowers it
+ * counted as well as a detector trained on every labeled plot after about
+ * 300 labeling decisions; it can only count what the detector boxes.
+ *
  * The person picks a name, what to start from and how much they labeled;
  * the set goes up as COCO JSON and the worker fine-tunes an Ultralytics YOLO
  * model on it (training.py). The result lands with the other weights, so it
@@ -294,7 +300,12 @@ export function TrainModelDialog({
   // are enough of them.
   const completeCount = labeled.filter(isComplete).length
   const [completePick, setCompletePick] = useState<boolean | null>(null)
-  const completeOnly = completePick ?? completeCount >= COMPLETE_ENOUGH
+  const [kind, setKind] = useState<"detector" | "classifier">("detector")
+  const classifier = kind === "classifier"
+  // A classifier reads every box it is not told about as "not the object":
+  // it learns only from fully marked images.
+  const completeOnly =
+    classifier || (completePick ?? completeCount >= COMPLETE_ENOUGH)
   const images = completeOnly ? labeled.filter(isComplete) : labeled
   const objects = images.reduce(
     (n, i) => n + i.annotations.filter((a) => a.status === "kept").length,
@@ -321,6 +332,11 @@ export function TrainModelDialog({
   const [starting, setStarting] = useState(false)
   const own = useUploadedWeights()
   const ag = useUploadedWeights(BASE_MODELS_PREFIX)
+  const [proposerPick, setProposer] = useState("")
+  const detectors = [...(ag.data ?? []), ...(own.data ?? [])]
+    .map((f) => f.object_name ?? "")
+    .filter(Boolean)
+  const proposer = proposerPick || detectors[0] || ""
 
   const job = useQuery({
     queryKey: ["train-job", jobId],
@@ -357,15 +373,25 @@ export function TrainModelDialog({
         objectName,
       })
       const fromStorage = base.startsWith("Models/")
+      const labelSets = [
+        ...(directory ? [directory] : []),
+        ...joined.map((o) => o.directory),
+      ]
+      const parameters = classifier
+        ? {
+            coco_path: objectName,
+            label_sets: labelSets,
+            name,
+            kind: "crop_classifier",
+            proposer_weights_path: proposer,
+          }
+        : null
       const submitted = (await JobsService.apiJobsSubmitSubmitJob({
         requestBody: {
           job_type: "TRAIN_MODEL",
-          parameters: {
+          parameters: parameters ?? {
             coco_path: objectName,
-            label_sets: [
-              ...(directory ? [directory] : []),
-              ...joined.map((o) => o.directory),
-            ],
+            label_sets: labelSets,
             name,
             preset,
             ...(fromStorage ? { base_weights_path: base } : { base }),
@@ -435,243 +461,322 @@ export function TrainModelDialog({
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">Start from</Label>
-              <Select value={base} onValueChange={setBase}>
-                <SelectTrigger data-testid="train-base">
+              <Label className="text-xs">What to train</Label>
+              <Select
+                value={kind}
+                onValueChange={(v) => setKind(v as "detector" | "classifier")}
+              >
+                <SelectTrigger data-testid="train-kind">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {BASES.filter((b) => !b.outlines || hasOutlines).map((b) => (
-                    <SelectItem key={b.id} value={b.id}>
-                      {b.label}
-                    </SelectItem>
-                  ))}
-                  {(ag.data ?? []).map((f) => (
-                    <SelectItem key={f.object_name} value={f.object_name ?? ""}>
-                      Ag model: {weightsName(f.object_name ?? "")}
-                    </SelectItem>
-                  ))}
-                  {(own.data ?? []).map((f) => (
-                    <SelectItem key={f.object_name} value={f.object_name ?? ""}>
-                      Your weights: {weightsName(f.object_name ?? "")}
-                    </SelectItem>
-                  ))}
+                  <SelectItem value="detector">
+                    A detector (YOLO): finds the objects itself
+                  </SelectItem>
+                  <SelectItem value="classifier">
+                    A crop classifier: sorts another detector's boxes
+                  </SelectItem>
                 </SelectContent>
               </Select>
               <p className="text-muted-foreground text-xs">
-                A model already trained on similar plants learns faster from few
-                labels. Outline models need outlines on the labels
-                {hasOutlines ? "" : " (none yet: use Masks)"}.
+                {classifier
+                  ? "Trains in minutes, without a GPU, and counts well from a few dozen marked images. It can only count objects the detector below boxes; a model trained elsewhere on the same kind of object works."
+                  : "A detector learns to find objects the others miss, but needs more labels and a GPU to train well."}
               </p>
             </div>
-            <p
-              className="bg-muted/40 rounded-md px-2 py-1.5 text-xs"
-              data-testid="train-summary"
-            >
-              Learns from {images.length} image{images.length === 1 ? "" : "s"}
-              {dates.length > 1 ? ` over ${dates.length} dates` : ""}, each also
-              flipped, turned and zoomed
-              {lightCopies ? ", and copied in other light" : ""}, so fewer
-              labels go further.
-              {joined.length
-                ? ` Includes ${joined.length} other date${joined.length === 1 ? "" : "s"}.`
-                : ""}
-            </p>
-            <label
-              className="flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs"
-              data-testid="train-complete-only"
-            >
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={completeOnly}
-                disabled={!completeCount}
-                onChange={(e) => setCompletePick(e.target.checked)}
-              />
-              <span>
-                <span className="font-medium">
-                  Only fully marked images ({completeCount} of {labeled.length})
-                </span>
-                : images checked for missed objects (Missed check, or saved by
-                hand). On the others, an object nobody marked teaches the model
-                to miss it.
-                {completeCount < COMPLETE_ENOUGH &&
-                  ` Run Missed check on a few more images (${COMPLETE_ENOUGH} or more) to train on these alone.`}
-              </span>
-            </label>
-            <details
-              className="rounded-md border px-2 py-1.5"
-              data-testid="train-advanced"
-            >
-              <summary className="cursor-pointer text-xs font-medium">
-                Advanced settings
-              </summary>
-              <div className="mt-2 space-y-3">
-                {(others.data?.length ?? 0) > 0 && (
-                  <div className="space-y-1" data-testid="train-other-dates">
-                    <Label className="text-xs">
-                      The same set on other dates (a model for the whole
-                      season); other experiments to widen it
-                    </Label>
-                    {(others.data ?? []).map((o) => {
-                      const n = Object.values(o.set.images).filter(
-                        (i) => i.done || i.pseudo,
-                      ).length
-                      return (
-                        <label
-                          key={o.directory}
-                          className="flex items-center gap-2 text-xs"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={
-                              o.cross
-                                ? added.has(o.directory)
-                                : !left.has(o.directory)
-                            }
-                            onChange={(e) =>
-                              (o.cross ? setAdded : setLeft)((cur) => {
-                                const next = new Set(cur)
-                                const on = o.cross
-                                  ? e.target.checked
-                                  : !e.target.checked
-                                if (on) next.add(o.directory)
-                                else next.delete(o.directory)
-                                return next
-                              })
-                            }
-                          />
-                          {o.cross ? "Other experiment: " : ""}
-                          {o.date} · {n} image{n === 1 ? "" : "s"}
-                        </label>
-                      )
-                    })}
-                  </div>
-                )}
-                <div className="space-y-1">
-                  <Label className="text-xs">How many labels you have</Label>
-                  <Select value={preset} onValueChange={setPreset}>
-                    <SelectTrigger data-testid="train-preset">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {PRESETS.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-muted-foreground text-xs">
-                    {PRESETS.find((p) => p.id === preset)?.note}{" "}
-                    {images.length < 5 &&
-                      "With under 5 images there is nothing to hold back for checking, so the scores will look better than the model is."}
-                  </p>
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="train-light" className="text-xs">
-                    Even out the light
-                  </Label>
-                  <select
-                    id="train-light"
-                    className="bg-background h-8 w-full rounded border px-2 text-xs"
-                    value={lightCopies}
-                    onChange={(e) => setLightCopies(Number(e.target.value))}
-                    data-testid="train-light"
-                  >
-                    <option value={0}>Off</option>
-                    <option value={1}>
-                      1 copy of each frame in other light
-                    </option>
-                    <option value={2}>2 copies (default)</option>
-                    <option value={3}>3 copies</option>
-                  </select>
-                  <p className="text-muted-foreground text-xs">
-                    Darker, brighter, glare and shadow copies of the labeled
-                    frames: counts depend less on the day&rsquo;s light.
-                  </p>
-                </div>
-                <div className="space-y-1" data-testid="train-augment">
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs">
-                      Augmentation (each training tile)
-                    </Label>
-                    <button
-                      type="button"
-                      className="text-muted-foreground text-xs underline hover:text-foreground"
-                      onClick={() => setAugment({ ...DEFAULT_AUGMENT })}
-                    >
-                      defaults
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-                    {AUGMENT_CONTROLS.map((c) => (
-                      <label
-                        key={c.key}
-                        className="flex items-center gap-2 text-xs"
+            {classifier ? (
+              <div className="space-y-1">
+                <Label className="text-xs">Detector to sort boxes from</Label>
+                <Select value={proposer} onValueChange={setProposer}>
+                  <SelectTrigger data-testid="train-proposer">
+                    <SelectValue placeholder="Upload or train a detector first" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(ag.data ?? []).map((f) => (
+                      <SelectItem
+                        key={f.object_name}
+                        value={f.object_name ?? ""}
                       >
-                        <span className="w-28 shrink-0">{c.label}</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={c.max}
-                          step={c.step}
-                          value={augment[c.key]}
-                          onChange={(e) =>
-                            setAugment((a) => ({
-                              ...a,
-                              [c.key]: Number(e.target.value),
-                            }))
-                          }
-                          className="min-w-0 flex-1"
-                        />
-                        <span className="text-muted-foreground w-10 text-right tabular-nums">
-                          {augment[c.key]}
-                        </span>
-                      </label>
+                        Ag model: {weightsName(f.object_name ?? "")}
+                      </SelectItem>
                     ))}
-                  </div>
-                </div>
-                {dates.length > 1 && (
-                  <div className="space-y-1" data-testid="train-held-out">
-                    <Label className="text-xs">
-                      Test on dates it does not train on (optional)
-                    </Label>
-                    <div className="flex flex-wrap gap-x-3 gap-y-1">
-                      {dates.map((d) => (
-                        <label
-                          key={d}
-                          className="flex items-center gap-1 text-xs"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={heldOut.has(d)}
-                            disabled={
-                              !heldOut.has(d) &&
-                              heldOut.size >= dates.length - 1
-                            }
-                            onChange={(e) =>
-                              setHeldOut((cur) => {
-                                const next = new Set(cur)
-                                if (e.target.checked) next.add(d)
-                                else next.delete(d)
-                                return next
-                              })
-                            }
-                          />
-                          {d}
-                        </label>
-                      ))}
-                    </div>
-                    <p className="text-muted-foreground text-xs">
-                      Their labels only score the model: how it does on a day it
-                      has not seen (pick a sunny and a dull one). Scores are
-                      given per date either way.
-                    </p>
-                  </div>
-                )}
+                    {(own.data ?? []).map((f) => (
+                      <SelectItem
+                        key={f.object_name}
+                        value={f.object_name ?? ""}
+                      >
+                        Your weights: {weightsName(f.object_name ?? "")}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">
+                  Its boxes down to confidence 0.01 (the 400 most confident per
+                  image) are sorted. Learns from the {completeCount} fully
+                  marked image{completeCount === 1 ? "" : "s"}; the counting
+                  threshold is set per date once a date has 4 of them or 10
+                  objects.
+                </p>
               </div>
-            </details>
+            ) : (
+              <div className="space-y-1">
+                <Label className="text-xs">Start from</Label>
+                <Select value={base} onValueChange={setBase}>
+                  <SelectTrigger data-testid="train-base">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BASES.filter((b) => !b.outlines || hasOutlines).map(
+                      (b) => (
+                        <SelectItem key={b.id} value={b.id}>
+                          {b.label}
+                        </SelectItem>
+                      ),
+                    )}
+                    {(ag.data ?? []).map((f) => (
+                      <SelectItem
+                        key={f.object_name}
+                        value={f.object_name ?? ""}
+                      >
+                        Ag model: {weightsName(f.object_name ?? "")}
+                      </SelectItem>
+                    ))}
+                    {(own.data ?? []).map((f) => (
+                      <SelectItem
+                        key={f.object_name}
+                        value={f.object_name ?? ""}
+                      >
+                        Your weights: {weightsName(f.object_name ?? "")}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">
+                  A model already trained on similar plants learns faster from
+                  few labels. Outline models need outlines on the labels
+                  {hasOutlines ? "" : " (none yet: use Masks)"}.
+                </p>
+              </div>
+            )}
+            {!classifier && (
+              <>
+                <p
+                  className="bg-muted/40 rounded-md px-2 py-1.5 text-xs"
+                  data-testid="train-summary"
+                >
+                  Learns from {images.length} image
+                  {images.length === 1 ? "" : "s"}
+                  {dates.length > 1 ? ` over ${dates.length} dates` : ""}, each
+                  also flipped, turned and zoomed
+                  {lightCopies ? ", and copied in other light" : ""}, so fewer
+                  labels go further.
+                  {joined.length
+                    ? ` Includes ${joined.length} other date${joined.length === 1 ? "" : "s"}.`
+                    : ""}
+                </p>
+                <label
+                  className="flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs"
+                  data-testid="train-complete-only"
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={completeOnly}
+                    disabled={!completeCount}
+                    onChange={(e) => setCompletePick(e.target.checked)}
+                  />
+                  <span>
+                    <span className="font-medium">
+                      Only fully marked images ({completeCount} of{" "}
+                      {labeled.length})
+                    </span>
+                    : images checked for missed objects (Missed check, or saved
+                    by hand). On the others, an object nobody marked teaches the
+                    model to miss it.
+                    {completeCount < COMPLETE_ENOUGH &&
+                      ` Run Missed check on a few more images (${COMPLETE_ENOUGH} or more) to train on these alone.`}
+                  </span>
+                </label>
+                <details
+                  className="rounded-md border px-2 py-1.5"
+                  data-testid="train-advanced"
+                >
+                  <summary className="cursor-pointer text-xs font-medium">
+                    Advanced settings
+                  </summary>
+                  <div className="mt-2 space-y-3">
+                    {(others.data?.length ?? 0) > 0 && (
+                      <div
+                        className="space-y-1"
+                        data-testid="train-other-dates"
+                      >
+                        <Label className="text-xs">
+                          The same set on other dates (a model for the whole
+                          season); other experiments to widen it
+                        </Label>
+                        {(others.data ?? []).map((o) => {
+                          const n = Object.values(o.set.images).filter(
+                            (i) => i.done || i.pseudo,
+                          ).length
+                          return (
+                            <label
+                              key={o.directory}
+                              className="flex items-center gap-2 text-xs"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={
+                                  o.cross
+                                    ? added.has(o.directory)
+                                    : !left.has(o.directory)
+                                }
+                                onChange={(e) =>
+                                  (o.cross ? setAdded : setLeft)((cur) => {
+                                    const next = new Set(cur)
+                                    const on = o.cross
+                                      ? e.target.checked
+                                      : !e.target.checked
+                                    if (on) next.add(o.directory)
+                                    else next.delete(o.directory)
+                                    return next
+                                  })
+                                }
+                              />
+                              {o.cross ? "Other experiment: " : ""}
+                              {o.date} · {n} image{n === 1 ? "" : "s"}
+                            </label>
+                          )
+                        })}
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <Label className="text-xs">
+                        How many labels you have
+                      </Label>
+                      <Select value={preset} onValueChange={setPreset}>
+                        <SelectTrigger data-testid="train-preset">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {PRESETS.map((p) => (
+                            <SelectItem key={p.id} value={p.id}>
+                              {p.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-muted-foreground text-xs">
+                        {PRESETS.find((p) => p.id === preset)?.note}{" "}
+                        {images.length < 5 &&
+                          "With under 5 images there is nothing to hold back for checking, so the scores will look better than the model is."}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="train-light" className="text-xs">
+                        Even out the light
+                      </Label>
+                      <select
+                        id="train-light"
+                        className="bg-background h-8 w-full rounded border px-2 text-xs"
+                        value={lightCopies}
+                        onChange={(e) => setLightCopies(Number(e.target.value))}
+                        data-testid="train-light"
+                      >
+                        <option value={0}>Off</option>
+                        <option value={1}>
+                          1 copy of each frame in other light
+                        </option>
+                        <option value={2}>2 copies (default)</option>
+                        <option value={3}>3 copies</option>
+                      </select>
+                      <p className="text-muted-foreground text-xs">
+                        Darker, brighter, glare and shadow copies of the labeled
+                        frames: counts depend less on the day&rsquo;s light.
+                      </p>
+                    </div>
+                    <div className="space-y-1" data-testid="train-augment">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs">
+                          Augmentation (each training tile)
+                        </Label>
+                        <button
+                          type="button"
+                          className="text-muted-foreground text-xs underline hover:text-foreground"
+                          onClick={() => setAugment({ ...DEFAULT_AUGMENT })}
+                        >
+                          defaults
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                        {AUGMENT_CONTROLS.map((c) => (
+                          <label
+                            key={c.key}
+                            className="flex items-center gap-2 text-xs"
+                          >
+                            <span className="w-28 shrink-0">{c.label}</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={c.max}
+                              step={c.step}
+                              value={augment[c.key]}
+                              onChange={(e) =>
+                                setAugment((a) => ({
+                                  ...a,
+                                  [c.key]: Number(e.target.value),
+                                }))
+                              }
+                              className="min-w-0 flex-1"
+                            />
+                            <span className="text-muted-foreground w-10 text-right tabular-nums">
+                              {augment[c.key]}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                    {dates.length > 1 && (
+                      <div className="space-y-1" data-testid="train-held-out">
+                        <Label className="text-xs">
+                          Test on dates it does not train on (optional)
+                        </Label>
+                        <div className="flex flex-wrap gap-x-3 gap-y-1">
+                          {dates.map((d) => (
+                            <label
+                              key={d}
+                              className="flex items-center gap-1 text-xs"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={heldOut.has(d)}
+                                disabled={
+                                  !heldOut.has(d) &&
+                                  heldOut.size >= dates.length - 1
+                                }
+                                onChange={(e) =>
+                                  setHeldOut((cur) => {
+                                    const next = new Set(cur)
+                                    if (e.target.checked) next.add(d)
+                                    else next.delete(d)
+                                    return next
+                                  })
+                                }
+                              />
+                              {d}
+                            </label>
+                          ))}
+                        </div>
+                        <p className="text-muted-foreground text-xs">
+                          Their labels only score the model: how it does on a
+                          day it has not seen (pick a sunny and a dull one).
+                          Scores are given per date either way.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </details>
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-2 text-sm" data-testid="train-progress">
@@ -689,7 +794,16 @@ export function TrainModelDialog({
                     ` · precision ${metrics.precision.toFixed(2)}`}
                   {metrics.recall != null &&
                     ` · recall ${metrics.recall.toFixed(2)}`}
+                  {metrics.count_mae != null &&
+                    ` · count error ${metrics.count_mae.toFixed(1)} per image (images left out)`}
                 </p>
+                {typeof result.proposer_recall === "number" && (
+                  <p className="text-xs" data-testid="train-proposer-recall">
+                    The detector boxed{" "}
+                    {Math.round((result.proposer_recall as number) * 100)}% of
+                    the marked objects: the classifier cannot count the rest.
+                  </p>
+                )}
                 <ByDate result={result} />
                 <p className="text-muted-foreground text-xs">
                   Saved with your weights: pick it in any pipeline under “Your
@@ -727,7 +841,12 @@ export function TrainModelDialog({
             <Button
               onClick={() => void start()}
               disabled={
-                starting || isTest || !images.length || !objects || !name.trim()
+                starting ||
+                isTest ||
+                !images.length ||
+                !objects ||
+                !name.trim() ||
+                (classifier && !proposer)
               }
               data-testid="train-start"
             >

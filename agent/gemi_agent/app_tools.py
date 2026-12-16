@@ -827,6 +827,23 @@ def resolve_inference(args: dict) -> dict:
     return args
 
 
+def count_threshold_for(weights: str, date: Optional[str]) -> Optional[float]:
+    """The threshold a trained model counts with on a date: the date's own
+    (set in the Training tab's model check from that date's validated plots),
+    else the model's; None for models without a training record."""
+    if not weights.endswith(".pt"):
+        return None
+    try:
+        th = (json.loads(client().download(weights[: -len(".pt")] + ".json")).get("thresholds") or {})
+    except Exception:  # noqa: BLE001 — trained elsewhere: no record
+        return None
+    by_date = th.get("count_threshold_by_date") or {}
+    if date and isinstance(by_date.get(date), (int, float)):
+        return float(by_date[date])
+    t = th.get("count_threshold")
+    return float(t) if isinstance(t, (int, float)) else None
+
+
 def run_inference(args: dict) -> dict:
     """LOCATE_PLANTS: a detection / segmentation / classification model over images."""
     args = resolve_inference(args)
@@ -835,6 +852,12 @@ def run_inference(args: dict) -> dict:
     params = {k: args[k] for k in ("image_path", "images_prefix", "output_predictions_path", "count_label",
                                    "confidence_threshold", "iou_threshold") if args.get(k) is not None}
     params.update(args.get("model") or {})
+    if params.get("confidence_threshold") is None:
+        t = count_threshold_for(str(params.get("weights_path") or ""),
+                                (scope_from_path(params.get("images_prefix") or params.get("image_path") or "")
+                                 or {}).get("date"))
+        if t is not None:
+            params["confidence_threshold"] = t
     if args.get("per_plot") and params.get("images_prefix"):
         # Plot images + the scope's active boundaries: the worker then writes
         # each plot's count to the trait records (Analyze and map views).

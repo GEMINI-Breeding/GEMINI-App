@@ -429,3 +429,58 @@ export function nextStitchPrefix(
   const next = Math.max(0, ...existing.map((v) => v.version)) + 1
   return `${processedPrefix(scope)}AgRowStitch_v${next}/`
 }
+
+// ── The GPS track view ─────────────────────────────────────────────────────
+
+/**
+ * For every frame of the track, the index of the plot whose marked stretch
+ * holds it (-1: in no plot). A frame in two stretches goes to the first.
+ */
+export function plotOfFrames(
+  images: string[],
+  plots: PlotSelection[],
+): number[] {
+  const at = new Map(images.map((name, i) => [name, i]))
+  const out = new Array<number>(images.length).fill(-1)
+  plots.forEach((p, k) => {
+    const a = p.start_image ? at.get(p.start_image) : undefined
+    const b = p.end_image ? at.get(p.end_image) : undefined
+    if (a == null || b == null) return
+    const [s, e] = a <= b ? [a, b] : [b, a]
+    for (let i = s; i <= e; i++) if (out[i] < 0) out[i] = k
+  })
+  return out
+}
+
+/** A stretch this far below or above the median plot's frame count needs a look. */
+export const FRAME_COUNT_LOW = 0.6
+export const FRAME_COUNT_HIGH = 1.6
+
+/**
+ * Plots whose stretch holds far fewer or far more frames than the median
+ * plot: the marker slipped, two plots were joined, or the GPS jumped.
+ * Plot index → "short" | "long". Needs five marked plots to judge.
+ */
+export function frameCountOutliers(
+  images: string[],
+  plots: PlotSelection[],
+): Map<number, "short" | "long"> {
+  const at = new Map(images.map((name, i) => [name, i]))
+  const counts: [number, number][] = []
+  plots.forEach((p, k) => {
+    const a = p.start_image ? at.get(p.start_image) : undefined
+    const b = p.end_image ? at.get(p.end_image) : undefined
+    if (a != null && b != null) counts.push([k, Math.abs(b - a) + 1])
+  })
+  const out = new Map<number, "short" | "long">()
+  if (counts.length < 5) return out
+  const sorted = counts.map(([, n]) => n).sort((x, y) => x - y)
+  const mid = sorted.length >> 1
+  const median =
+    sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+  for (const [k, n] of counts) {
+    if (n < median * FRAME_COUNT_LOW) out.set(k, "short")
+    else if (n > median * FRAME_COUNT_HIGH) out.set(k, "long")
+  }
+  return out
+}

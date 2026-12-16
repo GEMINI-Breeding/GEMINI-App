@@ -115,6 +115,7 @@ import {
   type Run,
   updatePipeline,
 } from "@/features/process/lib/runStore"
+import { thresholdFor } from "@/features/training/lib/modelCheck"
 import useCustomToast from "@/hooks/useCustomToast"
 import { isLoggedIn } from "@/lib/auth"
 import { PlotSubsetPicker } from "./PlotSubsetPicker"
@@ -325,6 +326,9 @@ export function InferenceTool({
   const trainedThresholds = useTrainedThresholds(
     activeModel?.source === "local_weights" ? activeModel.weights_path : null,
   )
+  // This date's own threshold (model check on its validated plots), else the
+  // model's: then this date's counts are provisional.
+  const countWith = thresholdFor(trainedThresholds.data, scope.date)
   // Zero-shot labels for the next run only, pre-filled from the pipeline's
   // saved prompt — lets a researcher try prompts without editing the pipeline.
   const [promptOverrides, setPromptOverrides] = useState<
@@ -501,11 +505,9 @@ export function InferenceTool({
             prompt: activePrompt,
           }),
           outputPredictionsPath: outputPath,
-          // Count at the threshold chosen when the model was trained (from
-          // its validation labels), else the worker's default.
-          ...(typeof trainedThresholds.data?.count_threshold === "number"
-            ? { confidenceThreshold: trainedThresholds.data.count_threshold }
-            : {}),
+          // Count at this date's threshold (set on its validated plots), else
+          // the one chosen when the model was trained, else the worker's default.
+          ...(countWith ? { confidenceThreshold: countWith.threshold } : {}),
         },
       })
       return result.jobId
@@ -760,6 +762,16 @@ export function InferenceTool({
                   >
                     {endpointDescription(activeModel, localServerUrl)}
                   </p>
+                  {countWith && (
+                    <p
+                      className={`mt-1 text-xs ${countWith.perDate ? "text-muted-foreground" : "text-amber-600"}`}
+                      data-testid="inference-count-threshold"
+                    >
+                      {countWith.perDate
+                        ? `Counts at ${countWith.threshold.toFixed(2)}, this date's own threshold (from its validated plots).`
+                        : `Counts at ${countWith.threshold.toFixed(2)}, the model's threshold: provisional for this date until it has its own (Training tab, model check).`}
+                    </p>
+                  )}
                 </div>
                 {activeModel?.source === "huggingface" &&
                   activeModel.hf_zero_shot && (

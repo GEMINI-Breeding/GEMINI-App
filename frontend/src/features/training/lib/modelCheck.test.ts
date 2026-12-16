@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest"
 
 import {
   compareFresh,
+  dateThresholds,
   type FreshPlot,
   freshPlots,
   freshScore,
   matchThreshold,
   stopAdvice,
+  thresholdFor,
 } from "./modelCheck"
 
 // A model whose detections above 0.4 are the objects: `hand` of them at
@@ -63,5 +65,46 @@ describe("model check", () => {
     expect(stopAdvice([same, same])).toBe("stop")
     expect(stopAdvice([compareFresh(good, poor), same])).toBe("continue")
     expect(stopAdvice([same])).toBe("unknown")
+  })
+})
+
+describe("dateThresholds", () => {
+  const p = (name: string, hand: number, conf: number[]) => ({
+    name,
+    hand,
+    confidences: conf,
+  })
+  const dateOf = { a1: "d1", a2: "d1", b1: "d2", b2: "d2", b3: "d2" }
+
+  it("sets a dense date's threshold from one plot with enough objects", () => {
+    const plots = [p("a1", 12, [...Array(12).fill(0.8), 0.2, 0.2])]
+    const [d] = dateThresholds(plots, plots, dateOf)
+    expect(d.date).toBe("d1")
+    expect(d.threshold).toBeGreaterThan(0.2)
+    expect(d.fromTraining).toBe(false)
+  })
+
+  it("keeps a sparse date provisional until it has four plots", () => {
+    const three = [p("b1", 0, [0.3]), p("b2", 1, [0.6]), p("b3", 0, [])]
+    expect(dateThresholds(three, three, dateOf)[0].threshold).toBeNull()
+    const four = [...three, p("b4", 0, [0.4])]
+    const fourDates = { ...dateOf, b4: "d2" }
+    expect(dateThresholds(four, four, fourDates)[0].threshold).not.toBeNull()
+  })
+
+  it("falls back to training plots when the fresh ones are too few", () => {
+    const all = [p("a1", 6, Array(6).fill(0.7)), p("a2", 6, Array(6).fill(0.7))]
+    const [d] = dateThresholds([all[0]], all, dateOf)
+    expect(d.fromTraining).toBe(true)
+    expect(d.plots).toBe(2)
+  })
+})
+
+describe("thresholdFor", () => {
+  it("prefers the date's threshold over the model's", () => {
+    const th = { count_threshold: 0.3, count_threshold_by_date: { d1: 0.5 } }
+    expect(thresholdFor(th, "d1")).toEqual({ threshold: 0.5, perDate: true })
+    expect(thresholdFor(th, "d2")).toEqual({ threshold: 0.3, perDate: false })
+    expect(thresholdFor(null, "d1")).toBeNull()
   })
 })

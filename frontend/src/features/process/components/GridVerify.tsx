@@ -20,7 +20,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { useAuthedBlobUrl } from "@/features/process/components/predictionView"
 import { logAnswer } from "@/features/process/lib/answerLog"
-import type { GridCuts } from "@/features/process/lib/gridCuts"
+import type { GridCuts, OverProposing } from "@/features/process/lib/gridCuts"
 import type { QueueItem } from "@/features/process/lib/pseudoLabels"
 
 /** Tile sizes in screen pixels; medium (92) shows 40 tiles a page. */
@@ -62,7 +62,11 @@ export function GridVerify({
   logKey,
   cuts,
   restNo,
+  over,
 }: {
+  /** The model proposes far more confident boxes than the person found
+   *  (gridCuts.guardCuts): said in the header. */
+  over?: OverProposing | null
   /** The cuts in use (learned from the person's answers once enough). */
   cuts?: GridCuts
   /** Offer "all the rest are no" (likely-no band, when the person's answers
@@ -137,6 +141,15 @@ export function GridVerify({
       })
     onConfirm(ids, yes)
   }
+  /** Mark every tile on this page yes or no (then click the exceptions). */
+  const markAll = (yes: boolean) =>
+    setFlipped(
+      new Set(
+        page
+          .filter((p) => startsYes(p.ann.confidence) !== yes)
+          .map((p) => p.ann.id),
+      ),
+    )
   const left = items.length - page.length
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -151,6 +164,12 @@ export function GridVerify({
         const i = TILE_SIZES.findIndex((t) => t.px === tile)
         const j = e.key === "-" ? i - 1 : i + 1
         if (j >= 0 && j < TILE_SIZES.length) setTile(TILE_SIZES[j].px)
+      } else if (e.key === "n" || e.key === "N") {
+        e.preventDefault()
+        markAll(false)
+      } else if (e.key === "y" || e.key === "Y") {
+        e.preventDefault()
+        markAll(true)
       } else if (onUndo && (e.key === "Backspace" || e.key === "ArrowLeft")) {
         e.preventDefault()
         onUndo()
@@ -185,6 +204,17 @@ export function GridVerify({
           {rate && rate.n >= 5
             ? ` So far in this band: ${rate.yes} of ${rate.n} were yes.`
             : ""}
+          {over && (
+            <span
+              className="ml-1 font-medium text-amber-700 dark:text-amber-400"
+              data-testid="grid-over"
+            >
+              This model proposes {Math.round(over.confident)} likely {cls}s per
+              plot where your validated plots hold {over.found.toFixed(1)}:
+              nothing starts as yes until your answers show its confidence can
+              be trusted.
+            </span>
+          )}
           {cuts && (
             <span
               className="ml-1"
@@ -222,6 +252,27 @@ export function GridVerify({
                 {t.label}
               </button>
             ))}
+          </div>
+          <div
+            className="flex overflow-hidden rounded border"
+            title="Mark the whole page, then click the exceptions (keys N and Y)"
+          >
+            <button
+              type="button"
+              onClick={() => markAll(false)}
+              className="hover:bg-muted h-7 px-2 text-[11px]"
+              data-testid="grid-all-no"
+            >
+              All no
+            </button>
+            <button
+              type="button"
+              onClick={() => markAll(true)}
+              className="hover:bg-muted h-7 border-l px-2 text-[11px]"
+              data-testid="grid-all-yes"
+            >
+              All yes
+            </button>
           </div>
           <Button
             size="sm"

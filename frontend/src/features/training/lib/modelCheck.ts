@@ -209,3 +209,74 @@ export function freshPlots(
     .sort()
     .map((name) => ({ name, hand: hand[name], confidences: conf[name] }))
 }
+
+/**
+ * Per-date count thresholds. A threshold carried over from other dates
+ * miscounts most dates: in replays (2026 cowpea flowers) it counted 40 % of
+ * the flowers on the densest date and 2–8 times too many on the sparsest,
+ * while the same model with a threshold matched on 2–4 of that date's
+ * validated plots came within 0.9–1.3 times. A date's threshold is set once
+ * its validated plots hold DATE_MIN_OBJECTS objects (dense dates: 1–2 plots)
+ * or DATE_MIN_PLOTS plots (sparse dates, where a plot of 0–2 objects says
+ * little); until then its counts use the model's own threshold and are
+ * provisional.
+ */
+export const DATE_MIN_OBJECTS = 10
+export const DATE_MIN_PLOTS = 4
+
+export interface DateThreshold {
+  date: string
+  plots: number
+  objects: number
+  /** Matched on the date's plots; null while provisional. */
+  threshold: number | null
+  /** Set from plots the model was trained on (no fresh ones enough). */
+  fromTraining: boolean
+}
+
+const enough = (ps: FreshPlot[]) =>
+  ps.length > 0 &&
+  (ps.reduce((s, p) => s + p.hand, 0) >= DATE_MIN_OBJECTS ||
+    ps.length >= DATE_MIN_PLOTS)
+
+/** Each date's threshold from its validated plots: the model's fresh plots
+ *  when they are enough, else every validated plot of the date it ran on
+ *  (a model counts a little more readily on plots it learned from). */
+export function dateThresholds(
+  fresh: FreshPlot[],
+  all: FreshPlot[],
+  dateOf: Record<string, string>,
+): DateThreshold[] {
+  const dates = [...new Set(all.map((p) => dateOf[p.name]).filter(Boolean))]
+  return dates.sort().map((date) => {
+    const f = fresh.filter((p) => dateOf[p.name] === date)
+    const a = all.filter((p) => dateOf[p.name] === date)
+    const use = enough(f) ? f : enough(a) ? a : f.length ? f : a
+    return {
+      date,
+      plots: use.length,
+      objects: use.reduce((s, p) => s + p.hand, 0),
+      threshold: enough(use) ? matchThreshold(use) : null,
+      fromTraining: use !== f,
+    }
+  })
+}
+
+/** What a model counts with on a date: its per-date threshold if set, else
+ *  its own (provisional for that date). */
+export function thresholdFor(
+  th:
+    | {
+        count_threshold?: number
+        count_threshold_by_date?: Record<string, number>
+      }
+    | null
+    | undefined,
+  date: string | null | undefined,
+): { threshold: number; perDate: boolean } | null {
+  const d = date ? th?.count_threshold_by_date?.[date] : undefined
+  if (typeof d === "number") return { threshold: d, perDate: true }
+  if (typeof th?.count_threshold === "number")
+    return { threshold: th.count_threshold, perDate: false }
+  return null
+}

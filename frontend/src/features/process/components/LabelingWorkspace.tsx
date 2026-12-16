@@ -70,6 +70,7 @@ import {
 import {
   addCutAnswers,
   type CutAnswer,
+  guardCuts,
   learnCuts,
   readCutAnswers,
   restNoAllowed,
@@ -485,7 +486,28 @@ function LabelingSession({
   const [cutAnswers, setCutAnswers] = useState<CutAnswer[]>(() =>
     readCutAnswers(cutsKey),
   )
-  const cuts = useMemo(() => learnCuts(cutAnswers), [cutAnswers])
+  const learned = useMemo(() => learnCuts(cutAnswers), [cutAnswers])
+  // A model that proposes far more confident boxes per plot than the person
+  // found on their validated plots starts nothing as yes (gridCuts.guardCuts).
+  const { cuts, over: overProposing } = useMemo(() => {
+    const preds = Object.values(initial ?? {})
+    const confident = preds.length
+      ? preds.reduce(
+          (s, ps) =>
+            s +
+            ps.filter(
+              (p) =>
+                (!p.class || p.class === activeClass) &&
+                (p.confidence ?? 0) >= learned.yesAt,
+            ).length,
+          0,
+        ) / preds.length
+      : 0
+    const found = Object.values(set.images)
+      .filter((im) => isComplete(im))
+      .map((im) => im.annotations.filter((a) => a.cls === activeClass).length)
+    return guardCuts(learned, confident, found)
+  }, [learned, initial, set.images, activeClass])
   const noteAnswers = useCallback(
     (add: CutAnswer[]) =>
       setCutAnswers((prev) => addCutAnswers(cutsKey, prev, add)),
@@ -1950,6 +1972,7 @@ function LabelingSession({
                 : c < cuts.noBelow,
           )}
           cuts={cuts}
+          over={overProposing}
           // Test plots are seen whole: no skipping the rest.
           restNo={grid === "no" && set.role !== "test" && restNoAllowed(cuts)}
           onConfirm={answerPage}

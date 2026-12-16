@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { type CutAnswer, learnCuts, restNoAllowed } from "./gridCuts"
+import { type CutAnswer, guardCuts, learnCuts, restNoAllowed } from "./gridCuts"
 import { GRID_NO_BELOW, GRID_YES_AT } from "./pseudoLabels"
 
 const make = (rows: [number, number, number][]): CutAnswer[] =>
@@ -68,5 +68,26 @@ describe("learnCuts", () => {
     expect(c.noBelow).toBeLessThanOrEqual(0.4)
     expect(c.yesAt).toBeGreaterThanOrEqual(0.6)
     expect(c.yesAt).toBeLessThanOrEqual(0.85)
+  })
+})
+
+describe("guardCuts", () => {
+  const start = learnCuts([])
+  it("starts nothing as yes when a model over-proposes", () => {
+    const { cuts, over } = guardCuts(start, 400, [0, 2, 1])
+    expect(over).toEqual({ confident: 400, found: 1 })
+    expect(cuts.yesAt).toBeGreaterThan(1)
+    expect(cuts.midYesAt).toBeGreaterThan(1)
+    expect(cuts.noBelow).toBe(start.noBelow)
+  })
+  it("leaves a model alone that proposes about what was found", () => {
+    expect(guardCuts(start, 5, [4, 6]).over).toBeNull()
+    // few objects per plot: up to 3 confident boxes is not over-proposing
+    expect(guardCuts(start, 3, [0, 0, 1]).over).toBeNull()
+  })
+  it("needs two validated plots, and gives way to learned cuts", () => {
+    expect(guardCuts(start, 400, [1]).over).toBeNull()
+    const learned = { ...start, n: 40 }
+    expect(guardCuts(learned, 400, [0, 1]).cuts).toBe(learned)
   })
 })

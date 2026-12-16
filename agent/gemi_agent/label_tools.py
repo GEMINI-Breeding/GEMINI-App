@@ -533,12 +533,14 @@ def label_pseudo(args: dict) -> dict:
 
 # -- training -----------------------------------------------------------------
 
-def _coco(sets: list[dict], classes: list[str]) -> dict:
+def _coco(sets: list[dict], classes: list[str], complete_only: bool = False) -> dict:
     cat = {c: i + 1 for i, c in enumerate(classes)}
     images, annotations, iid, aid = [], [], 0, 0
     for lset in sets:
         for path, img in lset["images"].items():
             if not img.get("done") and not img.get("pseudo"):
+                continue
+            if complete_only and not img.get("complete"):
                 continue
             iid += 1
             images.append({"id": iid, "file_name": path, "width": img.get("width") or 0, "height": img.get("height") or 0})
@@ -578,9 +580,12 @@ def train_model(args: dict) -> dict:
                                              for a in i.get("annotations") or [] if a.get("status") == "kept"})
     if isinstance(classes, str):
         classes = [c.strip() for c in classes.split(",") if c.strip()]
-    coco = _coco(sets, list(classes))
+    classifier = str(args.get("kind") or "detector") == "classifier"
+    # A crop classifier reads every unmarked box as "not the object": fully marked images only.
+    coco = _coco(sets, list(classes), complete_only=classifier)
     if not coco["images"]:
-        raise ValueError("no images marked done in those sets: label_edit … done=true first")
+        raise ValueError("no fully marked (complete) images in those sets: validate plots in the app first"
+                         if classifier else "no images marked done in those sets: label_edit … done=true first")
     name = str(args.get("name") or "-".join(classes) or "model")
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name).strip("_") or "labels"
     obj = f"Models/training/sets/{int(time.time() * 1000)}-{safe}.json"
@@ -589,23 +594,31 @@ def train_model(args: dict) -> dict:
     params: dict[str, Any] = {"coco_path": obj, "name": name, "label_sets": where,
                               "preset": args.get("preset") or ("few" if len(coco["images"]) < 30 else "standard")}
     base = str(args.get("base") or "yolo11s")
-    if base.startswith(("Models/", "weights:")) or base.endswith(".pt"):
+    if classifier:
+        det = args.get("proposer")
+        if not det:
+            raise ValueError("proposer: the detector whose boxes the classifier sorts ('weights:<path>')")
+        params = {"coco_path": obj, "name": name, "label_sets": where, "kind": "crop_classifier",
+                  "proposer_weights_path": _model_spec(det if ":" in str(det) else f"weights:{det}",
+                                                       "detection")["weights_path"]}
+    elif base.startswith(("Models/", "weights:")) or base.endswith(".pt"):
         params["base_weights_path"] = _model_spec(base if ":" in base else f"weights:{base}", "detection")["weights_path"]
         if params["base_weights_path"].startswith("Models/weights/"):
             params["version_of"] = params["base_weights_path"]   # a new version of that model
     else:
         params["base"] = base
-    light = args.get("light_robust")
-    params["light_robust"] = 2 if light is None else int(light)
-    val_dates = args.get("val_dates") or []
+    if not classifier:
+        light = args.get("light_robust")
+        params["light_robust"] = 2 if light is None else int(light)
+    val_dates = [] if classifier else (args.get("val_dates") or [])
     if isinstance(val_dates, str):
         val_dates = [d.strip() for d in val_dates.split(",") if d.strip()]
     if val_dates:
         params["val_dates"] = list(val_dates)
     for k in ("epochs", "imgsz", "freeze"):
-        if args.get(k) is not None:
+        if args.get(k) is not None and not classifier:
             params[k] = int(args[k])
-    if args.get("val_fraction") is not None:
+    if args.get("val_fraction") is not None and not classifier:
         params["val_fraction"] = float(args["val_fraction"])
     job = client().submit_job("TRAIN_MODEL", params, exp)
     return {"result": {"job_id": str(job.get("id")), "images": len(coco["images"]),
@@ -629,7 +642,9 @@ def train_result(args: dict) -> dict:
         out = {"status": "COMPLETED", **{k: r.get(k) for k in (
             "name", "weights_path", "base", "preset", "epochs_run", "device", "metrics", "images_train", "images_val",
             "tiles_train", "objects", "classes", "validation_is_training", "metrics_by_date", "val_dates",
-            "objects_by_source", "light_robust", "parent", "version_of")}}
+            "objects_by_source", "light_robust", "parent", "version_of", "kind", "proposer", "proposer_recall",
+            "thresholds")}}
+        out = {k: v for k, v in out.items() if v is not None}
         out["next"] = {"tool": "run_inference", "args": {"run": "<site crop date>", "model": f"weights:{r.get('weights_path')}",
                                                         "count_label": r.get("name")}}
         if r.get("validation_is_training"):
@@ -679,11 +694,17 @@ _app(train_model, "Train a detector (TRAIN_MODEL on the ML worker) from the done
      "one or more runs (several dates of one crop make one training set; confirmed and confident pseudo-labels count, "
      "open questions do not). Results are scored per date. base = yolo11n | yolo11s (default) | "
      "yolo11m, or weights to fine-tune ('weights:<path>', e.g. an earlier model of the same object). preset = few "
-     "(< 30 images) | standard | quick. Returns the job and the next calls.",
+     "(< 30 images) | standard | quick. kind = classifier trains a crop classifier instead: proposer (a detector "
+     "already trained on the object, 'weights:<path>') boxes down to 0.01 and the classifier, trained in minutes on "
+     "the fully validated (complete) plots only, decides which boxes count; counting thresholds are set per date. "
+     "It matched a detector trained on all labels after ~300 labeling decisions on cowpea flowers, but cannot count "
+     "objects the proposer never boxes (see train_result's proposer recall). Returns the job and the next calls.",
      {"runs": {**_strs, "description": "the runs (site crop date each)"}, "run": _str,
       "set": {**_str, "description": "the sets' name (default: default)"}, "name": {**_str, "description":
       "the model's name (also the trait name)"}, "classes": _strs, "base": _str, "preset": _str, "epochs": _int,
       "imgsz": _int, "freeze": _int, "val_fraction": _num,
+      "kind": {**_str, "description": "detector (default) | classifier"},
+      "proposer": {**_str, "description": "kind=classifier: the detector whose boxes it sorts ('weights:<path>')"},
       "light_robust": {**_int, "description": "copies of each training tile in other light (0-3, default 2): "
                        "counts that depend less on the day's light"},
       "val_dates": {**_strs, "description": "dates held out of training to score it on days it has not seen"}},

@@ -36,6 +36,8 @@ export interface Lineage {
   metrics_by_date?: Record<string, LineageMetrics>
   thresholds?: {
     count_threshold?: number
+    /** Per-date count thresholds (model check on validated plots). */
+    count_threshold_by_date?: Record<string, number>
     f1_threshold?: number
     f1?: number
     labeled_objects?: number

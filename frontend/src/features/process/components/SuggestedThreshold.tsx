@@ -30,6 +30,8 @@ const MIN_OBJECTS = 20
 
 export interface TrainedThresholds {
   count_threshold?: number
+  /** Per-date count thresholds (model check on validated plots). */
+  count_threshold_by_date?: Record<string, number>
   f1_threshold?: number
   f1?: number
   labeled_objects?: number
@@ -51,7 +53,9 @@ export function useTrainedThresholds(weightsPath: string | null | undefined) {
       )
       if (!r.ok) return null
       const j = (await r.json()) as { thresholds?: TrainedThresholds | null }
-      return j.thresholds && typeof j.thresholds.count_threshold === "number"
+      return j.thresholds &&
+        (typeof j.thresholds.count_threshold === "number" ||
+          Object.keys(j.thresholds.count_threshold_by_date ?? {}).length > 0)
         ? j.thresholds
         : null
     },

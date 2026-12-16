@@ -26,6 +26,9 @@ import { readJson, writeJson } from "../lib/data"
 import {
   compareFresh,
   confidencesByImage,
+  DATE_MIN_OBJECTS,
+  DATE_MIN_PLOTS,
+  dateThresholds,
   type FreshPlot,
   freshPlots,
   freshScore,
@@ -169,6 +172,7 @@ export function ModelCheck({
     const trainedKnown = Boolean(cocoPaths[i])
     const trained = new Set(cocos[i]?.data ?? [])
     const fresh: FreshPlot[] = freshPlots(hand, conf, trained)
+    const all: FreshPlot[] = freshPlots(hand, conf, new Set())
     const missing = Object.keys(hand).filter(
       (n) => !(n in conf) && !trained.has(n),
     )
@@ -177,6 +181,7 @@ export function ModelCheck({
       entry: byKey.get(key),
       fresh,
       score: freshScore(fresh),
+      dates: dateThresholds(fresh, all, dateOf),
       trainedKnown,
       missing,
     }
@@ -260,6 +265,49 @@ export function ModelCheck({
     await qc.invalidateQueries({ queryKey: ["model-lineage"] })
     toast.success(
       `${m.entry?.name}: counts with ${m.score.threshold.toFixed(2)} from now on`,
+    )
+  }
+
+  // Per-date thresholds for the model the plan validates (and counts) with.
+  const counting = perModel.find((m) => m.key === planModel) ?? perModel[0]
+  const savedByDate = useMemo(
+    () => counting?.entry?.lineage?.thresholds?.count_threshold_by_date ?? {},
+    [counting],
+  )
+  const readyDates = (counting?.dates ?? []).filter((d) => d.threshold !== null)
+  const changedDates = readyDates.filter(
+    (d) =>
+      savedByDate[d.date] === undefined ||
+      Math.abs((savedByDate[d.date] ?? 0) - (d.threshold ?? 0)) >= 0.02,
+  )
+  const applyDateThresholds = async () => {
+    const m = counting
+    const w =
+      m?.entry?.model.source === "local_weights"
+        ? m.entry.model.weights_path
+        : null
+    const path = w ? lineagePath(w) : null
+    if (!path || !readyDates.length) return
+    const cur = (await readJson<Record<string, unknown>>(path)) ?? {}
+    const th = (cur.thresholds ?? {}) as Record<string, unknown>
+    const by = {
+      ...((th.count_threshold_by_date as Record<string, number>) ?? {}),
+    }
+    for (const d of readyDates) by[d.date] = d.threshold as number
+    await writeJson(path, {
+      ...cur,
+      thresholds: {
+        ...th,
+        count_threshold_by_date: by,
+        count_by_date_plots: Object.fromEntries(
+          readyDates.map((d) => [d.date, d.plots]),
+        ),
+      },
+    })
+    await qc.invalidateQueries({ queryKey: ["model-lineage-full"] })
+    await qc.invalidateQueries({ queryKey: ["model-lineage"] })
+    toast.success(
+      `${m?.entry?.name}: ${readyDates.length} dates count with their own threshold from the next run`,
     )
   }
 
@@ -376,6 +424,100 @@ export function ModelCheck({
           ))}
         </tbody>
       </table>
+      {counting && counting.dates.length > 0 && (
+        <div className="space-y-1" data-testid={`date-thresholds-${object}`}>
+          <p className="font-medium">
+            Count threshold per date ({counting.entry?.name ?? counting.key})
+          </p>
+          <p className="text-muted-foreground">
+            One threshold for every date miscounts: dense dates come out low,
+            sparse ones high. Each date gets its own once it has{" "}
+            {DATE_MIN_OBJECTS} validated {object}s, or {DATE_MIN_PLOTS}{" "}
+            validated plots; until then its counts use the model&rsquo;s
+            threshold and are provisional.
+          </p>
+          <table className="w-full">
+            <thead className="text-muted-foreground">
+              <tr>
+                <th className="p-1 text-left font-medium">Date</th>
+                <th className="p-1 text-right font-medium">Plots</th>
+                <th className="p-1 text-right font-medium">
+                  {object[0].toUpperCase() + object.slice(1)}s
+                </th>
+                <th className="p-1 text-right font-medium">Threshold</th>
+                <th className="p-1 text-left font-medium">Counts</th>
+              </tr>
+            </thead>
+            <tbody>
+              {counting.dates.map((d) => (
+                <tr
+                  key={d.date}
+                  className="border-t"
+                  data-testid={`date-threshold-${d.date}`}
+                >
+                  <td className="p-1">{d.date}</td>
+                  <td className="p-1 text-right">{d.plots}</td>
+                  <td className="p-1 text-right">{d.objects}</td>
+                  <td className="p-1 text-right">
+                    {d.threshold !== null ? d.threshold.toFixed(2) : "–"}
+                    {savedByDate[d.date] !== undefined && (
+                      <span className="text-muted-foreground">
+                        {" "}
+                        (now {savedByDate[d.date].toFixed(2)})
+                      </span>
+                    )}
+                  </td>
+                  <td className="p-1">
+                    {d.threshold === null ? (
+                      <span className="text-amber-600">
+                        provisional: validate{" "}
+                        {Math.max(
+                          1,
+                          Math.min(
+                            DATE_MIN_PLOTS - d.plots,
+                            Math.ceil(
+                              (DATE_MIN_OBJECTS - d.objects) /
+                                Math.max(1, d.objects / Math.max(1, d.plots)),
+                            ),
+                          ),
+                        )}{" "}
+                        more plot(s)
+                      </span>
+                    ) : savedByDate[d.date] !== undefined ? (
+                      "own threshold"
+                    ) : (
+                      "ready"
+                    )}
+                    {d.fromTraining && d.threshold !== null && (
+                      <span
+                        className="text-muted-foreground"
+                        title="Too few fresh plots on this date: set on plots the model was trained on, where it counts a little more readily"
+                      >
+                        {" "}
+                        · incl. training plots
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {counting.entry?.model.source === "local_weights" &&
+            changedDates.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => void applyDateThresholds()}
+                data-testid={`date-thresholds-apply-${object}`}
+                title="Save these thresholds with the model: inference on each date counts with its own (Analyze counts after the next run)"
+              >
+                Count each date with its own threshold ({changedDates.length}{" "}
+                {changedDates.length === 1 ? "date" : "dates"})
+              </Button>
+            )}
+        </div>
+      )}
       {step0 && chain.length > 1 && (
         <p data-testid={`model-check-verdict-${object}`}>
           <span className="font-medium">{chain[0].entry?.name}</span> against{" "}
