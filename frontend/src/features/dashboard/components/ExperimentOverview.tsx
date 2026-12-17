@@ -22,6 +22,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useProcess } from "@/contexts/ProcessContext"
+import { useDateScopes } from "@/features/analyze/hooks/useTraitsByDate"
+import { datesTheAxis } from "@/features/analyze/lib/dateScope"
 import { FieldGlance } from "@/features/dashboard/components/FieldGlance"
 import { apiUrl } from "@/features/files/lib/download"
 import { InferencePreview } from "@/features/process/components/InferencePreview"
@@ -39,6 +41,7 @@ import {
 } from "@/features/process/lib/runStore"
 import { experimentLabel, isHiddenScope } from "@/lib/experimentAlias"
 import { traitLabel } from "@/lib/traitName"
+import { oneModelPerTrait, useTraitSources } from "@/lib/traitSources"
 import { useTraitRecords } from "../hooks/useTraitData"
 import type { AnalysisConfig, AnalysisKind } from "../types"
 import {
@@ -521,6 +524,8 @@ function NextSteps({
 export function ExperimentOverview() {
   const navigate = useNavigate()
   const records = useTraitRecords()
+  const dateScopes = useDateScopes()
+  const traitSources = useTraitSources()
   const runs = useAllRuns()
   const choices = useMemo<Choice[]>(() => {
     const latest = new Map<string, string>()
@@ -597,8 +602,13 @@ export function ExperimentOverview() {
     ? { season: group.season, population: group.population }
     : {}
   const recs = inScope(all, scope)
-  const traits = traitsOf(recs)
-  const traitDates = datesOf(recs)
+  // One model's copy of each count (the one picked in Analyze), not all.
+  const traits = oneModelPerTrait(traitsOf(recs), traitSources)
+  // Flight dates: a sheet of season-wide traits (yield) stored on its
+  // upload day is not a date of its own.
+  const traitDates = datesOf(
+    recs.filter((r) => datesTheAxis(r.trait_columns, dateScopes)),
+  )
   const datesPerTrait = new Map(
     traits.map((t) => [
       t,
@@ -647,7 +657,22 @@ export function ExperimentOverview() {
       ? datePick
       : (traitDates.at(-1) ?? dates.at(-1))
   const trait = counts[0] ?? traits[0]
-  const mapShown = mapTrait && traits.includes(mapTrait) ? mapTrait : trait
+  // The map shows a trait measured on the chosen date (or once for the
+  // season, which holds on every date), not one with no values there.
+  const day = (date ?? "").slice(0, 10)
+  const mapTraits = [...counts, ...others].filter(
+    (t) =>
+      dateScopes.get(t) === "season" ||
+      recs.some(
+        (r) => r.date.slice(0, 10) === day && r.trait_columns.includes(t),
+      ),
+  )
+  const mapShown =
+    mapTrait && mapTraits.includes(mapTrait)
+      ? mapTrait
+      : mapTraits.includes(trait ?? "")
+        ? trait
+        : mapTraits[0]
   const where = {
     experiment: choice.experiment,
     season: choice.season,
@@ -758,9 +783,10 @@ export function ExperimentOverview() {
             <FieldGlance
               key={`${mapShown}|${date}`}
               config={config("field", mapShown, date)}
-              traits={[...counts, ...others]}
+              traits={mapTraits}
               trait={mapShown}
               date={date}
+              seasonWide={dateScopes.get(mapShown) === "season"}
               boundaryDirs={[
                 ...new Set(
                   runsHere
@@ -783,6 +809,14 @@ export function ExperimentOverview() {
                 })
               }
             />
+          ) : date ? (
+            <p
+              className="text-muted-foreground text-sm"
+              data-testid="tile-map-empty"
+            >
+              No trait was measured on {fmtDate(date)}. Pick another date above,
+              or process this flight's traits.
+            </p>
           ) : null}
         </Tile>
         <Tile

@@ -50,6 +50,7 @@ export function FieldGlance({
   boundaryDirs,
   onTrait,
   onOpenPlot,
+  seasonWide = false,
 }: {
   /** The experiment scope (experiment, season, site, population). */
   config: AnalysisConfig
@@ -60,6 +61,9 @@ export function FieldGlance({
   boundaryDirs: string[]
   onTrait: (t: string) => void
   onOpenPlot: (plot: string) => void
+  /** The trait is measured once for the season: its values hold on any
+   *  date, whatever date they are stored under. */
+  seasonWide?: boolean
 }) {
   const records = useScopedTraitRecords({ ...config, traits: [trait] }, trait)
   const bounds = useQueries({
@@ -92,7 +96,8 @@ export function FieldGlance({
       { sum: number; n: number; acc: string | null; rc?: [number, number] }
     >()
     for (const r of records.data ?? []) {
-      if (recordDate(r) !== date || r.plot_number == null) continue
+      if ((!seasonWide && recordDate(r) !== date) || r.plot_number == null)
+        continue
       const v =
         typeof r.trait_value === "number"
           ? r.trait_value
@@ -161,7 +166,7 @@ export function FieldGlance({
       })),
       north: null,
     }
-  }, [records.data, date, stamp])
+  }, [records.data, date, stamp, seasonWide])
 
   const vals = plots.flatMap((p) => (p.value == null ? [] : [p.value]))
   const lo = vals.length ? Math.min(...vals) : 0

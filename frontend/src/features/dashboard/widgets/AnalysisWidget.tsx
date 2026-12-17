@@ -259,13 +259,17 @@ function Trend({
   onHideTrait?: (trait: string) => void
   onUnavailable?: (unavailable: boolean) => void
 }) {
-  const dates = datesOf(records).slice(-12)
   // Only traits measured on two or more dates have a trend to show.
   const hidden = new Set(config.hiddenTraits ?? [])
   const withTrend = (
     config.traits.length ? config.traits : trendTraits(records)
   ).filter((t) => !hidden.has(t))
   const traits = withTrend.slice(0, TREND_MAX)
+  // The dates these traits were measured on: not a date that holds only
+  // other traits (a season-wide sheet stored on its upload day).
+  const dates = datesOf(
+    records.filter((r) => traits.some((t) => r.trait_columns.includes(t))),
+  ).slice(-12)
   const unavailable = withTrend.length === 0
   useEffect(() => {
     onUnavailable?.(unavailable)
@@ -335,7 +339,7 @@ function Trend({
               .slice(0, 3)
               .map(
                 (m) =>
-                  `${m.t} ${m.c >= 0 ? "up" : "down"} ${Math.abs(m.c).toFixed(0)}%`,
+                  `${traitLabel(m.t)} ${m.c >= 0 ? "up" : "down"} ${Math.abs(m.c).toFixed(0)}%`,
               )
               .join(", ") +
             "."
