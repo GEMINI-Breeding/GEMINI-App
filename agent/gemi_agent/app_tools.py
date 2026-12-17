@@ -154,6 +154,29 @@ def browse(args: dict) -> dict:
     return {"result": out}
 
 
+def trait_date_scope(args: dict) -> dict:
+    """Set when a trait's values apply in Analyze: on their own date, under the
+    closest flight date, or once for the whole season (every date)."""
+    import json as _json
+    from urllib.parse import quote
+
+    scope = str(args.get("scope", "")).strip()
+    if scope not in ("date", "nearest", "season"):
+        raise ValueError("scope must be date, nearest or season")
+    c = client()
+    name = str(args["trait"])
+    found = c.get_json("/api/traits?trait_name=" + quote(name)) or []
+    row = next((t for t in found if t.get("trait_name") == name), None)
+    if row is None:
+        raise ValueError(f"no trait named {name!r}")
+    info = row.get("trait_info") or {}
+    if isinstance(info, str):
+        info = _json.loads(info or "{}")
+    info = {**info, "date_scope": scope}
+    c.request("PATCH", f"/api/traits/id/{row['id']}", {"trait_info": info})
+    return {"trait": name, "date_scope": scope}
+
+
 def reference_datasets(args: dict) -> dict:
     rows = client().get_json("/api/reference_data/") or []
     keep = ("id", "name", "experiment", "location", "population", "dataset_date", "trait_columns", "plot_count")
@@ -957,6 +980,12 @@ _app(sync_positions, "Data Sync for a run: positions for every photo from their 
      ["run"], "jobs")
 _app(reference_datasets, "Reference data loaded in the app (field designs, hand-measured traits per plot).",
      {}, [], "status")
+_app(trait_date_scope, "Set when a trait's values apply in Analyze: scope=season for traits measured once (yield, "
+     "seed weight, flowering time; shown on every date instead of the upload date), nearest for hand measurements "
+     "on days without a flight (shown under the closest flight date), date (the default) for values on their own "
+     "date. Records are not changed.",
+     {"trait": {**_str, "description": "exact trait name"},
+      "scope": {**_str, "enum": ["date", "nearest", "season"]}}, ["trait", "scope"], "jobs")
 _app(upload, "Start a background upload of local files or folders into the app; returns a task id to poll with "
      "`tasks`. Creates the experiment/site/population/season/platform/sensor if missing. data_type: amiga_bin "
      "(rover .bin logs; extraction is queued per file), images, orthomosaic, gps_log (a GPS track — GPX, NMEA, "

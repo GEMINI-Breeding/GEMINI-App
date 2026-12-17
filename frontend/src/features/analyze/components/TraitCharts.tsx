@@ -74,6 +74,9 @@ interface TraitChartsProps {
   traitUnits?: string
   /** Opened from a link (a run's trait results): the chart to show first. */
   initialChart?: ChartType
+  /** Measured once for the season (yield, seed weight): no through-the-
+   *  season charts; genotype means first. */
+  seasonWide?: boolean
   /** …and the scope to filter to (each a single value). */
   initialFilters?: {
     experiment?: string
@@ -300,6 +303,7 @@ export function TraitCharts({
   traitUnits,
   initialChart,
   initialFilters,
+  seasonWide = false,
 }: TraitChartsProps) {
   // The chart picked, else the default: genotypes through the season when
   // the plots have genotypes, the field's spread per date otherwise.
@@ -366,8 +370,19 @@ export function TraitCharts({
     () => extractGenotypes(allRecords ?? []).length > 0,
     [allRecords],
   )
+  const overTime = (c: ChartType) =>
+    c === "genotype-trend" || c === "date-trend"
+  const chosen =
+    chartChoice && !(seasonWide && overTime(chartChoice)) ? chartChoice : null
   const chartType: ChartType =
-    chartChoice ?? (hasGenotypes ? "genotype-trend" : "date-trend")
+    chosen ??
+    (seasonWide
+      ? hasGenotypes
+        ? "forest"
+        : "histogram"
+      : hasGenotypes
+        ? "genotype-trend"
+        : "date-trend")
 
   const filtered = useMemo(() => {
     if (!allRecords) return []
@@ -449,10 +464,13 @@ export function TraitCharts({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="genotype-trend" disabled={!hasGenotypes}>
+              <SelectItem
+                value="genotype-trend"
+                disabled={!hasGenotypes || seasonWide}
+              >
                 Genotypes through the season
               </SelectItem>
-              <SelectItem value="date-trend">
+              <SelectItem value="date-trend" disabled={seasonWide}>
                 Field through the season
               </SelectItem>
               <SelectItem value="season-table">Season table</SelectItem>
@@ -472,6 +490,15 @@ export function TraitCharts({
               <SelectItem value="gge">GGE biplot</SelectItem>
             </SelectContent>
           </Select>
+          {seasonWide && (
+            <span
+              className="text-muted-foreground text-xs"
+              data-testid="trait-charts-season-wide"
+            >
+              Measured once for the season: shown by genotype and plot, not by
+              date.
+            </span>
+          )}
         </div>
 
         {chartType !== "season-trend" &&

@@ -4,7 +4,6 @@
  * features/process.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-
 import {
   DatasetsService,
   ExperimentsService,
@@ -19,6 +18,7 @@ import {
 import { idAsString } from "@/features/admin/lib/ids"
 import { useJob, useJobs } from "@/features/process/hooks/useJobs"
 import { getToken } from "@/lib/auth"
+import { traitLabel } from "@/lib/traitName"
 
 export const GWAS_JOB_TYPE = "RUN_GWAS"
 
@@ -184,7 +184,7 @@ export function useTraitNameMap() {
       const map = new Map<string, string>()
       for (const t of list ?? []) {
         if (t?.id == null) continue
-        map.set(idAsString(t.id), t.trait_name ?? "")
+        map.set(idAsString(t.id), traitLabel(t.trait_name))
       }
       return map
     },

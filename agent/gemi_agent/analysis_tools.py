@@ -8,6 +8,7 @@ Everything is named in words: an experiment, a season, a site, a trait
 """
 from __future__ import annotations
 
+import json
 import statistics
 from typing import Any, Optional
 
@@ -91,7 +92,7 @@ def _scope(args: dict) -> tuple[dict, list[dict]]:
     """The request filters and the catalog rows they select."""
     cat = _catalog()
     if not cat:
-        raise ValueError("there is no trait data in the app yet (traits come from trait extraction, canopy_cover, "
+        raise ValueError("there is no trait data in the app yet (traits come from trait extraction, vegetation_fraction, "
                          "inference per plot, or an imported table)")
     exps = _pick(args.get("experiment"), [str(c["experiment_name"]) for c in cat], "experiment")
     rows = [c for c in cat if exps is None or c["experiment_name"] in exps]
@@ -109,6 +110,8 @@ def _scope(args: dict) -> tuple[dict, list[dict]]:
         body["season_names"] = seasons
     if sites:
         body["site_names"] = sites
+    if args.get("population"):
+        body["populations"] = [p.strip() for p in str(args["population"]).split(",") if p.strip()]
     return body, rows
 
 
@@ -284,8 +287,34 @@ def analyze(args: dict) -> dict:
     if res.get("status") not in (None, "ok"):
         out["status"] = res.get("status")
         out["tell_the_person"] = res.get("message") or f"the analysis could not run: {res.get('status')}"
+    elif kind in ("correlation", "pca"):
+        saved = _save_run(kind, body, out["tell_the_person"])
+        if saved:
+            out["saved"] = "listed under Recent analyses in Analyze > Multivariate"
     out["see_it_in_the_app"] = "Analyze tab" + (" > Multivariate" if kind not in ("summary", "field") else "")
     return {"result": out}
+
+
+ANALYSES_DIR = "Analyses/multivariate"
+
+
+def _save_run(kind: str, body: dict, summary: str) -> bool:
+    """Keep the run for the Multivariate tab's Recent analyses list (its
+    settings and one-line result; the app runs it again when opened)."""
+    import datetime
+
+    at = datetime.datetime.now(datetime.timezone.utc)
+    stamp = at.strftime("%Y-%m-%dT%H-%M-%S-") + f"{at.microsecond // 1000:03d}Z"
+    run = {"id": f"{stamp}-{kind}", "kind": kind, "at": at.isoformat(), "by": "agent",
+           "request": {"aggregation": "mean", "collapse_replicates": kind != "manova", **body},
+           "summary": summary}
+    data = json.dumps(run).encode()
+    name = f"{ANALYSES_DIR}/{run['id']}.json"
+    try:
+        client().upload_chunk(data, 0, 1, f"agent:{name}:{len(data)}", name)
+        return True
+    except Exception:
+        return False
 
 
 _tool(traits_available, "What trait data the app holds (the Analyze tab's contents): per experiment, season and site, "
@@ -298,5 +327,7 @@ _tool(analyze, "Run one of the Analyze tab's analyses on trait data and get the 
        "experiment": {**_str, "description": "words naming the experiment"},
        "traits": {**_str, "description": "trait names or words for them, comma separated (\"yield, height\"); omit for all"},
        "season": {**_str, "description": "a season if only one is wanted (default: all)"},
-       "site": {**_str, "description": "a site if only one is wanted (default: all)"}},
+       "site": {**_str, "description": "a site if only one is wanted (default: all)"},
+       "population": {**_str, "description": "the population (crop) when the field has more than one, e.g. "
+                      "\"Cowpea\" in a field that also has sorghum plots"}},
       ["kind", "experiment"], track=False, group="analysis")

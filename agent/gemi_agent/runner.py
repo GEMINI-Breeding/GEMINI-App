@@ -45,7 +45,7 @@ DEFAULTS = {"base_url": "http://127.0.0.1:8000/v1", "model": "gemma4", "api_key"
 # Always available: orientation, progress, and the things every stage needs.
 CORE_TOOLS = ("next_step", "continue_run", "run_facts", "read_skill", "status", "process_runs", "processes", "start_process", "stop_process",
               "hpc", "jobs", "job_detail", "wait_jobs", "cancel_job", "tasks", "wait_task", "browse", "datasets",
-              "entities", "inference_stats", "stitch_stats", "canopy_cover", "traits_available", "analyze",
+              "entities", "inference_stats", "stitch_stats", "vegetation_fraction", "traits_available", "analyze",
               "genotype_studies", "gwas", "gwas_result", "cluster_rules", "field_layout", "cluster_folder")
 _SKILL_TOOLS: dict[str, list[str]] = {}
 

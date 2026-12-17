@@ -10,7 +10,7 @@ description: Run the aerial (drone) pipeline — upload images, build the orthom
 1. `continue_run` with `run` naming the drone run — builds the orthomosaic, waits, and goes on.
 2. It stops at **Plot boundaries** needing the person: the field design file, which end the first tier is at, which side the first bed is on. Record their answers with `run_facts`, then `continue_run` again.
 3. It returns an overlay picture: show it and ask if every box sits on one plot. Yes: `continue_run` with `boundaries_confirmed` true.
-4. It then cuts plot images and measures canopy cover. Models: `read_skill` `inference`.
+4. It then cuts plot images and measures vegetation fraction. Models: `read_skill` `inference`.
 An orthomosaic takes 30 minutes to a few hours: when `continue_run` says "still running", tell the person and call it again later.
 
 Drone images of a field become an orthomosaic, then per-plot traits.
@@ -167,8 +167,9 @@ storage (trait extraction needs that path).
 
 ## 5. Trait extraction
 
-Simplest trait: `canopy_cover` on the `…/PlotImages/` folder (green cover per
-plot, no worker needed). The full extraction is below.
+The vegetation trait is `Vegetation_Fraction`, from `extract_traits` below
+(`vegetation_fraction` with `run` does the same). There is no separate
+"canopy cover" trait.
 
 
 Needs the orthomosaic and a boundary file
@@ -209,4 +210,4 @@ in the app across both). Then `split_plots` and `extract_traits` with
 `path` set to the date's folder: each plot is cut and measured from the
 orthomosaic whose centre it is nearest. `extract_traits` gives vegetation
 fraction and plant height (from each orthomosaic's elevation model, ODM's
-`odm_dsm-…`); always use it on drone runs rather than `canopy_cover`.
+`odm_dsm-…`); `vegetation_fraction` on a drone run runs it.

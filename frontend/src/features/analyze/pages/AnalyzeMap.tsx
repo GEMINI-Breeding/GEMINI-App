@@ -53,6 +53,7 @@ import { usePlotImageListing } from "../hooks/usePlotImageListing"
 import { useOrthoListing, usePopulationOrthos } from "../hooks/usePlotImages"
 import { usePlotPolygons } from "../hooks/usePlotPolygons"
 import { usePlotTraitValues } from "../hooks/usePlotTraitValues"
+import { useDateScopes } from "../hooks/useTraitsByDate"
 import {
   attachHoverValues,
   joinTraitToPolygons,
@@ -63,6 +64,7 @@ import {
   dateFolders,
   dateOrthos,
   mapDates,
+  traitsInScope,
   traitsOnDate,
 } from "../lib/mapDate"
 import { fetchMatrix } from "../lib/multivariate"
@@ -169,10 +171,16 @@ export function AnalyzeMap() {
   const date = dates.some((d) => d.date === fields.date)
     ? fields.date
     : (dates.find((d) => d.traits)?.date ?? dates[0]?.date ?? "")
-  const dateTraits = useMemo(
-    () => traitsOnDate(catalog.data ?? [], mapScope, date),
-    [catalog.data, mapScope, date],
-  )
+  // The date's traits, plus those measured once for the season (yield,
+  // seed weight), which belong to every date.
+  const dateScopes = useDateScopes()
+  const dateTraits = useMemo(() => {
+    const on = traitsOnDate(catalog.data ?? [], mapScope, date)
+    if (date)
+      for (const t of traitsInScope(catalog.data ?? [], mapScope))
+        if (dateScopes.get(t) === "season") on.add(t)
+    return on
+  }, [catalog.data, mapScope, date, dateScopes])
 
   // Traits: only those measured on this date in this scope.
   const traitsQuery = useQuery({
@@ -210,7 +218,12 @@ export function AnalyzeMap() {
     seasonName: ctx.seasonName || null,
     siteName: ctx.siteName || null,
     populationName: ctx.populationName || null,
-    collectionDate: date || null,
+    // A season-wide trait has one value per plot whatever the date.
+    collectionDate:
+      selectedTrait &&
+      dateScopes.get(selectedTrait.trait_name ?? "") === "season"
+        ? null
+        : date || null,
   })
   const traitValues = valuesQuery.data?.values ?? null
 

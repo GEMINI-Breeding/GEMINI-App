@@ -8,8 +8,8 @@ description: Answer questions about measured traits with the Analyze tab's analy
 ## Quick path
 
 1. `traits_available` (with `experiment` if the person named one): which experiments, seasons, sites and traits there are.
-2. `analyze` with `kind`, `experiment`, and `traits` in the person's own words. Send nothing else unless they named a season or a site.
-3. Tell the person what `tell_the_person` says, then the two or three numbers from the table that answer their question. Say which data it was (experiment, season, site).
+2. `analyze` with `kind`, `experiment`, and `traits` in the person's own words. Send nothing else unless they named a season or a site, or the field has more than one population (crop): then send `population` too, or sorghum and cowpea plots are mixed.
+3. Tell the person what `tell_the_person` says, then the two or three numbers from the table that answer their question. Say which data it was (experiment, season, site). Correlation and PCA runs are saved: the person can reopen them under Recent analyses in Analyze > Multivariate.
 
 Which `kind` for which question:
 
@@ -35,4 +35,4 @@ Do not compute statistics yourself from numbers in a reply, and do not describe 
 
 ## When there is no trait data
 
-`traits_available` says so. Traits come from the pipeline (trait extraction, `canopy_cover`, per-plot inference) or from a table of hand measurements (skill `reference-data`).
+`traits_available` says so. Traits come from the pipeline (trait extraction and `vegetation_fraction`, per-plot inference) or from a table of hand measurements (skill `reference-data`).

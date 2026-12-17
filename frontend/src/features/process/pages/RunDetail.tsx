@@ -2662,6 +2662,8 @@ export function RunDetail() {
             boundaryGeojsonPath: bPath,
             outputTraitsGeojsonPath: `${directory}traits/traits-v${boundaryVersion}-${tag}.geojson`,
             exgThreshold: traitDialogState.exgThreshold,
+            heightPercentile: traitDialogState.heightPercentile,
+            tempStat: traitDialogState.tempStat,
             ...(o.dsmPath ? { demPath: o.dsmPath } : {}),
             datasetLabel: `flight ${t.datasetShortId}`,
           })
@@ -2702,6 +2704,8 @@ export function RunDetail() {
           boundaryGeojsonPath: boundaryPath,
           outputTraitsGeojsonPath: outputPath,
           exgThreshold: traitDialogState.exgThreshold,
+          heightPercentile: traitDialogState.heightPercentile,
+          tempStat: traitDialogState.tempStat,
           ...(traitDialogState.demPath
             ? { demPath: traitDialogState.demPath }
             : {}),

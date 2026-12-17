@@ -19,6 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useTraitRecords } from "@/features/dashboard/hooks/useTraitData"
 import { pinWidget } from "@/features/dashboard/store"
 import { correlationSentence } from "@/features/dashboard/widgets/AnalysisWidget"
+import useAuth from "@/hooks/useAuth"
 import { rowsToCsv } from "@/lib/figureExport"
 import { traitLabel } from "@/lib/traitName"
 import {
@@ -30,6 +31,7 @@ import { AggregationControl } from "../components/AggregationControl"
 import { CorrelationHeatmap } from "../components/CorrelationHeatmap"
 import { ManovaTable } from "../components/ManovaTable"
 import { PcaBiplot } from "../components/PcaBiplot"
+import { RecentAnalyses } from "../components/RecentAnalyses"
 import { TraitModelPicker } from "../components/TraitModelPicker"
 import { comparable } from "../lib/mapDate"
 import {
@@ -44,6 +46,15 @@ import {
   type MultivariateRequest,
   type PCAResponse,
 } from "../lib/multivariate"
+import {
+  type AnalysisKind,
+  analysisId,
+  manovaSummary,
+  pcaSummary,
+  type SavedAnalysis,
+  saveAnalysis,
+  useRefreshSavedAnalyses,
+} from "../lib/savedAnalyses"
 
 interface Props {
   traits: TraitOutput[]
@@ -83,6 +94,30 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
   const [pcaResult, setPcaResult] = useState<PCAResponse | null>(null)
   const [manovaResult, setManovaResult] = useState<ManovaResponse | null>(null)
 
+  const [tab, setTab] = useState<AnalysisKind>("correlation")
+  const { user } = useAuth()
+  const refreshSaved = useRefreshSavedAnalyses()
+  // Keep each run for the Recent analyses list; a failed save only warns.
+  function keep(
+    kind: AnalysisKind,
+    request: MultivariateRequest,
+    summary: string,
+    result: SavedAnalysis["result"],
+  ) {
+    const at = new Date()
+    saveAnalysis({
+      id: analysisId(kind, at),
+      kind,
+      at: at.toISOString(),
+      by: "app",
+      user: user?.full_name || user?.email || null,
+      request,
+      summary,
+      result,
+    })
+      .then(refreshSaved)
+      .catch(() => toast.warning("The analysis ran but could not be saved"))
+  }
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -178,6 +213,17 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
   )
 
   const aggOk = aggregation !== "date" || !!aggregationDate
+  // Traits only line up within one field and season: until an experiment,
+  // season and site are chosen, mixing crops and years leaves no plot with
+  // every trait, so the trait pickers and Run stay hidden.
+  // A field with two crops (sorghum and cowpea plots) needs a population too.
+  const scopePops = scopeData?.populations ?? []
+  const needPopulation = populations.size === 0 && scopePops.length > 1
+  const scopeChosen =
+    experiments.size > 0 &&
+    seasons.size > 0 &&
+    sites.size > 0 &&
+    !needPopulation
 
   // MultiSelectFilter's convention: empty Set = "All". Resolve to the full
   // trait list so the Run button can enable and the request payload is
@@ -206,8 +252,8 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
     }
   }
 
-  async function runCorrelation() {
-    const req = baseRequest(effectiveCorrTraits, corrCollapseReps)
+  async function runCorrelation(given?: MultivariateRequest) {
+    const req = given ?? baseRequest(effectiveCorrTraits, corrCollapseReps)
     setLoading(true)
     setError(null)
     setCorrResults(null)
@@ -217,6 +263,11 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
         fetchCorrelation(req),
       ])
       setCorrResults({ matrix, correlation })
+      if (matrix.status === "ok" && !given)
+        keep("correlation", req, correlationSentence(correlation), {
+          matrix,
+          correlation,
+        })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -224,14 +275,15 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
     }
   }
 
-  async function runPCA() {
-    const req = baseRequest(effectivePcaTraits, pcaCollapseReps)
+  async function runPCA(given?: MultivariateRequest) {
+    const req = given ?? baseRequest(effectivePcaTraits, pcaCollapseReps)
     setLoading(true)
     setError(null)
     setPcaResult(null)
     try {
       const r = await fetchPCA(req)
       setPcaResult(r)
+      if (r.status === "ok" && !given) keep("pca", req, pcaSummary(r), r)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -239,15 +291,16 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
     }
   }
 
-  async function runManova() {
+  async function runManova(given?: MultivariateRequest) {
     // MANOVA needs raw per-plot variance; backend force-disables collapse.
-    const req = baseRequest(effectiveManovaTraits, false)
+    const req = given ?? baseRequest(effectiveManovaTraits, false)
     setLoading(true)
     setError(null)
     setManovaResult(null)
     try {
       const r = await fetchManova(req)
       setManovaResult(r)
+      if (r.status === "ok" && !given) keep("manova", req, manovaSummary(r), r)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -255,8 +308,39 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
     }
   }
 
+  // Open a saved analysis: its settings, then its result (saved, or run
+  // again for the agent's runs, which keep only the settings).
+  function openSaved(a: SavedAnalysis) {
+    const q = a.request
+    setExperiments(new Set(q.experiment_names ?? []))
+    setSeasons(new Set(q.season_names ?? []))
+    setSites(new Set(q.site_names ?? []))
+    setPopulations(new Set(q.populations ?? []))
+    setAggregation(q.aggregation)
+    setAggregationDate(q.aggregation_date ?? null)
+    const traits = new Set(q.trait_names)
+    setError(null)
+    setTab(a.kind)
+    if (a.kind === "correlation") {
+      setCorrTraits(traits)
+      setCorrCollapseReps(!!q.collapse_replicates)
+      if (a.result && "matrix" in a.result) setCorrResults(a.result)
+      else void runCorrelation(q)
+    } else if (a.kind === "pca") {
+      setPcaTraits(traits)
+      setPcaCollapseReps(!!q.collapse_replicates)
+      if (a.result && "scores" in a.result) setPcaResult(a.result)
+      else void runPCA(q)
+    } else {
+      setManovaTraits(traits)
+      if (a.result && "panels" in a.result) setManovaResult(a.result)
+      else void runManova(q)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-6">
+      <RecentAnalyses onOpen={openSaved} />
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-end gap-3">
           <MultiSelectFilter
@@ -329,250 +413,287 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
         </div>
       )}
 
-      <Tabs defaultValue="correlation">
-        <TabsList>
-          <TabsTrigger value="correlation" data-testid="mv-subtab-correlation">
-            Correlation
-          </TabsTrigger>
-          <TabsTrigger value="pca" data-testid="mv-subtab-pca">
-            PCA
-          </TabsTrigger>
-          <TabsTrigger value="manova" data-testid="mv-subtab-manova">
-            MANOVA
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="correlation" className="mt-4 flex flex-col gap-4">
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="accent-primary h-4 w-4"
-              checked={corrCollapseReps}
-              onChange={(e) => setCorrCollapseReps(e.target.checked)}
-              data-testid="mv-corr-collapse-replicates"
-            />
-            Average replicates by genotype
-            <span className="text-xs text-muted-foreground">
-              — correlate genotype means instead of raw per-plot values
-            </span>
-          </label>
-          <div className="flex flex-wrap items-end gap-3">
-            <TraitModelPicker names={traitOptionsAll} />
-            <MultiSelectFilter
-              label="Traits"
-              options={traitOptions}
-              optionLabel={(t) => shortTraitLabel(t, traitLabel)}
-              selected={corrTraits}
-              onChange={setCorrTraits}
-              width="w-72"
-              testId="mv-trait-picker"
-            />
-            <button
-              type="button"
-              className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
-              disabled={
-                effectiveCorrTraits.length < 2 ||
-                !aggOk ||
-                loading ||
-                traitsLoading
-              }
-              onClick={runCorrelation}
-              data-testid="mv-run"
+      {!scopeChosen ? (
+        <p
+          className="rounded-md border bg-muted/40 p-3 text-sm text-muted-foreground"
+          data-testid="mv-pick-scope"
+        >
+          {experiments.size > 0 && seasons.size > 0 && sites.size > 0
+            ? `This field has more than one population (${scopePops.join(", ")}): pick one to compare its traits.`
+            : "Pick an experiment, season and site to see the traits measured there."}
+        </p>
+      ) : (
+        <Tabs value={tab} onValueChange={(v) => setTab(v as AnalysisKind)}>
+          <TabsList>
+            <TabsTrigger
+              value="correlation"
+              data-testid="mv-subtab-correlation"
             >
-              {loading ? "Running…" : "Run analysis"}
-            </button>
-            {(effectiveCorrTraits.length < 2 || !aggOk) && (
+              Correlation
+            </TabsTrigger>
+            <TabsTrigger value="pca" data-testid="mv-subtab-pca">
+              PCA
+            </TabsTrigger>
+            <TabsTrigger value="manova" data-testid="mv-subtab-manova">
+              MANOVA
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="correlation" className="mt-4 flex flex-col gap-4">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="accent-primary h-4 w-4"
+                checked={corrCollapseReps}
+                onChange={(e) => setCorrCollapseReps(e.target.checked)}
+                data-testid="mv-corr-collapse-replicates"
+              />
+              Average replicates by genotype
               <span className="text-xs text-muted-foreground">
-                {effectiveCorrTraits.length < 2
-                  ? "Need at least 2 traits"
-                  : !aggregation
-                    ? "Pick an aggregation"
-                    : "Pick a collection date"}
+                — correlate genotype means instead of raw per-plot values
               </span>
-            )}
-          </div>
-
-          {corrResults && corrResults.matrix.status !== "ok" && (
-            <div
-              className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900"
-              data-testid="mv-warning"
-            >
-              {corrResults.matrix.message || corrResults.matrix.status}
-            </div>
-          )}
-          {corrResults && corrResults.matrix.status === "ok" && (
-            <div className="flex items-center gap-3 text-sm">
-              <span className="flex-1">
-                {correlationSentence(corrResults.correlation)}
-              </span>
-              {experiments.size === 1 && (
-                <button
-                  type="button"
-                  className="inline-flex h-8 items-center gap-1 rounded-md border px-3 text-xs"
-                  data-testid="mv-pin-correlation"
-                  onClick={() => {
-                    const experiment = [...experiments][0]
-                    const tab = pinWidget({
-                      instanceId: `widget-${Date.now()}`,
-                      type: "analysis",
-                      title: `Which traits move together · ${experiment}`,
-                      span: "md",
-                      config: {
-                        kind: "correlation",
-                        experiment,
-                        traits: [...corrTraits],
-                      },
-                    })
-                    toast.success(`Pinned to the dashboard ("${tab}")`)
-                  }}
-                >
-                  <Pin className="h-3 w-3" /> Pin to dashboard
-                </button>
+            </label>
+            <div className="flex flex-wrap items-end gap-3">
+              <TraitModelPicker names={traitOptionsAll} />
+              <MultiSelectFilter
+                label="Traits"
+                options={traitOptions}
+                optionLabel={(t) => shortTraitLabel(t, traitLabel)}
+                selected={corrTraits}
+                onChange={setCorrTraits}
+                width="w-72"
+                testId="mv-trait-picker"
+              />
+              <button
+                type="button"
+                className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
+                disabled={
+                  effectiveCorrTraits.length < 2 ||
+                  !aggOk ||
+                  loading ||
+                  traitsLoading
+                }
+                onClick={() => runCorrelation()}
+                data-testid="mv-run"
+              >
+                {loading ? "Running…" : "Run analysis"}
+              </button>
+              {(effectiveCorrTraits.length < 2 || !aggOk) && (
+                <span className="text-xs text-muted-foreground">
+                  {effectiveCorrTraits.length < 2
+                    ? "Need at least 2 traits"
+                    : !aggregation
+                      ? "Pick an aggregation"
+                      : "Pick a collection date"}
+                </span>
               )}
             </div>
-          )}
-          {corrResults && corrResults.matrix.status === "ok" && (
-            <FigureFrame
-              name="Trait correlations"
-              csv={() => {
-                const m = corrResults.correlation.pearson
-                if (!m) return ""
-                return rowsToCsv(
-                  m.trait_names.map((t, i) => ({
-                    trait: t,
-                    ...Object.fromEntries(
-                      m.trait_names.map((u, j) => [u, m.matrix[i][j]]),
-                    ),
-                  })),
-                )
-              }}
-              testId="mv-corr-figure"
-            >
-              <CorrelationHeatmap
-                matrix={corrResults.matrix}
-                correlation={corrResults.correlation}
+
+            {corrResults && corrResults.matrix.status !== "ok" && (
+              <div
+                className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900"
+                data-testid="mv-warning"
+              >
+                {corrResults.matrix.message || corrResults.matrix.status}
+              </div>
+            )}
+            {corrResults && corrResults.matrix.status === "ok" && (
+              <div className="flex items-center gap-3 text-sm">
+                <span className="flex-1">
+                  {correlationSentence(corrResults.correlation)}
+                </span>
+                {experiments.size === 1 && (
+                  <button
+                    type="button"
+                    className="inline-flex h-8 items-center gap-1 rounded-md border px-3 text-xs"
+                    data-testid="mv-pin-correlation"
+                    onClick={() => {
+                      const experiment = [...experiments][0]
+                      const tab = pinWidget({
+                        instanceId: `widget-${Date.now()}`,
+                        type: "analysis",
+                        title: `Which traits move together · ${experiment}`,
+                        span: "md",
+                        config: {
+                          kind: "correlation",
+                          experiment,
+                          traits: [...corrTraits],
+                        },
+                      })
+                      toast.success(`Pinned to the dashboard ("${tab}")`)
+                    }}
+                  >
+                    <Pin className="h-3 w-3" /> Pin to dashboard
+                  </button>
+                )}
+              </div>
+            )}
+            {corrResults && corrResults.matrix.status === "ok" && (
+              <FigureFrame
+                name="Trait correlations"
+                csv={() => {
+                  const m = corrResults.correlation.pearson
+                  if (!m) return ""
+                  return rowsToCsv(
+                    m.trait_names.map((t, i) => ({
+                      trait: t,
+                      ...Object.fromEntries(
+                        m.trait_names.map((u, j) => [u, m.matrix[i][j]]),
+                      ),
+                    })),
+                  )
+                }}
+                testId="mv-corr-figure"
+              >
+                <CorrelationHeatmap
+                  matrix={corrResults.matrix}
+                  correlation={corrResults.correlation}
+                />
+              </FigureFrame>
+            )}
+          </TabsContent>
+
+          <TabsContent value="pca" className="mt-4 flex flex-col gap-4">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="accent-primary h-4 w-4"
+                checked={pcaCollapseReps}
+                onChange={(e) => setPcaCollapseReps(e.target.checked)}
+                data-testid="mv-pca-collapse-replicates"
               />
-            </FigureFrame>
-          )}
-        </TabsContent>
-
-        <TabsContent value="pca" className="mt-4 flex flex-col gap-4">
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="accent-primary h-4 w-4"
-              checked={pcaCollapseReps}
-              onChange={(e) => setPcaCollapseReps(e.target.checked)}
-              data-testid="mv-pca-collapse-replicates"
-            />
-            Average replicates by genotype
-            <span className="text-xs text-muted-foreground">
-              — ordinate genotype means instead of raw per-plot values
-            </span>
-          </label>
-          <div className="flex flex-wrap items-end gap-3">
-            <MultiSelectFilter
-              label="Traits"
-              options={traitOptions}
-              optionLabel={(t) => shortTraitLabel(t, traitLabel)}
-              selected={pcaTraits}
-              onChange={setPcaTraits}
-              width="w-72"
-              testId="mv-pca-trait-picker"
-            />
-            <button
-              type="button"
-              className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
-              disabled={
-                effectivePcaTraits.length < 3 ||
-                !aggOk ||
-                loading ||
-                traitsLoading
-              }
-              onClick={runPCA}
-              data-testid="mv-pca-run"
-            >
-              {loading ? "Running…" : "Run PCA"}
-            </button>
-            {(effectivePcaTraits.length < 3 || !aggOk) && (
+              Average replicates by genotype
               <span className="text-xs text-muted-foreground">
-                {effectivePcaTraits.length < 3
-                  ? "Need at least 3 traits"
-                  : !aggregation
-                    ? "Pick an aggregation"
-                    : "Pick a collection date"}
+                — ordinate genotype means instead of raw per-plot values
               </span>
-            )}
-          </div>
-
-          {pcaResult && pcaResult.status !== "ok" && (
-            <div
-              className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900"
-              data-testid="mv-pca-warning"
-            >
-              {pcaResult.message || pcaResult.status}
+            </label>
+            <div className="flex flex-wrap items-end gap-3">
+              <MultiSelectFilter
+                label="Traits"
+                options={traitOptions}
+                optionLabel={(t) => shortTraitLabel(t, traitLabel)}
+                selected={pcaTraits}
+                onChange={setPcaTraits}
+                width="w-72"
+                testId="mv-pca-trait-picker"
+              />
+              <button
+                type="button"
+                className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
+                disabled={
+                  effectivePcaTraits.length < 3 ||
+                  !aggOk ||
+                  loading ||
+                  traitsLoading
+                }
+                onClick={() => runPCA()}
+                data-testid="mv-pca-run"
+              >
+                {loading ? "Running…" : "Run PCA"}
+              </button>
+              {(effectivePcaTraits.length < 3 || !aggOk) && (
+                <span className="text-xs text-muted-foreground">
+                  {effectivePcaTraits.length < 3
+                    ? "Need at least 3 traits"
+                    : !aggregation
+                      ? "Pick an aggregation"
+                      : "Pick a collection date"}
+                </span>
+              )}
             </div>
-          )}
-          {pcaResult && pcaResult.status === "ok" && (
-            <FigureFrame name="PCA biplot" testId="mv-pca-figure">
-              <PcaBiplot response={pcaResult} />
-            </FigureFrame>
-          )}
-        </TabsContent>
 
-        <TabsContent value="manova" className="mt-4 flex flex-col gap-4">
-          <p className="text-xs text-muted-foreground">
-            MANOVA tests whether group means differ on the trait vector
-            simultaneously — the multivariate analogue of ANOVA. Needs raw
-            per-plot values, so replicate collapsing is disabled here.
-          </p>
-          <div className="flex flex-wrap items-end gap-3">
-            <MultiSelectFilter
-              label="Traits"
-              options={traitOptions}
-              optionLabel={(t) => shortTraitLabel(t, traitLabel)}
-              selected={manovaTraits}
-              onChange={setManovaTraits}
-              width="w-72"
-              testId="mv-manova-trait-picker"
-            />
-            <button
-              type="button"
-              className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
-              disabled={
-                effectiveManovaTraits.length < 2 ||
-                !aggOk ||
-                loading ||
-                traitsLoading
-              }
-              onClick={runManova}
-              data-testid="mv-manova-run"
-            >
-              {loading ? "Running…" : "Run MANOVA"}
-            </button>
-            {(effectiveManovaTraits.length < 2 || !aggOk) && (
-              <span className="text-xs text-muted-foreground">
-                {effectiveManovaTraits.length < 2
-                  ? "Need at least 2 traits"
-                  : !aggregation
-                    ? "Pick an aggregation"
-                    : "Pick a collection date"}
-              </span>
+            {pcaResult && pcaResult.status !== "ok" && (
+              <div
+                className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900"
+                data-testid="mv-pca-warning"
+              >
+                {pcaResult.message || pcaResult.status}
+              </div>
             )}
-          </div>
-          {manovaResult && manovaResult.status !== "ok" && (
-            <div
-              className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900"
-              data-testid="mv-manova-status-warning"
-            >
-              {manovaResult.message || manovaResult.status}
+            {pcaResult && pcaResult.status === "ok" && (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="mv-pca-used"
+              >
+                Used {pcaResult.scores.length}
+                {pcaResult.n_rows_total ? ` of ${pcaResult.n_rows_total}` : ""}{" "}
+                {pcaResult.row_kind === "accession" ? "genotypes" : "plots"}{" "}
+                (those with every trait).
+                {(pcaResult.dropped_traits?.length ?? 0) > 0 &&
+                  ` Left out (values on too few plots): ${pcaResult.dropped_traits?.map((t) => traitLabel(t)).join(", ")}.`}
+              </p>
+            )}
+            {pcaResult &&
+              pcaResult.status !== "ok" &&
+              (pcaResult.dropped_traits?.length ?? 0) > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Left out (values on too few plots):{" "}
+                  {pcaResult.dropped_traits
+                    ?.map((t) => traitLabel(t))
+                    .join(", ")}
+                </p>
+              )}
+            {pcaResult && pcaResult.status === "ok" && (
+              <FigureFrame name="PCA biplot" testId="mv-pca-figure">
+                <PcaBiplot response={pcaResult} />
+              </FigureFrame>
+            )}
+          </TabsContent>
+
+          <TabsContent value="manova" className="mt-4 flex flex-col gap-4">
+            <p className="text-xs text-muted-foreground">
+              MANOVA tests whether group means differ on the trait vector
+              simultaneously — the multivariate analogue of ANOVA. Needs raw
+              per-plot values, so replicate collapsing is disabled here.
+            </p>
+            <div className="flex flex-wrap items-end gap-3">
+              <MultiSelectFilter
+                label="Traits"
+                options={traitOptions}
+                optionLabel={(t) => shortTraitLabel(t, traitLabel)}
+                selected={manovaTraits}
+                onChange={setManovaTraits}
+                width="w-72"
+                testId="mv-manova-trait-picker"
+              />
+              <button
+                type="button"
+                className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
+                disabled={
+                  effectiveManovaTraits.length < 2 ||
+                  !aggOk ||
+                  loading ||
+                  traitsLoading
+                }
+                onClick={() => runManova()}
+                data-testid="mv-manova-run"
+              >
+                {loading ? "Running…" : "Run MANOVA"}
+              </button>
+              {(effectiveManovaTraits.length < 2 || !aggOk) && (
+                <span className="text-xs text-muted-foreground">
+                  {effectiveManovaTraits.length < 2
+                    ? "Need at least 2 traits"
+                    : !aggregation
+                      ? "Pick an aggregation"
+                      : "Pick a collection date"}
+                </span>
+              )}
             </div>
-          )}
-          {manovaResult && manovaResult.status === "ok" && (
-            <ManovaTable response={manovaResult} />
-          )}
-        </TabsContent>
-      </Tabs>
+            {manovaResult && manovaResult.status !== "ok" && (
+              <div
+                className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900"
+                data-testid="mv-manova-status-warning"
+              >
+                {manovaResult.message || manovaResult.status}
+              </div>
+            )}
+            {manovaResult && manovaResult.status === "ok" && (
+              <ManovaTable response={manovaResult} />
+            )}
+          </TabsContent>
+        </Tabs>
+      )}
     </div>
   )
 }

@@ -524,7 +524,7 @@ def _row(pr, run: dict, pipelines: dict) -> dict:
         except Exception:
             pass
     if d["steps"].get("inference") in (None, "pending") and d["steps"].get("associate_boundaries", d["steps"].get("split_orthomosaic")) == "completed":
-        row["measurable_now_without_a_model"] = {"green canopy cover": {"tool": "canopy_cover", "args": {"run": _label(d)}}}
+        row["measurable_now_without_a_model"] = {"vegetation fraction": {"tool": "vegetation_fraction", "args": {"run": _label(d)}}}
     busy = [k for k in order if d["steps"][k] == "running"]
     failed = [k for k in order if d["steps"][k] == "failed"]
     if busy:
@@ -730,7 +730,7 @@ def continue_run(args: dict) -> dict:
                             "<fact>": "<what the person said>"}}},
                         facts_you_can_record=[k for k in FACT_KEYS if k != "notes"],
                         no_design_yet=('record design_path = "stand-in"' if kind == "ground" and step != "inference" else None),
-                        needs_no_model=({"green canopy cover of the plots": {"tool": "canopy_cover", "args": {"run": label}}}
+                        needs_no_model=({"vegetation fraction of the plots": {"tool": "vegetation_fraction", "args": {"run": label}}}
                                         if step == "inference" else None),
                         if_the_person_already_said_it="look at their last message first: if it answers any of these (for "
                                                       "example \"there is no design, make one up\"), record that with "
@@ -797,8 +797,8 @@ def continue_run(args: dict) -> dict:
                         ask_person=["nothing is required: tell them the result. If they know how many plots a bed has "
                                     "and it differs from what was found, record it with run_facts and mark again"],
                         then="continue_run again to go on (stitching, or plot images from single frames)")
-        if tool in ("canopy_cover", "extract_traits"):
-            pr.set_step(run, "trait_extraction", "completed" if tool == "canopy_cover" else "running")
+        if tool in ("vegetation_fraction", "extract_traits"):
+            pr.set_step(run, "trait_extraction", "completed" if tool == "vegetation_fraction" else "running")
         if time.time() > deadline:
             return stop("paused", next="call continue_run again")
     return stop("paused", next="call continue_run again")
@@ -811,7 +811,7 @@ _tool(next_step, "What to do next for a pipeline run: the step, its skill, and t
       "its site and date as the person said them (default: the most recent runs).",
       {"run": _str}, [], track=False, group="status")
 _tool(continue_run, "Carry one pipeline run forward by itself: makes each due call (orthomosaic, plot images, "
-      "stitching, filing plots, canopy cover), waits for its job, goes on to the next step, and stops when the "
+      "stitching, filing plots, vegetation fraction), waits for its job, goes on to the next step, and stops when the "
       "run is finished or something needs the person. Returns what it did and what it needs. Call it again to "
       "resume. Use this instead of making the step calls one by one.",
       {"run": _run_arg, "timeout_s": {**_int, "description": "how long to wait for jobs in this call (default 900)"},

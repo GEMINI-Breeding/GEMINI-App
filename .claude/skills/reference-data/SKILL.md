@@ -68,3 +68,12 @@ from each file column to its role (`plot_id`, `row`, `col`, `accession`, a
 trait name, or `__ignore__`). Read the file's columns first with
 `field_design` (design files) or ask the person. Always report the match
 numbers it returns: a table that matched 0 plots is for another trial.
+
+## Traits measured once for the season
+
+A trait sheet uploaded without a collection date (yield, seed weight,
+flowering time) should be marked season-wide, or Analyze shows it under the
+upload day: `{"tool": "trait_date_scope", "args": {"trait": "Yield", "scope": "season"}}`.
+Hand measurements taken on days without a flight can use `scope: "nearest"`
+(shown under the closest flight date). The app's upload wizard sets this
+from its "When were these measured?" choice.

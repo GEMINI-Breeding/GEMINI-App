@@ -128,6 +128,9 @@ export interface SheetMapping {
   collectionDateMode: "fixed" | "column" | "unknown"
   collectionDate: string
   collectionDateColumn: string | null
+  /** With dates from a column (hand measurements on days without a
+   *  flight): show each under the closest flight date in Analyze. */
+  snapToFlight?: boolean
   seasonMode: "fixed" | "column"
   seasonName: string
   seasonColumn: string | null

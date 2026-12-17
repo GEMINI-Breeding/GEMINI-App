@@ -28,6 +28,7 @@ import {
 import { type ChartType, TraitCharts } from "../components/TraitCharts"
 import { TraitGroups } from "../components/TraitGroups"
 import { useScopeTraits } from "../hooks/useScopeTraits"
+import { dateScopeOf } from "../lib/dateScope"
 
 export interface TraitLink {
   trait?: string
@@ -270,6 +271,7 @@ export function SingleTrait({
           traitId={traitId}
           traitName={selected.trait_name}
           traitUnits={selected.trait_units ?? undefined}
+          seasonWide={dateScopeOf(selected) === "season"}
           initialChart={(linkedHere && link?.chart) || undefined}
           initialFilters={{
             experiment: ctx.experimentName || undefined,

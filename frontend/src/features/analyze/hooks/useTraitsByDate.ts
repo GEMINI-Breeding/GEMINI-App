@@ -6,7 +6,14 @@
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
 
+import { type TraitOutput, TraitsService } from "@/client"
 import { useTraitRecords } from "@/features/dashboard/hooks/useTraitData"
+import {
+  applyDateScopes,
+  type DateScope,
+  dateScopeOf,
+  datesTheAxis,
+} from "../lib/dateScope"
 import { mapDates } from "../lib/mapDate"
 import { fetchMatrix, type MatrixResponse } from "../lib/multivariate"
 import { rowsByDate } from "../lib/traitTable"
@@ -18,22 +25,48 @@ export interface ScopeNames {
   population?: string | null
 }
 
-/** The scope's flight dates with trait records, earliest first. */
+/** Each trait's date scope (trait_info.date_scope; "date" by default). */
+export function useDateScopes(): Map<string, DateScope> {
+  const q = useQuery({
+    queryKey: ["traits", "all", "date-scopes"],
+    queryFn: () =>
+      TraitsService.apiTraitsAllGetAllTraits({ limit: 500, offset: 0 }),
+    staleTime: 60_000,
+  })
+  return useMemo(() => {
+    const m = new Map<string, DateScope>()
+    for (const t of (q.data as TraitOutput[] | null) ?? [])
+      if (t.trait_name) m.set(t.trait_name, dateScopeOf(t))
+    return m
+  }, [q.data])
+}
+
+/** The scope's flight dates with trait records, earliest first. Traits
+ *  measured once for the season, or snapped to the closest flight, put no
+ *  date of their own on the axis. */
 export function useScopeDates(scope: Partial<ScopeNames>) {
   const catalog = useTraitRecords()
+  const scopes = useDateScopes()
   const dates = useMemo(
     () =>
-      mapDates(catalog.data ?? [], [], {
-        experiment: scope.experiment || null,
-        season: scope.season || null,
-        site: scope.site || null,
-        population: scope.population || null,
-      })
+      mapDates(
+        (catalog.data ?? []).filter((r) =>
+          datesTheAxis(r.trait_columns, scopes),
+        ),
+        [],
+        {
+          experiment: scope.experiment || null,
+          season: scope.season || null,
+          site: scope.site || null,
+          population: scope.population || null,
+        },
+      )
         .filter((d) => d.traits)
         .map((d) => d.date)
         .sort(),
     [
       catalog.data,
+      scopes,
       scope.experiment,
       scope.season,
       scope.site,
@@ -128,10 +161,23 @@ export function useTraitsByDate({
     enabled &&
     Boolean(scope.experiment && scope.season && scope.site) &&
     traits.length > 0
-  return useQuery({
+  const scopes = useDateScopes()
+  const q = useQuery({
     queryKey: [...matrixKey(scope, traits), "by-date", dates.join(",")],
     queryFn: () => fetchByDate(scope, traits, dates),
     enabled: ready,
     staleTime: 60_000,
   })
+  // Season-wide traits on every date, snapped ones on the closest flight.
+  const data = useMemo(
+    () =>
+      q.data && q.data.status === "ok"
+        ? {
+            ...q.data,
+            rows: applyDateScopes(q.data.rows, scopes, dates),
+          }
+        : q.data,
+    [q.data, scopes, dates],
+  )
+  return { ...q, data }
 }

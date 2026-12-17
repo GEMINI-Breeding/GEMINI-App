@@ -230,6 +230,10 @@ export interface PCAResponse {
   trait_names: string[]
   row_kind: "plot" | "accession"
   message?: string | null
+  /** Traits left out for having values on too few rows. */
+  dropped_traits?: string[]
+  /** Rows with any of the used traits (PCA uses only complete ones). */
+  n_rows_total?: number
 }
 
 export function fetchPCA(req: MultivariateRequest): Promise<PCAResponse> {
@@ -277,6 +281,7 @@ export interface ManovaPanel {
   replication_status: "replicated" | "unreplicated" | "insufficient_data"
   terms: Record<string, ManovaStat[]>
   message?: string | null
+  dropped_traits?: string[]
 }
 
 export interface ManovaResponse {

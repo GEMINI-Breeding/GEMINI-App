@@ -245,7 +245,7 @@ def plots_from_images(args: dict) -> dict:
                        "pairing_recorded_in": out_prefix + "pairing.json",
                        "tell_the_person": f"{done} photos are filed as plot images, one per plot, paired by this rule: {rule}. "
                                           "The plots sit on a schematic grid, not at their real positions.",
-                       "next": "measure them: canopy_cover with run, or continue_run with model for a detector",
+                       "next": "measure them: vegetation_fraction with run, or continue_run with model for a detector",
                        "process_tab": process_tab(update)}}
 
 

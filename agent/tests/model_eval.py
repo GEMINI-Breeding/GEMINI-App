@@ -273,9 +273,9 @@ def plot_boundaries(args: dict) -> dict:
             "images": [_overlay()]}
 
 
-def canopy_cover(args: dict) -> dict:
-    _record("canopy_cover", args)
-    return {"result": {"plots": 40, "mean": 0.71, "trait": "canopy cover (agent)"}}
+def vegetation_fraction(args: dict) -> dict:
+    _record("vegetation_fraction", args)
+    return {"result": {"plots": 40, "mean": 0.71, "trait": "Vegetation_Fraction"}}
 
 
 def run_inference(args: dict) -> dict:
@@ -406,7 +406,7 @@ def install() -> None:
         ProcessRuns(W).set_step(W.run_of(scope), "plot_boundary_prep", "completed")
         return {"result": {"plots": 40, "saved": True}}
 
-    for fn in (upload, wait_task, plot_boundaries, canopy_cover, run_inference, inference_stats, processes, start_process,
+    for fn in (upload, wait_task, plot_boundaries, vegetation_fraction, run_inference, inference_stats, processes, start_process,
                tasks, stop_process, hpc, boundary_closeup, set_boundaries, stitch, split, assoc, ground_plot_boundaries,
                mark_plots_auto, stand_in("mock_field_design"), stand_in("stitch_stats"), stand_in("field_design"),
                stand_in("markings"), stand_in("save_markings"), stand_in("panorama"), stand_in("passes"),

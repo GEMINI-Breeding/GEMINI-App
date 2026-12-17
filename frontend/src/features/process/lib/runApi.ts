@@ -42,6 +42,10 @@ function traitParams(t: TraitExtractionParams): Record<string, unknown> {
       ? { exg_threshold: t.exgThreshold }
       : {}),
     ...(t.datasetLabel ? { dataset_label: t.datasetLabel } : {}),
+    ...(t.heightPercentile && t.heightPercentile !== 95
+      ? { height_percentile: t.heightPercentile }
+      : {}),
+    ...(t.tempStat && t.tempStat !== "mean" ? { temp_stat: t.tempStat } : {}),
   }
 }
 
@@ -61,6 +65,10 @@ export interface TraitExtractionParams {
   thermalPath?: string
   /** ExG vegetation threshold; defaults to 0.1 in the worker. */
   exgThreshold?: number
+  /** Canopy height percentile (1-99); the worker defaults to 95. */
+  heightPercentile?: number
+  /** Canopy temperature statistic: "mean" (default), "median" or "25p". */
+  tempStat?: string
   /** MinIO path the worker should write the traits GeoJSON to (no bucket prefix). */
   outputTraitsGeojsonPath: string
   /** Names the trait dataset of one flight among several on a date (one per
@@ -506,6 +514,12 @@ export async function executeStep(
           ? { exg_threshold: t.exgThreshold }
           : {}),
         ...(t.datasetLabel ? { dataset_label: t.datasetLabel } : {}),
+        ...(t.heightPercentile && t.heightPercentile !== 95
+          ? { height_percentile: t.heightPercentile }
+          : {}),
+        ...(t.tempStat && t.tempStat !== "mean"
+          ? { temp_stat: t.tempStat }
+          : {}),
       }
       const job = (await JobsService.apiJobsSubmitSubmitJob({
         requestBody: {

@@ -182,7 +182,8 @@ The app's Training tab shows every labeled set and model; these tools see the sa
 
 ## A measurement without a model
 
-`canopy_cover` with a `…/PlotImages/` prefix measures green cover (0-1) of
-every plot image from color and stores it as a per-plot trait. It needs no
-model and no worker. When a detector finds little (objects only a few pixels
+`vegetation_fraction` with `run` measures the green share (0-1) of every
+plot and stores it as the trait `Vegetation_Fraction` (from the orthomosaic
+through `extract_traits` when the run has one, else from each plot image).
+It needs no model. When a detector finds little (objects only a few pixels
 wide), this is the honest fallback: report it as cover, not as a count.

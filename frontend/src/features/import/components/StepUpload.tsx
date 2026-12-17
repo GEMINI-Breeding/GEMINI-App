@@ -54,6 +54,7 @@ import {
   collectPlotSpecs,
   collectPopulationNames,
   collectSeasonAndSiteNames,
+  collectTraitDateScopes,
   collectTraitUnits,
   type ExistingPlot,
   type PlotSpec,
@@ -813,6 +814,7 @@ async function ingestTraitRecords({
     datasetNames: metadata.datasetNames,
   }
   const traitUnits = collectTraitUnits(mapping)
+  const traitScopes = collectTraitDateScopes(mapping)
   const populationNames = collectPopulationNames(mapping)
   const { seasonNames, siteNames } = collectSeasonAndSiteNames(mapping)
   const { plotSpecs, inlineGermplasmNames } = collectPlotSpecs(
@@ -853,6 +855,27 @@ async function ingestTraitRecords({
       })) as TraitOutput
       if (!created.id) {
         throw new Error(`Failed to resolve trait ID for "${name}"`)
+      }
+      // When its values apply (whole season, or the closest flight).
+      const scope = traitScopes.get(name)
+      if (scope) {
+        let info: unknown = created.trait_info
+        if (typeof info === "string") {
+          try {
+            info = JSON.parse(info)
+          } catch {
+            info = {}
+          }
+        }
+        await TraitsService.apiTraitsIdTraitIdUpdateTrait({
+          traitId: String(created.id),
+          requestBody: {
+            trait_info: {
+              ...((info as Record<string, unknown> | null) ?? {}),
+              date_scope: scope,
+            },
+          },
+        })
       }
       traitIdByName.set(name, String(created.id))
       tickSetup("traits")

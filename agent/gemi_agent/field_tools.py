@@ -1537,6 +1537,9 @@ def extract_traits(args: dict) -> dict:
             params["dataset_label"] = "flight " + "+".join(sorted(o.get("uploads") or [tag]))
         if o.get("dsm"):
             params["dem_path"] = o["dsm"]
+            if args.get("height_percentile") and int(args["height_percentile"]) != 95:
+                # Stored as its own trait (Height_<N>p_meters); 95 stays as it is.
+                params["height_percentile"] = int(args["height_percentile"])
         else:
             no_height.append(o["path"])
         job = c.submit_job("EXTRACT_TRAITS", params, str(exp["id"]) if exp else None)
@@ -1784,8 +1787,10 @@ _field(split_plots, "Cut a date's orthomosaics into one image per plot using the
         "frames_per_plot": _num, "companions": {"type": "boolean"}}, [])
 _field(extract_traits, "Per-plot traits for a date's orthomosaics and active plot boundaries (EXTRACT_TRAITS): "
        "vegetation fraction and plant height from each orthomosaic's elevation model (ODM's DSM) when present. "
-       "Several orthomosaics: each plot from the nearest one. path: any path in the date's folder.",
-       {"path": _str}, ["path"])
+       "Several orthomosaics: each plot from the nearest one. path: any path in the date's folder. "
+       "height_percentile: canopy top as this percentile of plant heights (default 95; 50 = median plant height), "
+       "stored as its own trait.",
+       {"path": _str, "height_percentile": _num}, ["path"])
 _field(boundaries_geojson, "Which plot-boundary version is active for a scope, and how many plots it has.",
        {"path": _str}, ["path"])
 

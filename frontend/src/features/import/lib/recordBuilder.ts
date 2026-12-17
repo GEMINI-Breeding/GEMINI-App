@@ -58,6 +58,32 @@ export function collectTraitUnits(mapping: ColumnMapping): Map<string, string> {
   return m
 }
 
+/**
+ * How Analyze places each trait's values in time (stored as the trait's
+ * trait_info.date_scope): "season" when the sheet has no collection date
+ * (yield, seed weight: measured once for the season, shown on every date),
+ * "nearest" when per-row dates are snapped to the closest flight. Traits
+ * left out are shown on the date recorded.
+ */
+export function collectTraitDateScopes(
+  mapping: ColumnMapping,
+): Map<string, "season" | "nearest"> {
+  const m = new Map<string, "season" | "nearest">()
+  for (const config of mapping.sheetConfigs) {
+    if (!config || config.skipped) continue
+    const scope =
+      config.collectionDateMode === "unknown"
+        ? "season"
+        : config.collectionDateMode === "column" && config.snapToFlight
+          ? "nearest"
+          : null
+    if (!scope) continue
+    for (const tc of config.traitColumns.filter((t) => t.enabled))
+      if (!m.has(tc.traitName)) m.set(tc.traitName, scope)
+  }
+  return m
+}
+
 /** The population of one row: its cell in the population column (when the
  *  sheet reads it per row), else the sheet's fixed population. */
 export function rowPopulation(

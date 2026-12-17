@@ -1013,11 +1013,11 @@ function CollectionDateSection({
 
   return (
     <div className="space-y-3 rounded-lg border p-4">
-      <h3 className="font-medium">Collection date</h3>
+      <h3 className="font-medium">When were these measured?</h3>
       <p className="text-muted-foreground text-sm">
-        The date measurements were collected. Choose a fixed date, a column with
-        per-row dates, or mark it unknown (e.g., for post-harvest measurements
-        like yield with no meaningful collection date).
+        On one date, on dates given per row, or once for the whole season
+        (yield, seed weight, flowering time): season-wide values show on every
+        date in Analyze rather than on the upload date.
       </p>
       <div className="flex items-center gap-3">
         <Select
@@ -1038,9 +1038,11 @@ function CollectionDateSection({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="fixed">Fixed date</SelectItem>
-            <SelectItem value="column">From column</SelectItem>
-            <SelectItem value="unknown">Unknown / not defined</SelectItem>
+            <SelectItem value="fixed">One date</SelectItem>
+            <SelectItem value="column">Dates from a column</SelectItem>
+            <SelectItem value="unknown">
+              Whole season (no single date)
+            </SelectItem>
           </SelectContent>
         </Select>
         {config.collectionDateMode === "fixed" && (
@@ -1063,6 +1065,21 @@ function CollectionDateSection({
           />
         )}
       </div>
+      {config.collectionDateMode === "column" && (
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="accent-primary size-4"
+            checked={Boolean(config.snapToFlight)}
+            onChange={(e) => onUpdate({ snapToFlight: e.target.checked })}
+            data-testid="collection-date-snap"
+          />
+          Show each under the closest flight date
+          <span className="text-muted-foreground text-xs">
+            (hand measurements taken on days without a flight)
+          </span>
+        </label>
+      )}
     </div>
   )
 }
