@@ -1,0 +1,147 @@
+/**
+ * Model traits come one per model: "flower count (Cowpea flower (all
+ * labels))", "flower count (Cowpea flower (classifier))", ... Analyze shows
+ * one model per trait instead of every copy: the person picks it once (kept
+ * in this browser), else the model measured on the most dates.
+ */
+import { useSyncExternalStore } from "react"
+
+/** A parenthetical that is a unit ("bu/ac", "g/m2"), not a model. */
+const UNIT = /^[a-z°%]{0,4}\/[a-z0-9]{1,4}$/i
+
+/** "<base> (<model>)" for a model's trait, else null. */
+export function splitTrait(
+  name: string,
+): { base: string; model: string } | null {
+  if (!name.endsWith(")")) return null
+  let depth = 0
+  for (let i = name.length - 1; i >= 0; i--) {
+    if (name[i] === ")") depth++
+    else if (name[i] === "(") {
+      depth--
+      if (depth === 0) {
+        const base = name.slice(0, i).trim()
+        const model = name.slice(i + 1, -1).trim()
+        return base && model && !UNIT.test(model) ? { base, model } : null
+      }
+    }
+  }
+  return null
+}
+
+/** The key a base is grouped and remembered under ("Flower Count" and
+ *  "flower count" are one trait). */
+export const baseKey = (base: string) => base.toLowerCase()
+
+/** Model traits grouped by base, only where more than one model measured it. */
+export function modelChoices(names: string[]): Map<string, string[]> {
+  const by = new Map<string, string[]>()
+  for (const n of names) {
+    const s = splitTrait(n)
+    if (!s) continue
+    const k = baseKey(s.base)
+    by.set(k, [...(by.get(k) ?? []), n])
+  }
+  for (const [b, ns] of by) if (ns.length < 2) by.delete(b)
+  return by
+}
+
+export type SourceChoice = Record<string, string>
+
+/** The model trait shown for each base: the picked one, else most dates. */
+export function chosenTraits(
+  names: string[],
+  choice: SourceChoice,
+  dates?: Map<string, Set<string>>,
+): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const [base, ns] of modelChoices(names)) {
+    const picked = ns.find((n) => n === choice[base])
+    out.set(
+      base,
+      picked ??
+        [...ns].sort(
+          (a, b) =>
+            (dates?.get(b)?.size ?? 0) - (dates?.get(a)?.size ?? 0) ||
+            a.localeCompare(b),
+        )[0],
+    )
+  }
+  return out
+}
+
+/** The names left once each base keeps only its chosen model. */
+export function oneModelPerTrait(
+  names: string[],
+  choice: SourceChoice,
+  dates?: Map<string, Set<string>>,
+): string[] {
+  const chosen = chosenTraits(names, choice, dates)
+  return names.filter((n) => {
+    const s = splitTrait(n)
+    const k = s ? baseKey(s.base) : ""
+    return !s || !chosen.has(k) || chosen.get(k) === n
+  })
+}
+
+const KEY = "gemi.traitSources"
+const listeners = new Set<() => void>()
+let cache: SourceChoice | null = null
+
+function read(): SourceChoice {
+  if (cache) return cache
+  try {
+    cache = JSON.parse(localStorage.getItem(KEY) ?? "{}") as SourceChoice
+  } catch {
+    cache = {}
+  }
+  return cache
+}
+
+export function setTraitSource(base: string, name: string) {
+  cache = { ...read(), [baseKey(base)]: name }
+  try {
+    localStorage.setItem(KEY, JSON.stringify(cache))
+  } catch {
+    // Private mode: the choice lasts this session.
+  }
+  for (const l of listeners) l()
+}
+
+/** The picked model per trait, shared by every Analyze page. */
+export function useTraitSources(): SourceChoice {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    read,
+    read,
+  )
+}
+
+/** A model trait's base ("flower count") once only one model is shown. */
+export function shortTraitLabel(
+  name: string,
+  label: (n: string) => string,
+): string {
+  return splitTrait(name)?.base ?? label(name)
+}
+
+export type TraitKind = "imagery" | "model" | "reference"
+
+/** Traits measured straight from a flight's maps (orthomosaic, height,
+ *  thermal) by the app's own steps. */
+const IMAGERY =
+  /^(canopy cover|vegetation[_ ]fraction|height_|temp_|ctd_|canopy temperature|canopy height|canopy − air)/i
+
+/** Where a trait comes from: the flight imagery, a model, or reference
+ *  (hand-measured or uploaded) data. */
+export function traitKind(
+  name: string,
+  label: (n: string) => string = (n) => n,
+): TraitKind {
+  if (splitTrait(name)) return "model"
+  if (IMAGERY.test(name) || IMAGERY.test(label(name))) return "imagery"
+  return "reference"
+}

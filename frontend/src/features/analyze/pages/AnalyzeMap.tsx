@@ -41,7 +41,13 @@ import { currentOrthoJobIds } from "@/features/process/lib/multiOrtho"
 import { processedPopulationPrefix } from "@/features/process/lib/paths"
 import { useAllRuns } from "@/features/process/lib/runStore"
 import { traitLabel } from "@/lib/traitName"
+import {
+  oneModelPerTrait,
+  shortTraitLabel,
+  useTraitSources,
+} from "@/lib/traitSources"
 import { PlotImageDialog } from "../components/PlotImageDialog"
+import { TraitModelPicker } from "../components/TraitModelPicker"
 import { useLinkedScope } from "../hooks/useLinkedScope"
 import { usePlotImageListing } from "../hooks/usePlotImageListing"
 import { useOrthoListing, usePopulationOrthos } from "../hooks/usePlotImages"
@@ -174,13 +180,24 @@ export function AnalyzeMap() {
     queryFn: () =>
       TraitsService.apiTraitsAllGetAllTraits({ limit: 500, offset: 0 }),
   })
-  const traits: TraitOutput[] = useMemo(
+  const dateTraitList: TraitOutput[] = useMemo(
     () =>
       ((traitsQuery.data as TraitOutput[] | null) ?? []).filter((t) =>
         dateTraits.has(t.trait_name ?? ""),
       ),
     [traitsQuery.data, dateTraits],
   )
+  // One model per trait (the picked one), not every model's copy.
+  const sourceChoice = useTraitSources()
+  const traits: TraitOutput[] = useMemo(() => {
+    const keep = new Set(
+      oneModelPerTrait(
+        dateTraitList.map((t) => t.trait_name ?? ""),
+        sourceChoice,
+      ),
+    )
+    return dateTraitList.filter((t) => keep.has(t.trait_name ?? ""))
+  }, [dateTraitList, sourceChoice])
   const selectedTrait = useMemo(
     () => traits.find((t) => idAsString(t.id) === fields.traitId) ?? null,
     [traits, fields.traitId],
@@ -500,12 +517,15 @@ export function AnalyzeMap() {
               <SelectItem value="__none__">Outline only</SelectItem>
               {traits.map((t) => (
                 <SelectItem key={idAsString(t.id)} value={idAsString(t.id)}>
-                  {traitLabel(t.trait_name)}
+                  {shortTraitLabel(t.trait_name ?? "", traitLabel)}
                   {t.trait_units ? ` (${t.trait_units})` : ""}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          <TraitModelPicker
+            names={dateTraitList.map((t) => t.trait_name ?? "")}
+          />
         </div>
 
         <div className="space-y-1">

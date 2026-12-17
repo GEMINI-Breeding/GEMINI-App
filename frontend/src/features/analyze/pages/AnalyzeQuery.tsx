@@ -32,8 +32,15 @@ import {
 import { processedPopulationPrefix } from "@/features/process/lib/paths"
 import { useAllRuns } from "@/features/process/lib/runStore"
 import { traitLabel } from "@/lib/traitName"
+import {
+  oneModelPerTrait,
+  shortTraitLabel,
+  useTraitSources,
+} from "@/lib/traitSources"
+import { TraitGroups } from "../components/TraitGroups"
 import { usePlotImageListing } from "../hooks/usePlotImageListing"
 import { usePlotPolygons } from "../hooks/usePlotPolygons"
+import { useScopeTraits } from "../hooks/useScopeTraits"
 import { useScopeDates, useTraitsByDate } from "../hooks/useTraitsByDate"
 import { seasonOf } from "../lib/mapDate"
 import {
@@ -244,10 +251,23 @@ export function AnalyzeQuery() {
         m.set(`${r.collection_date}|${r.plot_number}`, r.values)
     return m
   }, [values.data])
-  const measured = useMemo(
+  // One model per trait (the picked one), not every model's copy.
+  const sourceChoice = useTraitSources()
+  const { dates: traitDateMap } = useScopeTraits({
+    experimentName: ctx.experimentName,
+    seasonName: ctx.seasonName,
+    siteName: ctx.siteName,
+    populationName: crop,
+  })
+  const allMeasured = useMemo(
     () => (values.data?.trait_names ?? []).filter(Boolean),
     [values.data],
   )
+  const measured = useMemo(
+    () => oneModelPerTrait(allMeasured, sourceChoice, traitDateMap),
+    [allMeasured, sourceChoice, traitDateMap],
+  )
+  const short = (t: string) => shortTraitLabel(t, traitLabel)
   const [hiddenTraits, setHiddenTraits] = useState<Set<string>>(new Set())
   const shownTraits = measured.filter((t) => !hiddenTraits.has(t))
 
@@ -417,10 +437,18 @@ export function AnalyzeQuery() {
           </div>
 
           {measured.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span className="text-muted-foreground">Traits shown:</span>
-              {measured.map((t) => (
-                <label key={t} className="flex items-center gap-1">
+            <TraitGroups
+              names={measured}
+              modelNames={allMeasured}
+              dates={traitDateMap}
+              isOn={(t) => !hiddenTraits.has(t)}
+              setOn={(ts, on) => {
+                const next = new Set(hiddenTraits)
+                for (const t of ts) on ? next.delete(t) : next.add(t)
+                setHiddenTraits(next)
+              }}
+              render={(t) => (
+                <label className="flex items-center gap-1 text-xs">
                   <input
                     type="checkbox"
                     className="accent-primary size-3.5"
@@ -432,10 +460,11 @@ export function AnalyzeQuery() {
                       setHiddenTraits(next)
                     }}
                   />
-                  {traitLabel(t)}
+                  {short(t)}
                 </label>
-              ))}
-            </div>
+              )}
+              testId="analyze-query-traits"
+            />
           )}
 
           {picked.length === 0 ? (
@@ -536,7 +565,7 @@ export function AnalyzeQuery() {
                                         title={traitLabel(t)}
                                       >
                                         <dt className="text-muted-foreground truncate">
-                                          {traitLabel(t)}
+                                          {short(t)}
                                         </dt>
                                         <dd className="shrink-0 font-mono">
                                           {fmt(v[t] as number)}
@@ -579,7 +608,7 @@ export function AnalyzeQuery() {
                 .filter((t) => v[t] != null)
                 .map(
                   (t) =>
-                    `${traitLabel(t)} ${fmt(v[t] as number)}${unitOf.get(t) ? ` ${unitOf.get(t)}` : ""}`,
+                    `${short(t)} ${fmt(v[t] as number)}${unitOf.get(t) ? ` ${unitOf.get(t)}` : ""}`,
                 )
                 .join(" · ")
             : ""

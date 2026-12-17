@@ -21,10 +21,16 @@ import { pinWidget } from "@/features/dashboard/store"
 import { correlationSentence } from "@/features/dashboard/widgets/AnalysisWidget"
 import { rowsToCsv } from "@/lib/figureExport"
 import { traitLabel } from "@/lib/traitName"
+import {
+  oneModelPerTrait,
+  shortTraitLabel,
+  useTraitSources,
+} from "@/lib/traitSources"
 import { AggregationControl } from "../components/AggregationControl"
 import { CorrelationHeatmap } from "../components/CorrelationHeatmap"
 import { ManovaTable } from "../components/ManovaTable"
 import { PcaBiplot } from "../components/PcaBiplot"
+import { TraitModelPicker } from "../components/TraitModelPicker"
 import { comparable } from "../lib/mapDate"
 import {
   type Aggregation,
@@ -103,13 +109,19 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
       aggregationDate,
     ],
   )
-  const traitOptions = useMemo(
+  const sourceChoice = useTraitSources()
+  const traitOptionsAll = useMemo(
     () =>
       traits
         .map((t) => t.trait_name)
         .filter((n): n is string => !!n)
         .filter((n) => !scopeData || scopeData.traits.has(n)),
     [traits, scopeData],
+  )
+  // One model per trait (the picked one), not every model's copy.
+  const traitOptions = useMemo(
+    () => oneModelPerTrait(traitOptionsAll, sourceChoice),
+    [traitOptionsAll, sourceChoice],
   )
   // Picks that the filters no longer allow are left out of the analysis.
   const usable = (picked: Set<string>) =>
@@ -345,10 +357,11 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
             </span>
           </label>
           <div className="flex flex-wrap items-end gap-3">
+            <TraitModelPicker names={traitOptionsAll} />
             <MultiSelectFilter
               label="Traits"
               options={traitOptions}
-              optionLabel={traitLabel}
+              optionLabel={(t) => shortTraitLabel(t, traitLabel)}
               selected={corrTraits}
               onChange={setCorrTraits}
               width="w-72"
@@ -461,7 +474,7 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
             <MultiSelectFilter
               label="Traits"
               options={traitOptions}
-              optionLabel={traitLabel}
+              optionLabel={(t) => shortTraitLabel(t, traitLabel)}
               selected={pcaTraits}
               onChange={setPcaTraits}
               width="w-72"
@@ -517,7 +530,7 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
             <MultiSelectFilter
               label="Traits"
               options={traitOptions}
-              optionLabel={traitLabel}
+              optionLabel={(t) => shortTraitLabel(t, traitLabel)}
               selected={manovaTraits}
               onChange={setManovaTraits}
               width="w-72"
