@@ -53,12 +53,13 @@ export function experimentsWithRuns(runs: Run[]) {
   )
 }
 
-/** The run of a date in an experiment (the one with inference results
- *  first, then the latest made). */
-export function runFor(
+/** The runs of a date in an experiment, best first: the one with inference
+ *  results, then a camera run before a thermal one (labels are drawn on the
+ *  camera's plot images), then the latest made. */
+export function runsFor(
   runs: Run[],
   s: ExperimentScope & { date: string; platform?: string; sensor?: string },
-): Run | undefined {
+): Run[] {
   const hits = runs.filter((r) => {
     const u = r.uploadScope
     return (
@@ -72,12 +73,23 @@ export function runFor(
       (!s.sensor || u.sensor === s.sensor)
     )
   })
+  const thermal = (r: Run) =>
+    /thermal/i.test(String(r.uploadScope?.sensor ?? "")) ? 1 : 0
   return hits.sort(
     (a, b) =>
       (b.steps.inference?.jobIds?.length ?? 0) -
         (a.steps.inference?.jobIds?.length ?? 0) ||
+      thermal(a) - thermal(b) ||
       String(b.id).localeCompare(String(a.id)),
-  )[0]
+  )
+}
+
+/** The run of a date in an experiment (see runsFor for the order). */
+export function runFor(
+  runs: Run[],
+  s: ExperimentScope & { date: string; platform?: string; sensor?: string },
+): Run | undefined {
+  return runsFor(runs, s)[0]
 }
 
 /** A date to label next: one with no labels for this object yet, nearest

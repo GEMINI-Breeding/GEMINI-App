@@ -10,34 +10,39 @@
  * model_check, which the plan's proposal lookup ignores).
  */
 import { useQueries, useQueryClient } from "@tanstack/react-query"
-import { Loader2, Play } from "lucide-react"
+import { Loader2, Play, Sparkles } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 
 import { type JobOutput, JobsService } from "@/client"
 import { Button } from "@/components/ui/button"
+import { mergeSets } from "@/features/process/components/TrainModelDialog"
 import {
   modelFromJobParams,
   modelJobParams,
   modelKey,
 } from "@/features/process/lib/inferenceModels"
+import { toCoco } from "@/features/process/lib/labelSet"
 import { lineagePath } from "@/features/process/lib/thresholds"
+import { uploadFileChunked } from "@/lib/chunkedUpload"
 import { readJson, writeJson } from "../lib/data"
 import {
   compareFresh,
   confidencesByImage,
   DATE_MIN_OBJECTS,
   DATE_MIN_PLOTS,
+  dateErrors,
   dateThresholds,
   type FreshPlot,
   freshPlots,
   freshScore,
   handCounts,
   MIN_FRESH,
+  oofConfidences,
   stopAdvice,
 } from "../lib/modelCheck"
 import { lineageChain, type ModelEntry } from "../lib/models"
-import type { SetFamily } from "../lib/sets"
+import { objectName, type SetFamily } from "../lib/sets"
 import { isPlotJob, jobConf, LOW_CONF, slug } from "../lib/validate"
 
 interface Col {
@@ -81,18 +86,25 @@ export function ModelCheck({
     [entries],
   )
 
+  // This object's sets: the plan's, and any other set of the same object in
+  // the experiment (e.g. one labeled with another name on some dates).
+  const ofObject = (f: SetFamily) =>
+    f.name === setName || f.classes.some((c) => objectName(c) === object)
   // Hand counts of the validated plots, and each plot's date.
   const { hand, dateOf } = useMemo(() => {
     const hand: Record<string, number> = {}
     const dateOf: Record<string, string> = {}
-    for (const f of families.filter((x) => x.name === setName))
+    for (const f of families.filter(
+      (x) =>
+        x.name === setName || x.classes.some((c) => objectName(c) === object),
+    ))
       for (const part of f.parts) {
         const h = handCounts(part.set)
         Object.assign(hand, h)
         for (const n of Object.keys(h)) dateOf[n] = part.scope.date
       }
     return { hand, dateOf }
-  }, [families, setName])
+  }, [families, setName, object])
 
   // Detection jobs low enough to count at any threshold, per model.
   const jobsOf = (key: string) =>
@@ -128,7 +140,8 @@ export function ModelCheck({
               j.status === "COMPLETED",
           ),
         )
-        if (ran) keys.push(e.key)
+        // A crop classifier carries its own fresh scores (out of fold).
+        if (ran || e.lineage?.oof_plots?.length) keys.push(e.key)
       }
     return keys.slice(0, 6)
   }, [planModel, byKey, entries, object, cols])
@@ -164,13 +177,17 @@ export function ModelCheck({
     files.some((f) => f.isLoading) || cocos.some((c) => c.isLoading)
 
   const perModel = models.map((key, i) => {
-    const conf: Record<string, number[]> = {}
+    const lin = byKey.get(key)?.lineage
+    // A crop classifier scored each image it learned from while that image
+    // was left out: those scores are fresh. Check runs add the other plots.
+    const isClassifier = Boolean(lin?.oof_plots?.length)
+    const conf: Record<string, number[]> = oofConfidences(lin)
     for (const j of jobsOf(key)) {
       const f = fileOf.get(String(paramsOf(j).output_predictions_path ?? ""))
       if (f) Object.assign(conf, confidencesByImage(f))
     }
-    const trainedKnown = Boolean(cocoPaths[i])
-    const trained = new Set(cocos[i]?.data ?? [])
+    const trainedKnown = isClassifier || Boolean(cocoPaths[i])
+    const trained = new Set(isClassifier ? [] : (cocos[i]?.data ?? []))
     const fresh: FreshPlot[] = freshPlots(hand, conf, trained)
     const all: FreshPlot[] = freshPlots(hand, conf, new Set())
     const missing = Object.keys(hand).filter(
@@ -182,6 +199,8 @@ export function ModelCheck({
       fresh,
       score: freshScore(fresh),
       dates: dateThresholds(fresh, all, dateOf),
+      byDate: dateErrors(fresh, dateOf),
+      isClassifier,
       trainedKnown,
       missing,
     }
@@ -311,6 +330,91 @@ export function ModelCheck({
     )
   }
 
+  // One click: a crop classifier that sorts the counting model's boxes,
+  // trained on every validated plot of this object across dates (never on
+  // test sets). It then shows here, scored on the same fresh plots.
+  const plan = planModel ? byKey.get(planModel) : undefined
+  const proposer =
+    plan?.model.source === "local_weights" && !plan.lineage?.oof_plots
+      ? plan.model.weights_path
+      : null
+  const trainParts = families
+    .filter(ofObject)
+    .flatMap((f) => f.parts)
+    .filter((p) => p.set.role !== "test")
+  const trainPlots = trainParts.reduce(
+    (s, p) => s + Object.keys(handCounts(p.set)).length,
+    0,
+  )
+  const [training, setTraining] = useState(false)
+  const trainClassifier = async () => {
+    if (!proposer || !plan) return
+    setTraining(true)
+    try {
+      const name = `${plan.name} + classifier`
+      const safe = name.replace(/[^A-Za-z0-9._-]+/g, "_")
+      const objectName = `Models/training/sets/${Date.now()}-${safe}.json`
+      const set = mergeSets(trainParts.map((p) => p.set))
+      const blob = new Blob(
+        [JSON.stringify(toCoco(set, { completeOnly: true }))],
+        { type: "application/json" },
+      )
+      await uploadFileChunked({
+        file: new File([blob], `${safe}.json`, { type: "application/json" }),
+        fileIdentifier: `${objectName}-${blob.size}`,
+        objectName,
+      })
+      await JobsService.apiJobsSubmitSubmitJob({
+        requestBody: {
+          job_type: "TRAIN_MODEL",
+          parameters: {
+            coco_path: objectName,
+            label_sets: trainParts.map((p) => p.scope.directory),
+            name,
+            kind: "crop_classifier",
+            proposer_weights_path: proposer,
+          },
+          ...(cols[0]?.experimentId
+            ? { experiment_id: cols[0].experimentId }
+            : {}),
+        } as Parameters<
+          typeof JobsService.apiJobsSubmitSubmitJob
+        >[0]["requestBody"],
+      })
+      toast.success(
+        `Training a classifier on ${trainPlots} validated plots from ${new Set(trainParts.map((p) => p.scope.date)).size} dates. It shows here when done (a few minutes).`,
+      )
+    } catch (err) {
+      toast.error(
+        `Could not start the classifier: ${err instanceof Error ? err.message : "submit failed"}`,
+      )
+    } finally {
+      setTraining(false)
+    }
+  }
+
+  // Per date: which model counts best on its fresh plots.
+  const compared = perModel.filter((m) => m.byDate.length > 0).slice(0, 4)
+  const allDates = [
+    ...new Set(compared.flatMap((m) => m.byDate.map((d) => d.date))),
+  ].sort()
+  const cell = (key: string, date: string) =>
+    compared.find((m) => m.key === key)?.byDate.find((d) => d.date === date)
+  const bestOn = (date: string) => {
+    const cs = compared
+      .map((m) => ({ key: m.key, e: cell(m.key, date) }))
+      .filter((c) => c.e)
+    if (cs.length < 2) return null
+    const lo = Math.min(...cs.map((c) => c.e?.mae ?? Infinity))
+    const at = cs.filter((c) => (c.e?.mae ?? Infinity) <= lo + 1e-9)
+    return at.length === 1 ? at[0].key : null
+  }
+  const wins = new Map<string, number>()
+  for (const d of allDates) {
+    const b = bestOn(d)
+    if (b) wins.set(b, (wins.get(b) ?? 0) + 1)
+  }
+
   if (!models.length || !Object.keys(hand).length) return null
   return (
     <div
@@ -424,6 +528,108 @@ export function ModelCheck({
           ))}
         </tbody>
       </table>
+      {proposer && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-[11px]"
+            disabled={training || trainPlots < MIN_FRESH}
+            onClick={() => void trainClassifier()}
+            data-testid={`train-classifier-${object}`}
+            title="A small classifier learns from your validated plots on every date which of this model's boxes are real; it often holds up better on flights with different light"
+          >
+            {training ? (
+              <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+            ) : (
+              <Sparkles className="mr-1 h-3 w-3" />
+            )}
+            Sort {plan?.name}&rsquo;s boxes with a classifier ({trainPlots}{" "}
+            validated plots)
+          </Button>
+          <span className="text-muted-foreground">
+            Trained on every date&rsquo;s validated plots (test sets excluded),
+            then compared here date by date.
+          </span>
+        </div>
+      )}
+      {compared.length > 1 && allDates.length > 0 && (
+        <div className="space-y-1" data-testid={`date-errors-${object}`}>
+          <p className="font-medium">Count error per date</p>
+          <p className="text-muted-foreground">
+            Per plot, each counted with the threshold matched on the other
+            validated plots of its date (amber: too few, so on other dates).
+            Count / hand count in brackets. A date with 1&ndash;3 plots decides
+            little.
+          </p>
+          <table className="w-full">
+            <thead className="text-muted-foreground">
+              <tr>
+                <th className="p-1 text-left font-medium">Date</th>
+                {compared.map((m) => (
+                  <th key={m.key} className="p-1 text-right font-medium">
+                    {m.entry?.name ?? m.key}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {allDates.map((d) => {
+                const best = bestOn(d)
+                return (
+                  <tr
+                    key={d}
+                    className="border-t"
+                    data-testid={`date-error-${d}`}
+                  >
+                    <td className="p-1">{d}</td>
+                    {compared.map((m) => {
+                      const e = cell(m.key, d)
+                      return (
+                        <td
+                          key={m.key}
+                          className={`p-1 text-right ${best === m.key ? "font-semibold" : ""} ${e && !e.perDate ? "text-amber-600" : ""}`}
+                        >
+                          {e
+                            ? `${fmt(e.mae)} (${e.count}/${e.hand}, ${e.plots} pl.)`
+                            : "–"}
+                        </td>
+                      )
+                    })}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          <p>
+            Lowest error:{" "}
+            {compared
+              .map(
+                (m) => `${m.entry?.name ?? m.key} on ${wins.get(m.key) ?? 0}`,
+              )
+              .join(", ")}{" "}
+            of {allDates.length} dates.
+            {compared
+              .filter((m) => m.key !== planModel)
+              .filter(
+                (m) =>
+                  (wins.get(m.key) ?? 0) > (wins.get(planModel ?? "") ?? 0),
+              )
+              .slice(0, 1)
+              .map((m) => (
+                <Button
+                  key={m.key}
+                  size="sm"
+                  variant="link"
+                  className="h-auto px-1 text-xs"
+                  onClick={() => onUse(m.key)}
+                >
+                  Validate and count with {m.entry?.name}
+                </Button>
+              ))}
+          </p>
+        </div>
+      )}
       {counting && counting.dates.length > 0 && (
         <div className="space-y-1" data-testid={`date-thresholds-${object}`}>
           <p className="font-medium">

@@ -280,3 +280,67 @@ export function thresholdFor(
     return { threshold: th.count_threshold, perDate: false }
   return null
 }
+
+/** A crop classifier's out-of-fold scores (each image scored by a classifier
+ *  trained without it) as confidences by image: they count as fresh plots,
+ *  like a detector's confidences on plots it was not trained on. */
+export function oofConfidences(
+  lineage:
+    | { oof_plots?: { image: string; scores?: number[] }[] }
+    | null
+    | undefined,
+): Record<string, number[]> {
+  const out: Record<string, number[]> = {}
+  for (const p of lineage?.oof_plots ?? []) out[p.image] = p.scores ?? []
+  return out
+}
+
+export interface DateError {
+  date: string
+  plots: number
+  hand: number
+  /** The date's total count, each plot counted as below. */
+  count: number
+  /** Mean absolute count error per plot. */
+  mae: number
+  /** Every plot counted with a threshold matched on the other plots of its
+   *  date (false: too few of them, so on the other fresh plots of any date). */
+  perDate: boolean
+}
+
+/**
+ * Count error per date on fresh plots, as the app would count each date: a
+ * plot is counted with the threshold matched on the other validated plots of
+ * its date when they are enough (DATE_MIN_OBJECTS objects or DATE_MIN_PLOTS
+ * plots), else on every other fresh plot. The plot itself never sets its
+ * own threshold, so models compare fairly.
+ */
+export function dateErrors(
+  fresh: FreshPlot[],
+  dateOf: Record<string, string>,
+): DateError[] {
+  const dates = [...new Set(fresh.map((p) => dateOf[p.name]).filter(Boolean))]
+  return dates.sort().map((date) => {
+    const ps = fresh.filter((p) => dateOf[p.name] === date)
+    let count = 0
+    let err = 0
+    let perDate = true
+    for (const p of ps) {
+      const others = ps.filter((q) => q !== p)
+      const own = enough(others)
+      perDate &&= own
+      const t = matchThreshold(own ? others : fresh.filter((q) => q !== p))
+      const c = countAt(p, t)
+      count += c
+      err += Math.abs(c - p.hand)
+    }
+    return {
+      date,
+      plots: ps.length,
+      hand: ps.reduce((s, p) => s + p.hand, 0),
+      count,
+      mae: err / ps.length,
+      perDate,
+    }
+  })
+}

@@ -52,6 +52,20 @@ export interface Lineage {
   validation_is_training?: boolean
   created?: string
   job_id?: string | null
+  /** "crop_classifier" for a classifier that sorts another model's boxes. */
+  kind?: string
+  /** A crop classifier's detector (the model whose boxes it sorts). */
+  proposer?: string
+  /** Share of the marked objects the detector boxed at all. */
+  proposer_recall?: number | null
+  /** A crop classifier's scores on each training image, taken while that
+   *  image was left out of training (5 folds). */
+  oof_plots?: {
+    image: string
+    date: string
+    labeled: number
+    scores?: number[]
+  }[]
 }
 
 export interface ModelEntry {

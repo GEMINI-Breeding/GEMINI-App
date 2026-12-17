@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest"
 
 import {
   compareFresh,
+  dateErrors,
   dateThresholds,
   type FreshPlot,
   freshPlots,
   freshScore,
   matchThreshold,
+  oofConfidences,
   stopAdvice,
   thresholdFor,
 } from "./modelCheck"
@@ -106,5 +108,47 @@ describe("thresholdFor", () => {
     expect(thresholdFor(th, "d1")).toEqual({ threshold: 0.5, perDate: true })
     expect(thresholdFor(th, "d2")).toEqual({ threshold: 0.3, perDate: false })
     expect(thresholdFor(null, "d1")).toBeNull()
+  })
+})
+
+describe("crop classifier scores and per-date error", () => {
+  it("reads out-of-fold scores as confidences by image", () => {
+    expect(
+      oofConfidences({
+        oof_plots: [{ image: "a.png", scores: [0.9, 0.2] }, { image: "b.png" }],
+      }),
+    ).toEqual({ "a.png": [0.9, 0.2], "b.png": [] })
+    expect(oofConfidences(null)).toEqual({})
+  })
+
+  it("counts each plot with its date's threshold, set without it", () => {
+    // Date 1: five plots of 3 objects (each left out, four remain); the model's real boxes score 0.8,
+    // two false ones 0.3. Date 2: one plot, so it borrows other dates.
+    const plot = (name: string, hand: number, conf: number[]) => ({
+      name,
+      hand,
+      confidences: conf,
+    })
+    const d1 = ["a", "b", "c", "d", "f"].map((n) =>
+      plot(n, 3, [0.8, 0.8, 0.8, 0.3, 0.3]),
+    )
+    const d2 = [plot("e", 1, [0.9, 0.3])]
+    const dateOf = { a: "d1", b: "d1", c: "d1", d: "d1", f: "d1", e: "d2" }
+    const out = dateErrors([...d1, ...d2], dateOf)
+    expect(out.map((d) => d.date)).toEqual(["d1", "d2"])
+    expect(out[0]).toMatchObject({
+      plots: 5,
+      hand: 15,
+      count: 15,
+      mae: 0,
+      perDate: true,
+    })
+    expect(out[1]).toMatchObject({
+      plots: 1,
+      hand: 1,
+      count: 1,
+      mae: 0,
+      perDate: false,
+    })
   })
 })

@@ -46,7 +46,13 @@ import {
 } from "@/features/process/lib/runStore"
 import { useLocateJobs, useRegistry } from "../lib/data"
 import type { ModelEntry } from "../lib/models"
-import { experimentsWithRuns, runFor, scopeKey, scopeLabel } from "../lib/runs"
+import {
+  experimentsWithRuns,
+  runFor,
+  runsFor,
+  scopeKey,
+  scopeLabel,
+} from "../lib/runs"
 import { objectName, type SetFamily } from "../lib/sets"
 import {
   type CellState,
@@ -188,29 +194,36 @@ export function ValidatePlan({
     const all = jobs.data ?? []
     const dates = [...new Set(exp.runs.map((r) => String(r.uploadScope?.date)))]
     return dates.sort().flatMap((date) => {
-      const run = runFor(runs, { ...exp.scope, date })
-      const base = run?.uploadScope ? runBase(run.uploadScope) : null
-      if (!run || !base) return []
-      const ids = new Set(run.steps.inference?.jobIds ?? [])
-      const mine = all.filter(
-        (j) =>
-          ids.has(String(j.id)) ||
-          String(
-            (j.parameters as { images_prefix?: string })?.images_prefix ?? "",
-          ).startsWith(base),
-      )
-      const plotJobs = mine
-        .filter(isPlotJob)
-        .sort((a, b) =>
-          String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
+      // Of the date's runs (camera, thermal, ...), the first whose plot
+      // images were run through a model; else the best run (runsFor).
+      const found = runsFor(runs, { ...exp.scope, date }).flatMap((run) => {
+        const base = run.uploadScope ? runBase(run.uploadScope) : null
+        if (!base) return []
+        const ids = new Set(run.steps.inference?.jobIds ?? [])
+        const mine = all.filter(
+          (j) =>
+            ids.has(String(j.id)) ||
+            String(
+              (j.parameters as { images_prefix?: string })?.images_prefix ?? "",
+            ).startsWith(base),
         )
-      const prefix =
-        (
-          plotJobs.find((j) => j.status === "COMPLETED")?.parameters as {
-            images_prefix?: string
-          }
-        )?.images_prefix ?? null
-      return [{ date, run, base, imagesPrefix: prefix, jobs: mine }]
+        const plotJobs = mine
+          .filter(isPlotJob)
+          .sort((a, b) =>
+            String(b.created_at ?? "").localeCompare(
+              String(a.created_at ?? ""),
+            ),
+          )
+        const prefix =
+          (
+            plotJobs.find((j) => j.status === "COMPLETED")?.parameters as {
+              images_prefix?: string
+            }
+          )?.images_prefix ?? null
+        return [{ date, run, base, imagesPrefix: prefix, jobs: mine }]
+      })
+      const pick = found.find((c) => c.imagesPrefix) ?? found[0]
+      return pick ? [pick] : []
     })
   }, [exp, runs, jobs.data])
 
