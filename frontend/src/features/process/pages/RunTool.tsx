@@ -112,6 +112,13 @@ export function RunTool() {
     })
   }
 
+  // The flight date, so the header says which date's tool is open.
+  const runDate = run?.uploadScope?.date
+    ? new Date(`${run.uploadScope.date}T00:00:00`).toLocaleDateString(
+        undefined,
+        { month: "short", day: "numeric", year: "numeric" },
+      )
+    : ""
   const label = STEP_LABELS[step] ?? step
   const description = STEP_DESCRIPTIONS[step] ?? ""
 
@@ -125,14 +132,28 @@ export function RunTool() {
           <div className="mb-3 flex items-center gap-2">
             <Button
               variant="ghost"
-              size="icon"
-              className="size-8"
-              aria-label="Back to run"
+              size="sm"
+              className="h-8 px-2 text-xs"
+              title="Back to this date's pipeline run"
               onClick={goBack}
+              data-testid="tool-back-to-run"
             >
-              <ArrowLeft className="size-4" />
+              <ArrowLeft className="mr-1 size-4" />
+              {runDate ? `${runDate} run` : "Run"}
             </Button>
-            <h1 className="text-base font-semibold">{label}</h1>
+            <h1 className="text-base font-semibold">
+              {label}
+              {runDate && (
+                <span className="text-muted-foreground font-normal">
+                  {" "}
+                  · {runDate}
+                  {run?.uploadScope?.platform
+                    ? ` · ${run.uploadScope.platform}`
+                    : ""}
+                  {run?.uploadScope?.sensor ? ` ${run.uploadScope.sensor}` : ""}
+                </span>
+              )}
+            </h1>
             {description && (
               <p
                 className="text-muted-foreground hidden min-w-0 truncate text-xs md:block"

@@ -15,7 +15,7 @@
  * method's confidence (no counts saved to Analyze); validating opens the
  * date's plots one by one (LabelingWorkspace, validate mode).
  */
-import { useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { ArrowRight, CheckCircle2, Loader2, Plus, Wand2 } from "lucide-react"
 import { useMemo, useState } from "react"
@@ -44,7 +44,9 @@ import {
   type Run,
   useAllRuns,
 } from "@/features/process/lib/runStore"
-import { useLocateJobs, useRegistry } from "../lib/data"
+import { readJson, useLocateJobs, useRegistry } from "../lib/data"
+import { dateHealth, health } from "../lib/health"
+import { confidencesByImage } from "../lib/modelCheck"
 import type { ModelEntry } from "../lib/models"
 import {
   experimentsWithRuns,
@@ -74,6 +76,7 @@ import {
   type ValidationMethod,
 } from "../lib/validate"
 import { ModelCheck } from "./ModelCheck"
+import { ModelHealthHead, ModelHealthRow } from "./ModelHealth"
 
 const fmt = (d: string) => {
   const t = new Date(`${d}T12:00:00`)
@@ -274,17 +277,57 @@ export function ValidatePlan({
       modelsFor(o)[0]?.key
     )
   }
-  const rowSet = (o: string) =>
-    plan.objects[o]?.set ??
-    families.find((f) => scopeKey(f) === expKey && objectName(f.name) === o)
-      ?.name ??
-    defaultSetName(o)
+  // A row's set: its own, else the object's default name, else a set named
+  // for the object that no other row claims ("dried_pods" is not the pods).
+  const claimed = new Set(
+    Object.entries(plan.objects)
+      .filter(([, p]) => p?.set)
+      .map(([, p]) => p.set as string),
+  )
+  const rowSet = (o: string) => {
+    const own = plan.objects[o]?.set
+    if (own) return own
+    const mine = families.filter((f) => scopeKey(f) === expKey)
+    return (
+      mine.find((f) => f.name === defaultSetName(o))?.name ??
+      mine.find((f) => objectName(f.name) === o && !claimed.has(f.name))
+        ?.name ??
+      defaultSetName(o)
+    )
+  }
   const validatedOn = (set: string, date: string) =>
     families
       .filter((f) => scopeKey(f) === expKey && f.name === set)
       .flatMap((f) => f.parts)
       .filter((p) => p.scope.date === date)
       .reduce((n, p) => n + p.summary.complete, 0)
+
+  // The proposals a row's model made on a date, when plots there are
+  // validated: model health reads its confidences on those plots.
+  const proposalsOn = (o: string, c: DateCol): string => {
+    const op = { ...plan.objects[o], model: rowModel(o) }
+    if (!validatedOn(rowSet(o), c.date)) return ""
+    const m = modelOn(op, c.date)
+    const pj = m ? proposalJob(c.jobs, keyOfJob, m, plan.method) : null
+    if (!pj || pj.pending) return ""
+    return String(
+      (pj.job.parameters as Record<string, unknown> | undefined)
+        ?.output_predictions_path ?? "",
+    )
+  }
+  const healthPaths = [
+    ...new Set(objects.flatMap((o) => cols.map((c) => proposalsOn(o, c)))),
+  ].filter(Boolean)
+  const healthFiles = useQueries({
+    queries: healthPaths.map((p) => ({
+      queryKey: ["model-check-file", p],
+      staleTime: Number.POSITIVE_INFINITY,
+      queryFn: () => readJson<Record<string, never>>(p),
+    })),
+  })
+  const fileOf = new Map(
+    healthPaths.map((p, i) => [p, healthFiles[i]?.data ?? null]),
+  )
 
   const rows = objects.map((o) => {
     const set = rowSet(o)
@@ -302,7 +345,41 @@ export function ValidatePlan({
       })
       return { col: c, date: c.date, model, state }
     })
-    return { object: o, set, plan: op, cells, next: nextDate(cells) }
+    // Model health from the row's validated plots: which route its model
+    // points to, and which dates to check next (spread over the season).
+    const fam = families.filter((f) => scopeKey(f) === expKey && f.name === set)
+    const per = cols.map((c) => {
+      const file = fileOf.get(proposalsOn(o, c))
+      return dateHealth(
+        c.date,
+        fam
+          .flatMap((f) => f.parts)
+          .filter((p) => p.scope.date === c.date)
+          .map((p) => p.set),
+        file ? confidencesByImage(file) : null,
+      )
+    })
+    const h = health(
+      per,
+      cols.filter((c) => c.imagesPrefix).map((c) => c.date),
+    )
+    const open = (c: (typeof cells)[number]) =>
+      c.state.kind === "prepare" ||
+      c.state.kind === "ready" ||
+      c.state.kind === "preparing"
+    const check = h.suggest
+      .map((d) => cells.find((c) => c.date === d))
+      .find((c) => c && open(c))
+    const next = check ?? nextDate(cells)
+    return {
+      object: o,
+      set,
+      plan: op,
+      cells,
+      next,
+      health: h,
+      checked: new Set(per.filter((d) => d.checked).map((d) => d.date)),
+    }
   })
 
   const [busy, setBusy] = useState<Set<string>>(new Set())
@@ -391,8 +468,6 @@ export function ValidatePlan({
     })
   }
 
-  const first = rows.find((r) => r.next)
-  const firstCell = first?.cells.find((c) => c.date === first.next?.date)
   const nameOf = (k?: string) => (k ? (entryByKey.get(k)?.name ?? k) : "")
 
   return (
@@ -413,69 +488,86 @@ export function ValidatePlan({
             </SelectContent>
           </Select>
         </div>
-        <div>
-          <Label className="mb-1 text-xs" htmlFor="validate-goal">
-            Plots to validate per date
-          </Label>
-          <Input
-            id="validate-goal"
-            type="number"
-            min={1}
-            max={500}
-            className="h-9 w-24"
-            value={plan.goal}
-            onChange={(e) => {
-              const g = Math.max(1, Math.min(500, Number(e.target.value) || 1))
-              save({ ...plan, goal: g })
-            }}
-          />
-        </div>
       </div>
 
-      <fieldset
-        className="grid gap-2 md:grid-cols-2"
-        data-testid="validate-method"
+      <details
+        className="rounded-lg border px-3 py-2 text-sm"
+        data-testid="validate-settings"
       >
-        <legend className="mb-1 text-sm font-medium">
-          How should objects the model missed be found?
-        </legend>
-        {(
-          [
-            [
-              "low",
-              "Check low-confidence proposals (recommended)",
-              `The model proposes everything down to ${Math.round(LOW_CONF * 100)}% confidence, so nearly every object is already boxed. You click the right ones and draw only the rare miss.`,
-            ],
-            [
-              "hand",
-              "Draw missed objects by hand",
-              `Proposals from ${Math.round(HAND_CONF * 100)}% only: fewer boxes to look at, and you draw every object the model missed.`,
-            ],
-          ] as [ValidationMethod, string, string][]
-        ).map(([m, title, text]) => (
-          <label
-            key={m}
-            className={`flex cursor-pointer gap-2 rounded-lg border p-3 text-sm ${
-              plan.method === m ? "border-primary bg-primary/5" : ""
-            }`}
-          >
-            <input
-              type="radio"
-              name="validate-method"
-              className="mt-1"
-              checked={plan.method === m}
-              onChange={() => save({ ...plan, method: m })}
-              data-testid={`validate-method-${m}`}
+        <summary className="text-muted-foreground cursor-pointer text-xs">
+          Settings ·{" "}
+          {plan.method === "low"
+            ? `proposals down to ${Math.round(LOW_CONF * 100)}% confidence`
+            : "draw missed objects by hand"}{" "}
+          · {plan.goal} plots per date
+        </summary>
+        <div className="mt-3 space-y-3">
+          <div>
+            <Label className="mb-1 text-xs" htmlFor="validate-goal">
+              Plots to validate per date
+            </Label>
+            <Input
+              id="validate-goal"
+              type="number"
+              min={1}
+              max={500}
+              className="h-9 w-24"
+              value={plan.goal}
+              onChange={(e) => {
+                const g = Math.max(
+                  1,
+                  Math.min(500, Number(e.target.value) || 1),
+                )
+                save({ ...plan, goal: g })
+              }}
             />
-            <span>
-              <span className="font-medium">{title}</span>
-              <span className="text-muted-foreground block text-xs">
-                {text}
-              </span>
-            </span>
-          </label>
-        ))}
-      </fieldset>
+          </div>
+          <fieldset
+            className="grid gap-2 md:grid-cols-2"
+            data-testid="validate-method"
+          >
+            <legend className="mb-1 text-sm font-medium">
+              How should objects the model missed be found?
+            </legend>
+            {(
+              [
+                [
+                  "low",
+                  "Check low-confidence proposals (recommended)",
+                  `The model proposes everything down to ${Math.round(LOW_CONF * 100)}% confidence, so nearly every object is already boxed. You click the right ones and draw only the rare miss.`,
+                ],
+                [
+                  "hand",
+                  "Draw missed objects by hand",
+                  `Proposals from ${Math.round(HAND_CONF * 100)}% only: fewer boxes to look at, and you draw every object the model missed.`,
+                ],
+              ] as [ValidationMethod, string, string][]
+            ).map(([m, title, text]) => (
+              <label
+                key={m}
+                className={`flex cursor-pointer gap-2 rounded-lg border p-3 text-sm ${
+                  plan.method === m ? "border-primary bg-primary/5" : ""
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="validate-method"
+                  className="mt-1"
+                  checked={plan.method === m}
+                  onChange={() => save({ ...plan, method: m })}
+                  data-testid={`validate-method-${m}`}
+                />
+                <span>
+                  <span className="font-medium">{title}</span>
+                  <span className="text-muted-foreground block text-xs">
+                    {text}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        </div>
+      </details>
 
       {reviewReady.map((r) => (
         <div
@@ -506,41 +598,78 @@ export function ValidatePlan({
         </div>
       ))}
 
-      {first?.next && (
-        <div
-          className="border-primary/50 bg-primary/5 flex flex-wrap items-center gap-3 rounded-lg border p-3"
-          data-testid="validate-next"
-        >
-          <div className="flex-1 text-sm">
-            <p className="font-medium">
-              Next: {first.set} on {fmt(first.next.date)}
-            </p>
-            <p className="text-muted-foreground text-xs">
-              {first.next.state.validated} of {plan.goal} plots validated ·
-              proposals of {nameOf(modelOn(first.plan, first.next.date))}
-              {first.next.state.kind === "prepare"
-                ? ` need preparing first: the model runs on a random ${sampleSize(plan.goal, 1e9)} plots (a minute or two on the ML worker)`
-                : first.next.state.kind === "preparing"
-                  ? " are being prepared"
-                  : " are ready"}
-            </p>
-          </div>
-          {first.next.state.kind === "prepare" ? (
-            <Button
-              onClick={() => firstCell && void prepare(first.object, firstCell)}
-              data-testid="validate-next-go"
-            >
-              <Wand2 className="mr-1.5 h-4 w-4" /> Prepare proposals
-            </Button>
-          ) : (
-            <Button
-              disabled={first.next.state.kind === "preparing"}
-              onClick={() => firstCell && validate(first, firstCell)}
-              data-testid="validate-next-go"
-            >
-              Validate plots <ArrowRight className="ml-1.5 h-4 w-4" />
-            </Button>
-          )}
+      {exp && rows.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-xs" data-testid="model-health">
+            <thead className="bg-muted/40">
+              <ModelHealthHead />
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const cell = row.cells.find((c) => c.date === row.next?.date)
+                const kind = row.next?.state.kind
+                const model = nameOf(modelOn(row.plan, row.next?.date ?? ""))
+                const action =
+                  !row.next || !cell ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      title="Every date has its plots: train a model from these labels, or check how well one counts"
+                      onClick={() =>
+                        navigate({ to: "/training", search: { tab: "models" } })
+                      }
+                      data-testid={`validate-next-train-${row.object}`}
+                    >
+                      Train <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                    </Button>
+                  ) : kind === "prepare" ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      title={`${model} runs on a sample of this date's plots and boxes everything it might count (a minute or two). Then you validate them.`}
+                      disabled={busy.has(`${row.object}:${cell.date}`)}
+                      onClick={() => void prepare(row.object, cell)}
+                      data-testid={`validate-next-go-${row.object}`}
+                    >
+                      <Wand2 className="mr-1 h-3.5 w-3.5" /> Prepare{" "}
+                      {fmt(cell.date)}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      disabled={kind === "preparing"}
+                      title={
+                        kind === "preparing"
+                          ? `${model} is boxing this date's plots; this updates when it's done.`
+                          : `Answer yes or no on each box, draw any the model missed, then Plot validated.${
+                              row.next.state.validated
+                                ? ` ${row.next.state.validated} validated here so far.`
+                                : ""
+                            }`
+                      }
+                      onClick={() => validate(row, cell)}
+                      data-testid={`validate-next-go-${row.object}`}
+                    >
+                      {kind === "preparing" ? "Preparing" : "Validate"}{" "}
+                      {fmt(cell.date)}
+                      {kind !== "preparing" && (
+                        <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                      )}
+                    </Button>
+                  )
+                return (
+                  <ModelHealthRow
+                    key={`health:${row.object}`}
+                    object={row.object}
+                    model={nameOf(row.plan.model)}
+                    health={row.health}
+                    fmt={fmt}
+                    action={action}
+                  />
+                )
+              })}
+            </tbody>
+          </table>
         </div>
       )}
 
@@ -590,6 +719,14 @@ export function ValidatePlan({
                         {!row.plan.model && (
                           <option value="">Pick a model…</option>
                         )}
+                        {row.plan.model &&
+                          !modelsFor(row.object).some(
+                            (m) => m.key === row.plan.model,
+                          ) && (
+                            <option value={row.plan.model}>
+                              {nameOf(row.plan.model)}
+                            </option>
+                          )}
                         {modelsFor(row.object).map((m) => (
                           <option key={m.key} value={m.key}>
                             {m.name}
@@ -651,6 +788,13 @@ export function ValidatePlan({
                         className="min-w-28 p-1.5 text-center"
                       >
                         <Cell
+                          dot={
+                            row.checked.has(cell.date)
+                              ? "checked"
+                              : row.health.suggest.includes(cell.date)
+                                ? "suggested"
+                                : undefined
+                          }
                           state={cell.state}
                           goal={plan.goal}
                           isNext={row.next?.date === cell.date}
@@ -751,6 +895,7 @@ export function ValidatePlan({
 }
 
 function Cell({
+  dot,
   state,
   goal,
   isNext,
@@ -759,6 +904,7 @@ function Cell({
   onPrepare,
   onValidate,
 }: {
+  dot?: "checked" | "suggested"
   state: CellState
   goal: number
   isNext: boolean
@@ -768,16 +914,32 @@ function Cell({
   onValidate: () => void
 }) {
   const ring = isNext ? "ring-primary ring-2" : ""
-  const count = (
-    <span className="text-muted-foreground block text-[11px]">
-      {state.validated} / {goal} plots
+  const mark = dot ? (
+    <span
+      className={`mx-auto mb-0.5 block h-1.5 w-1.5 rounded-full ${
+        dot === "checked" ? "bg-green-600" : "bg-amber-500"
+      }`}
+      title={
+        dot === "checked"
+          ? "Model checked on this date"
+          : "Check the model here: 2 plots"
+      }
+    />
+  ) : null
+  const count = state.validated ? (
+    <span
+      className="text-muted-foreground block text-[11px]"
+      title={`Aim: ${goal} plots per date (Settings)`}
+    >
+      {state.validated} validated
     </span>
-  )
+  ) : null
   if (state.kind === "done")
     return (
       <div
         className={`rounded-md bg-green-600/10 p-1.5 text-green-700 dark:text-green-400 ${ring}`}
       >
+        {mark}
         <CheckCircle2 className="mx-auto h-4 w-4" />
         <span className="block text-[11px]">{state.validated} validated</span>
       </div>
@@ -785,6 +947,7 @@ function Cell({
   if (state.kind === "ready")
     return (
       <div className={`rounded-md p-1 ${ring}`}>
+        {mark}
         <Button
           size="sm"
           variant={isNext ? "default" : "outline"}
@@ -800,6 +963,7 @@ function Cell({
   if (state.kind === "preparing" || busy)
     return (
       <div className={`text-muted-foreground rounded-md p-1.5 ${ring}`}>
+        {mark}
         <Loader2 className="mx-auto h-4 w-4 animate-spin" />
         <span className="block text-[11px]">Preparing…</span>
       </div>
@@ -807,6 +971,7 @@ function Cell({
   if (state.kind === "prepare")
     return (
       <div className={`rounded-md p-1 ${ring}`}>
+        {mark}
         <Button
           size="sm"
           variant="ghost"

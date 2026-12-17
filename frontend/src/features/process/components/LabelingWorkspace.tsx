@@ -1628,7 +1628,7 @@ function LabelingSession({
         {validate ? (
           <Button size="sm" variant="ghost" className="h-7" asChild>
             <Link to="/training" search={{ tab: "validate" }}>
-              ← Back to the plan
+              ← Back to Training
             </Link>
           </Button>
         ) : (
