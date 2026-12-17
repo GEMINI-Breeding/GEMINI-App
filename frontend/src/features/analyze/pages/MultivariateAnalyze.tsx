@@ -308,6 +308,29 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
     }
   }
 
+  // What a pinned view keeps of the scope (one experiment, and one season,
+  // site and population when only one is chosen).
+  function pinScope() {
+    const one = (x: Set<string>) => (x.size === 1 ? [...x][0] : null)
+    return {
+      experiment: [...experiments][0],
+      season: one(seasons),
+      site: one(sites),
+      population: one(populations),
+    }
+  }
+  function pin(kind: "correlation" | "pca", traits: Set<string>, what: string) {
+    const scope = pinScope()
+    const tab = pinWidget({
+      instanceId: `widget-${Date.now()}`,
+      type: "analysis",
+      title: `${what} · ${[scope.experiment, scope.season, scope.population].filter(Boolean).join(" ")}`,
+      span: "md",
+      config: { kind, traits: [...traits], ...scope },
+    })
+    toast.success(`Pinned to Home ("${tab}")`)
+  }
+
   // Open a saved analysis: its settings, then its result (saved, or run
   // again for the agent's runs, which keep only the settings).
   function openSaved(a: SavedAnalysis) {
@@ -507,23 +530,11 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
                     type="button"
                     className="inline-flex h-8 items-center gap-1 rounded-md border px-3 text-xs"
                     data-testid="mv-pin-correlation"
-                    onClick={() => {
-                      const experiment = [...experiments][0]
-                      const tab = pinWidget({
-                        instanceId: `widget-${Date.now()}`,
-                        type: "analysis",
-                        title: `Which traits move together · ${experiment}`,
-                        span: "md",
-                        config: {
-                          kind: "correlation",
-                          experiment,
-                          traits: [...corrTraits],
-                        },
-                      })
-                      toast.success(`Pinned to the dashboard ("${tab}")`)
-                    }}
+                    onClick={() =>
+                      pin("correlation", corrTraits, "Trait correlations")
+                    }
                   >
-                    <Pin className="h-3 w-3" /> Pin to dashboard
+                    <Pin className="h-3 w-3" /> Pin to My views
                   </button>
                 )}
               </div>
@@ -632,6 +643,20 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
                     ?.map((t) => traitLabel(t))
                     .join(", ")}
                 </p>
+              )}
+            {pcaResult &&
+              pcaResult.status === "ok" &&
+              experiments.size === 1 && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    className="inline-flex h-8 items-center gap-1 rounded-md border px-3 text-xs"
+                    data-testid="mv-pin-pca"
+                    onClick={() => pin("pca", pcaTraits, "PCA biplot")}
+                  >
+                    <Pin className="h-3 w-3" /> Pin to My views
+                  </button>
+                </div>
               )}
             {pcaResult && pcaResult.status === "ok" && (
               <FigureFrame name="PCA biplot" testId="mv-pca-figure">

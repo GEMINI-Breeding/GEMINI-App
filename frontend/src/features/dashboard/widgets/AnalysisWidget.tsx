@@ -23,16 +23,30 @@ import type { TraitRecord } from "@/features/analyze/api"
 import { CorrelationHeatmap } from "@/features/analyze/components/CorrelationHeatmap"
 import { GenotypeTrends } from "@/features/analyze/components/GenotypeTrends"
 import { HeritabilityPanel } from "@/features/analyze/components/HeritabilityPanel"
+import { ManovaTable } from "@/features/analyze/components/ManovaTable"
+import { PcaBiplot } from "@/features/analyze/components/PcaBiplot"
 import { SpatialHeatmap } from "@/features/analyze/components/SpatialHeatmap"
 import {
   type CorrelationResponse,
   fetchCorrelation,
   fetchHeritability,
+  fetchManova,
   fetchMatrix,
+  fetchPCA,
   fetchSpatial,
+  type ManovaResponse,
   type MultivariateRequest,
+  type PCAResponse,
 } from "@/features/analyze/lib/multivariate"
+import {
+  ANALYSES_DIR,
+  manovaSummary,
+  pcaSummary,
+  type SavedAnalysis,
+  scopeLine,
+} from "@/features/analyze/lib/savedAnalyses"
 import { fetchTraitRecords as fetchPlotRecords } from "@/features/analyze/lib/traitRecords"
+import { readJson } from "@/features/training/lib/data"
 import { CHART_PRIMARY, chartActiveDot, chartTooltip } from "@/lib/chartTheme"
 import { traitLabel } from "@/lib/traitName"
 import { useTraitRecords } from "../hooks/useTraitData"
@@ -431,6 +445,105 @@ function Correlation({
   )
 }
 
+function Pca({
+  config,
+  records,
+  onUnavailable,
+}: {
+  config: AnalysisConfig
+  records: TraitRecord[]
+  onUnavailable?: (unavailable: boolean) => void
+}) {
+  const traits = config.traits.length ? config.traits : traitsOf(records)
+  const tooFew = traits.length < 3
+  useEffect(() => {
+    onUnavailable?.(tooFew)
+  }, [tooFew, onUnavailable])
+  const q = useQuery({
+    queryKey: [
+      "dash-pca",
+      config.experiment,
+      config.season,
+      config.site,
+      config.population,
+      traits,
+    ],
+    enabled: !tooFew,
+    staleTime: 60_000,
+    queryFn: () =>
+      fetchPCA(request(config, traits, { collapse_replicates: true })),
+  })
+  if (tooFew) return <Note>A PCA needs three or more traits.</Note>
+  if (q.isLoading) return <Waiting />
+  if (q.error) return <Failed error={q.error} />
+  if (!q.data || q.data.status !== "ok")
+    return <Note>{q.data?.message || "Not enough data yet."}</Note>
+  return (
+    <div>
+      <Note>{pcaSummary(q.data)}</Note>
+      <PcaBiplot response={q.data} />
+    </div>
+  )
+}
+
+/** A saved Multivariate run, as it was (or run again when only its
+ *  settings were saved, as the agent's runs are). */
+function Saved({ config }: { config: AnalysisConfig }) {
+  const q = useQuery({
+    queryKey: ["dash-saved", config.savedId],
+    enabled: Boolean(config.savedId),
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const a = await readJson<SavedAnalysis>(
+        `${ANALYSES_DIR}/${config.savedId}.json`,
+      )
+      if (!a) throw new Error("This saved analysis is no longer there.")
+      if (a.result) return a
+      const req = a.request
+      const result =
+        a.kind === "pca"
+          ? await fetchPCA(req)
+          : a.kind === "manova"
+            ? await fetchManova(req)
+            : await Promise.all([fetchMatrix(req), fetchCorrelation(req)]).then(
+                ([matrix, correlation]) => ({ matrix, correlation }),
+              )
+      return { ...a, result }
+    },
+  })
+  if (!config.savedId) return <Note>Pick a saved analysis.</Note>
+  if (q.isLoading) return <Waiting />
+  if (q.error) return <Failed error={q.error} />
+  const a = q.data
+  if (!a?.result) return <Note>Nothing to show.</Note>
+  const r = a.result
+  return (
+    <div>
+      <Note>{scopeLine(a.request)}</Note>
+      {"matrix" in r ? (
+        <>
+          <Note>{correlationSentence(r.correlation)}</Note>
+          <CorrelationHeatmap
+            matrix={r.matrix}
+            correlation={r.correlation}
+            fit
+          />
+        </>
+      ) : "scores" in r ? (
+        <>
+          <Note>{pcaSummary(r as PCAResponse)}</Note>
+          <PcaBiplot response={r as PCAResponse} />
+        </>
+      ) : (
+        <>
+          <Note>{manovaSummary(r as ManovaResponse)}</Note>
+          <ManovaTable response={r as ManovaResponse} />
+        </>
+      )}
+    </div>
+  )
+}
+
 function Heritability({
   config,
   records,
@@ -664,6 +777,7 @@ export function AnalysisWidget({
   onUnavailable?: (unavailable: boolean) => void
 }) {
   const all = useTraitRecords()
+  if (config.kind === "saved") return <Saved config={config} />
   const records = inScope(
     experimentRecords(all.data, config.experiment, config.season, config.site),
     config,
@@ -711,6 +825,10 @@ export function AnalysisWidget({
       return <Field config={config} records={records} />
     case "genotypes":
       return <Genotypes config={config} records={records} />
+    case "pca":
+      return (
+        <Pca config={config} records={records} onUnavailable={onUnavailable} />
+      )
   }
 }
 

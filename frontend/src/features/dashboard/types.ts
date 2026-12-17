@@ -164,6 +164,10 @@ export type AnalysisKind =
   | "field"
   /** One trait through the season, genotype by genotype. */
   | "genotypes"
+  /** PCA biplot of the traits (genotype means). */
+  | "pca"
+  /** A saved Multivariate run (Recent analyses), shown as it was. */
+  | "saved"
 
 export interface AnalysisConfig {
   kind: AnalysisKind
@@ -183,6 +187,8 @@ export interface AnalysisConfig {
   hiddenTraits?: string[]
   /** A small preview (the Home overview's tiles). */
   compact?: boolean
+  /** For "saved": the saved analysis' id (Analyses/multivariate/<id>.json). */
+  savedId?: string
 }
 
 // ── Widget definitions ─────────────────────────────────────────────────────────
@@ -248,10 +254,11 @@ export interface WidgetTemplate {
   /** Lucide icon name (string — imported separately in WidgetToolbox) */
   iconName: string
   defaultSpan: WidgetSpan
-  category: "Metrics" | "Charts" | "Tables" | "Visual"
+  category: "Analyze views" | "Metrics" | "Charts" | "Tables" | "Visual"
   defaultConfig:
     | Partial<KpiConfig>
     | Partial<ChartConfig>
     | Partial<TableConfig>
     | Partial<PlotViewerConfig>
+    | Partial<AnalysisConfig>
 }

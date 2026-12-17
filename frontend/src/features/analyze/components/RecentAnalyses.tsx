@@ -2,8 +2,10 @@
  * RecentAnalyses — the latest saved multivariate analyses (from this tab or
  * the agent), newest first. Opening one restores its settings and result.
  */
-import { ChevronDown, ChevronRight, History } from "lucide-react"
+import { ChevronDown, ChevronRight, History, Pin } from "lucide-react"
 import { useState } from "react"
+import { toast } from "sonner"
+import { pinWidget } from "@/features/dashboard/store"
 
 import {
   type SavedAnalysis,
@@ -58,10 +60,10 @@ export function RecentAnalyses({
       {open && runs.length > 0 && (
         <ul className="mt-2 flex flex-col divide-y">
           {runs.map((a) => (
-            <li key={a.id}>
+            <li key={a.id} className="flex items-start gap-1">
               <button
                 type="button"
-                className="flex w-full flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-muted/60"
+                className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-muted/60"
                 onClick={() => onOpen(a)}
                 title="Open with these settings"
                 data-testid={`mv-recent-${a.id}`}
@@ -79,6 +81,29 @@ export function RecentAnalyses({
                   </span>
                 </span>
                 <span className="text-xs">{a.summary}</span>
+              </button>
+              <button
+                type="button"
+                className="mt-1 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                title="Pin to My views on Home"
+                data-testid={`mv-recent-pin-${a.id}`}
+                onClick={() => {
+                  const tab = pinWidget({
+                    instanceId: `widget-${Date.now()}`,
+                    type: "analysis",
+                    title: `${KIND_LABEL[a.kind] ?? a.kind} · ${scopeLine(a.request)}`,
+                    span: "md",
+                    config: {
+                      kind: "saved",
+                      experiment: a.request.experiment_names?.[0] ?? "",
+                      traits: a.request.trait_names,
+                      savedId: a.id,
+                    },
+                  })
+                  toast.success(`Pinned to Home ("${tab}")`)
+                }}
+              >
+                <Pin className="h-3.5 w-3.5" />
               </button>
             </li>
           ))}

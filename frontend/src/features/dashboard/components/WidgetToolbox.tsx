@@ -12,11 +12,17 @@ import {
   BarChart3,
   ChevronLeft,
   ChevronRight,
+  Dna,
+  Grid3x3,
   GripVertical,
   Hash,
+  History,
   Image,
   LayoutDashboard,
+  Map as MapIcon,
+  Orbit,
   ScatterChart,
+  Spline,
   Table2,
   TrendingUp,
 } from "lucide-react"
@@ -31,6 +37,80 @@ import type { WidgetTemplate } from "../types"
 // ── Template registry ─────────────────────────────────────────────────────────
 
 export const WIDGET_TEMPLATES: WidgetTemplate[] = [
+  {
+    templateId: "view-trend",
+    type: "analysis",
+    name: "Traits over the season",
+    description:
+      "Each trait's plot values through the season, as in Analyze; follows new flights",
+    iconName: "TrendingUp",
+    defaultSpan: "lg",
+    category: "Analyze views",
+    defaultConfig: { kind: "trend", experiment: "", traits: [] },
+  },
+  {
+    templateId: "view-genotypes",
+    type: "analysis",
+    name: "Genotype curves",
+    description:
+      "One trait through the season, a line per genotype, top genotypes named",
+    iconName: "Spline",
+    defaultSpan: "lg",
+    category: "Analyze views",
+    defaultConfig: { kind: "genotypes", experiment: "", traits: [] },
+  },
+  {
+    templateId: "view-correlation",
+    type: "analysis",
+    name: "Trait correlations",
+    description: "Which traits move together (genotype means)",
+    iconName: "Grid3x3",
+    defaultSpan: "md",
+    category: "Analyze views",
+    defaultConfig: { kind: "correlation", experiment: "", traits: [] },
+  },
+  {
+    templateId: "view-pca",
+    type: "analysis",
+    name: "PCA biplot",
+    description: "The main directions of variation across several traits",
+    iconName: "Orbit",
+    defaultSpan: "md",
+    category: "Analyze views",
+    defaultConfig: { kind: "pca", experiment: "", traits: [] },
+  },
+  {
+    templateId: "view-heritability",
+    type: "analysis",
+    name: "Heritability",
+    description:
+      "How much of each trait's variation is genetic, with the best genotypes",
+    iconName: "Dna",
+    defaultSpan: "md",
+    category: "Analyze views",
+    defaultConfig: { kind: "heritability", experiment: "", traits: [] },
+  },
+  {
+    templateId: "view-field",
+    type: "analysis",
+    name: "Field map",
+    description: "One trait across the field's rows and columns on one date",
+    iconName: "MapIcon",
+    defaultSpan: "md",
+    category: "Analyze views",
+    defaultConfig: { kind: "field", experiment: "", traits: [] },
+  },
+  {
+    templateId: "view-saved",
+    type: "analysis",
+    name: "Saved analysis",
+    description:
+      "A correlation, PCA or MANOVA from Recent analyses in Analyze > Multivariate",
+    iconName: "History",
+    defaultSpan: "md",
+    category: "Analyze views",
+    defaultConfig: { kind: "saved", experiment: "", traits: [] },
+  },
   {
     templateId: "kpi",
     type: "kpi",
@@ -223,9 +303,21 @@ const ICON_MAP: Record<string, React.FC<{ className?: string }>> = {
   Table2,
   Image,
   Activity,
+  Spline,
+  Grid3x3,
+  Orbit,
+  Dna,
+  MapIcon,
+  History,
 }
 
-const CATEGORY_ORDER = ["Metrics", "Charts", "Tables", "Visual"] as const
+const CATEGORY_ORDER = [
+  "Analyze views",
+  "Metrics",
+  "Charts",
+  "Tables",
+  "Visual",
+] as const
 
 type SidebarMode = "collapsed" | "normal" | "expanded"
 
