@@ -226,6 +226,34 @@ fn stack_credentials(app: AppHandle) -> Result<Credentials, String> {
     Ok(Credentials { email, password })
 }
 
+/// gemi://process/<ws>/run/<id>?step=x → "/process/<ws>/run/<id>?step=x", the
+/// page's path in the app. Only app pages: anything else is ignored.
+fn deep_link_path(url: &tauri::Url) -> Option<String> {
+    if url.scheme() != "gemi" {
+        return None;
+    }
+    let mut path = format!("/{}{}", url.host_str().unwrap_or(""), url.path());
+    if let Some(q) = url.query() {
+        path.push('?');
+        path.push_str(q);
+    }
+    let ok = path.len() > 1
+        && !path.starts_with("//")
+        && !path.chars().any(|c| c.is_whitespace() || c == '\\');
+    ok.then_some(path)
+}
+
+/// Hand a page to the window: the frontend's DeepLinks navigates to it.
+fn open_deep_link(app: &tauri::AppHandle, url: &tauri::Url) {
+    if let Some(path) = deep_link_path(url) {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+        let _ = app.emit("deep-link-open", path);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
@@ -256,6 +284,9 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
+        // gemi:// links: with the single-instance "deep-link" feature, a link
+        // opened while the app runs arrives here as an open-url event.
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(stack::StackLock(std::sync::Mutex::new(())))
@@ -281,9 +312,37 @@ pub fn run() {
                     .build(),
             )?;
             install_app_menu(app.handle())?;
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                // The installer registers gemi:// on Windows and Linux; this also
+                // covers a portable copy or a dev build there.
+                #[cfg(any(windows, target_os = "linux"))]
+                if let Err(e) = app.deep_link().register_all() {
+                    log::warn!("gemi:// links not registered: {e}");
+                }
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        open_deep_link(&handle, &url);
+                    }
+                });
+            }
             // The agent service (home page) runs beside the app. Its address is
             // known before the window exists, so page code can read it at once.
             let mut init = init.clone();
+            // Started by a gemi:// link: the page opens once the app is ready.
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                if let Some(path) = app
+                    .deep_link()
+                    .get_current()
+                    .ok()
+                    .flatten()
+                    .and_then(|urls| urls.iter().find_map(deep_link_path))
+                {
+                    init.push_str(&format!("\nwindow.__GEMI_OPEN_PATH__ = {path:?};\n"));
+                }
+            }
             match agent::start(app.handle()) {
                 Ok(url) => init.push_str(&format!("\nwindow.__GEMI_AGENT_URL__ = {url:?};\n")),
                 Err(e) => log::warn!("agent service not started: {e}"),

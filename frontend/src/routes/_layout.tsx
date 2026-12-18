@@ -8,6 +8,7 @@ import {
 import { CircleHelp } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
+import { DeepLinks } from "@/components/Common/DeepLinks"
 import { Footer } from "@/components/Common/Footer"
 import { HelpSidebar, OnboardingTour } from "@/components/Help"
 import {
@@ -207,6 +208,7 @@ function Layout() {
       </SidebarInset>
       <ProcessPanel />
       <BatchRunner />
+      <DeepLinks />
       <CredentialsLoader />
       <ConnectionNotice />
       <WorkersNotice />

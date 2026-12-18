@@ -59,5 +59,13 @@
       "binaries/gemi-agent"
     ]
   },
-  "plugins": {}
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "gemi"
+        ]
+      }
+    }
+  }
 }
