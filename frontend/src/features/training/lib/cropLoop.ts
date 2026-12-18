@@ -58,6 +58,12 @@ export interface DateCheck {
   /** Index units per hand-counted object: far from the other dates means
    *  this date is over- or under-counted. */
   index_per_object: number | null
+  /** Ranking agrees on enough plots, so the index becomes counts here. */
+  calibrated?: boolean
+  /** Hand count per index unit, fitted through the origin. */
+  factor?: number | null
+  /** Each held-out plot predicted from the others' factor. */
+  loo_error?: { median: number; mean: number }
 }
 
 export interface RefitResult {
@@ -65,7 +71,15 @@ export interface RefitResult {
   answers: number
   answers_by_date: Record<string, number>
   plot_dates: number
-  by_date: Record<string, { plots: number; score_mean: number }>
+  by_date: Record<
+    string,
+    {
+      plots: number
+      score_mean: number
+      calibrated?: boolean
+      count_mean?: number
+    }
+  >
   rho: number | null
   history: { answers: number; rho: number | null; time: string }[]
   stop: StopSignal
@@ -75,6 +89,8 @@ export interface RefitResult {
   weights_path: string | null
   /** No answers to fit yet: the page comes from the detector's confidence. */
   cold_start?: boolean
+  /** Dates whose index was turned into counts. */
+  calibrated_dates?: string[]
 }
 
 const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80)

@@ -421,9 +421,7 @@ export function ClassifierLoop({
               <thead className="text-muted-foreground">
                 <tr>
                   <th className="pr-4 text-left font-normal">Date</th>
-                  <th className="pr-4 text-right font-normal">
-                    Index per plot
-                  </th>
+                  <th className="pr-4 text-right font-normal">Mean per plot</th>
                   <th className="pr-4 text-right font-normal">Answers</th>
                   <th className="pr-4 text-left font-normal">
                     Check against held-out plots
@@ -442,8 +440,29 @@ export function ClassifierLoop({
                     return (
                       <tr key={d}>
                         <td className="pr-4">{fmt(d)}</td>
-                        <td className="pr-4 text-right tabular-nums">
-                          {v.score_mean.toFixed(1)}
+                        <td
+                          className="pr-4 text-right tabular-nums"
+                          title={
+                            v.calibrated
+                              ? `Counts: index ${v.score_mean.toFixed(1)} × ${c?.factor?.toFixed(2)} from the held-out plots`
+                              : "Relative index: ranks plots within this date only"
+                          }
+                        >
+                          {v.calibrated && v.count_mean !== undefined ? (
+                            <>
+                              {v.count_mean.toFixed(1)}{" "}
+                              <span className="text-green-700 dark:text-green-400">
+                                counts
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              {v.score_mean.toFixed(1)}{" "}
+                              <span className="text-muted-foreground">
+                                index
+                              </span>
+                            </>
+                          )}
                         </td>
                         <td className="pr-4 text-right tabular-nums">
                           {last.answers_by_date[d] ?? 0}
@@ -459,8 +478,9 @@ export function ClassifierLoop({
                             >
                               {c.plots} plots, Spearman{" "}
                               {c.rho === null ? "–" : c.rho.toFixed(2)}
-                              {c.index_per_object !== null &&
-                                ` · ${c.index_per_object.toFixed(2)} per counted object`}
+                              {c.calibrated &&
+                                c.loo_error &&
+                                ` · counts ±${c.loo_error.median.toFixed(1)} per plot`}
                             </span>
                           ) : (
                             <span className="text-muted-foreground">
@@ -495,9 +515,11 @@ export function ClassifierLoop({
               </tbody>
             </table>
             <p className="text-muted-foreground">
-              The index ranks plots within a date. Compare dates only where
-              &ldquo;per counted object&rdquo; is about the same. Accepted dates
-              take effect at the next refit and are recorded with a saved model.
+              A date with 3+ held-out plots that agree gets counts: its index
+              times a factor fitted on those plots (± is the typical error per
+              plot). Other dates keep a relative index, for ranking plots within
+              the date only. Accepted dates take effect at the next refit and
+              are recorded with a saved model.
             </p>
           </div>
         </details>
