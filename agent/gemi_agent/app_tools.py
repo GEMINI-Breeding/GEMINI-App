@@ -895,10 +895,21 @@ def run_inference(args: dict) -> dict:
     job = client().submit_job("LOCATE_PLANTS", params, args.get("experiment_id") or
                               _experiment_id((scope_from_path(params.get("images_prefix") or params.get("image_path") or "")
                                               or {}).get("experiment", "")))
-    return {"result": {**_slim(job), "predictions": params.get("output_predictions_path"),
-                       "process_tab": _record(job, params),
-                       "next": [{"tool": "wait_jobs", "args": {"job_ids": [str(job.get("id"))]}},
-                                {"tool": "inference_stats", "args": {"predictions_path": params.get("output_predictions_path")}}]}}
+    out = {**_slim(job), "predictions": params.get("output_predictions_path"),
+           "process_tab": _record(job, params),
+           "next": [{"tool": "wait_jobs", "args": {"job_ids": [str(job.get("id"))]}},
+                    {"tool": "inference_stats", "args": {"predictions_path": params.get("output_predictions_path")}}]}
+    try:
+        from .loop_tools import trust_for
+
+        trust = trust_for(scope_from_path(params.get("images_prefix") or params.get("image_path") or "") or {},
+                          str(params.get("weights_path") or ""))
+    except Exception:       # the report card is advice; never block a run on it
+        trust = None
+    if trust:
+        out["report_card"] = trust
+        out["next"].append({"say": trust["tell_the_person"]})
+    return {"result": out}
 
 
 def run_trait_extraction(args: dict) -> dict:

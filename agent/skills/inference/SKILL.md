@@ -9,7 +9,9 @@ description: Run a detection, segmentation or classification model (Roboflow, Hu
 
 1. `run_inference` with `run` (words naming the pipeline run: its site and date as the person said them) and `model` in short form: `huggingface:<model id>`, `roboflow:<model id>` or `weights:<path>`. Do not build storage paths yourself: `run` finds the plot images and chooses where the predictions go.
 2. Its result has a `next` list: make those two calls in order (`wait_jobs`, then `inference_stats`).
-3. Report the numbers `inference_stats` gives: images, detections, how many images had none.
+3. Report the numbers `inference_stats` gives: images, detections, how many images had none. If `run_inference` returned a `report_card`, say its `tell_the_person` sentence with the numbers: a count on a date where the model disagrees with the held-out plots is not a reliable count.
+4. Counting across an experiment's flights ("all dates", "the late flights"): `model_health` with the experiment first. Where it lists `disagrees_on` dates, tell the person and offer `classifier_loop` before running the model on those dates.
+5. The person says they answered the loop's yes / no pages: `classifier_loop` with `action: start`, `refit: true` (and `fresh` as `model_health` shows for that object's `classifier_loop`), then report its `per_date` (counts where calibrated, a relative index elsewhere) and `checks_by_date`. Running the model again or reading old predictions does not use their answers.
 Few or no detections is a result: say so plainly; do not lower the threshold until something appears.
 Asked about predictions that already exist ("did it work?", a `.json` under `predictions/`): one call, `inference_stats` with `predictions_path`; do not run the model again.
 

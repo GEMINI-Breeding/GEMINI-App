@@ -15,6 +15,7 @@ The rules mirror frontend/src/features/training/lib/health.ts and lib/cropLoop.t
 from __future__ import annotations
 
 import json
+from typing import Optional
 import re
 import time
 
@@ -270,7 +271,8 @@ def model_health(args: dict) -> dict:
             from .label_tools import _lineage
             thr = float(((_lineage(model).get("thresholds") or {}).get("count_threshold")) or 0.25)
             check = _held_out_check(parts, _proposal_confs(model, sorted(held)), thr)
-        rows.append({"object": o, "model": model, "set": name, **h,
+        loop = _loop_for(exp_key, o, model) if model.startswith("Models/") else None
+        rows.append({"object": o, "model": model, "set": name, **h, **({"classifier_loop": loop} if loop else {}),
                      "by_date": [{k: d[k] for k in ("date", "plots", "objects", "found")} for d in per if d["checked"]],
                      "held_out_plots": held, "held_out_check": check,
                      "disagrees_on": [d for d, c in check.items() if c["agrees"] is False]})
@@ -282,6 +284,53 @@ def model_health(args: dict) -> dict:
                                "date (agrees at 0.5 or above); where it disagrees, offer the classifier loop. found = the person's objects on validated plots that the model proposed; false = "
                                "its boxes not kept at the threshold where its count matches theirs. A ranking is "
                                f"checked on a date with ≥{CHECK_MIN} held-out plots (label_set_role role=test)."}}
+
+
+def trust_for(scope: dict, weights: str) -> Optional[dict]:
+    """What the experiment's report card says about counting one date's
+    plots: attached to run_inference, so a count is never reported without
+    it. None when the experiment has no validation plan or no object fits
+    the model."""
+    if not scope or not scope.get("experiment"):
+        return None
+    exp = "/".join(str(scope[k]) for k in ("year", "experiment", "location", "population") if scope.get(k))
+    try:
+        exp_key, plan = _plan(exp)
+    except ValueError:
+        return None
+    objs = plan.get("objects") or {}
+    w = (weights or "").lower()
+    obj = next((o for o, op in objs.items() if op.get("model") and op["model"].lower() == w), None) \
+        or next((o for o in objs if o.lower().rstrip("s") in w.replace("_", " ")), None)
+    if obj is None:
+        return None
+    row = model_health({"experiment": exp_key, "object": obj})["result"]["objects"][0]
+    date = str(scope.get("date") or "")
+    c = (row.get("held_out_check") or {}).get(date)
+    if c and c.get("agrees") is False:
+        verdict = (f"On {date} the {obj} model disagrees with the person's held-out plots (Spearman "
+                   f"{c.get('spearman')}); its counts there should not be reported as reliable. Say so, and offer "
+                   "classifier_loop (yes / no on the model's boxes), which is checked against those plots.")
+    elif c:
+        verdict = f"On {date} the {obj} model agrees with the held-out plots (Spearman {c.get('spearman')})."
+    else:
+        verdict = (f"{date} has no held-out plots for {obj}: the counts are unchecked. Say so; checking needs "
+                   f"{CHECK_MIN}+ validated test plots on the date (Training → Validate).")
+    others = [d for d in row.get("disagrees_on") or [] if d != date]
+    if others:
+        verdict += f" It also disagrees on {', '.join(others)}."
+    lc = ((row.get("classifier_loop") or {}).get("checks_by_date") or {}).get(date)
+    if lc:
+        verdict += (f" The person's classifier loop ({row['classifier_loop']['answers_here']} answers) has its own check "
+                    f"on {date}: Spearman {lc.get('rho')} on {lc.get('plots')} held-out plots; report that too.")
+    fresh = bool((row.get("classifier_loop") or {}).get("fresh"))
+    after = {"tool": "classifier_loop", "args": {"experiment": exp_key, "object": obj, "action": "start",
+                                                  "refit": True, "fresh": fresh}}
+    verdict += (" When the person says they have answered the loop's pages, call classifier_loop with "
+                f"{json.dumps(after['args'])} and report its per_date and checks_by_date; running the model "
+                "again does not use their answers.")
+    return {"object": obj, "route": row.get("route"), "date": date, "check": c, "after_answers": after,
+            "disagrees_on": row.get("disagrees_on"), "tell_the_person": verdict}
 
 
 # -- the loop ---------------------------------------------------------------------------
@@ -382,7 +431,30 @@ def _summary(saved: dict, seed: dict, dates: int) -> dict:
             "minutes_answering": round(sum(p.get("seconds", 0) for p in pages) / 60, 1),
             "features_ready": bool(saved.get("feature_key")), "page_waiting": len(last.get("unsure") or []),
             "settled": bool(stop.get("stop")), "missing": stop.get("missing") or [],
-            "checks_by_date": last.get("checks_by_date") or {}, "accepted_unchecked": saved.get("accept") or []}
+            "checks_by_date": last.get("checks_by_date") or {}, "accepted_unchecked": saved.get("accept") or [],
+            "per_date": {d: ({"mean_count": v["count_mean"], "calibrated": True} if v.get("calibrated")
+                             else {"mean_index": v.get("score_mean"), "calibrated": False})
+                         for d, v in sorted((last.get("by_date") or {}).items())},
+            "last_refit_answers": last.get("answers")}
+
+
+def _loop_for(exp_key: str, obj: str, model: str) -> Optional[dict]:
+    """The object's classifier loop with the most answers (seeded or from scratch), summarised:
+    its own per-date check against the held-out plots, which replaces the detector's
+    held_out_check once the person has answered."""
+    best = None
+    for fresh in (False, True):
+        saved = _read(answers_path(loop_name(exp_key, obj, model, fresh))) or {}
+        if saved.get("answers") and (best is None or count(saved["answers"]) > count(best[1]["answers"])):
+            best = (fresh, saved)
+    if best is None:
+        return None
+    fresh, saved = best
+    return {"fresh": fresh, **_summary(saved, {}, 0),
+            "note": "This is the classifier's own check per date (Spearman against the held-out plots, and counts "
+                    "where those plots calibrate the index). Report it, not held_out_check, which is the detector "
+                    f"alone. For numbers from every answer so far: classifier_loop action=start refit=true "
+                    f"fresh={str(fresh).lower()} object={obj}."}
 
 
 def classifier_loop(args: dict) -> dict:
