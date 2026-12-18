@@ -368,7 +368,7 @@ function Tile({
       onClick={onClick}
       title={`Confidence ${Math.round((confidence ?? 0) * 100)} % · click to change`}
       className={`relative overflow-hidden rounded border-2 ${
-        yes ? "border-green-500" : "border-red-500 opacity-50"
+        yes ? "border-green-500" : "border-red-500"
       }`}
       style={{
         width: TILE,
@@ -392,7 +392,7 @@ function Tile({
         }}
       />
       {!yes && (
-        <X className="absolute right-0.5 top-0.5 h-4 w-4 text-red-500" />
+        <X className="absolute right-0.5 top-0.5 h-4 w-4 rounded-sm bg-red-600 text-white" />
       )}
       <span
         className={`absolute bottom-0 left-0 bg-black/60 px-1 text-white ${TILE >= 140 ? "text-[11px]" : "text-[9px]"}`}

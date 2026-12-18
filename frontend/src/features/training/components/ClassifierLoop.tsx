@@ -19,7 +19,7 @@
  * seeded loop, with an answer goal and the time spent on each page, so the
  * labeling effort can be measured.
  */
-import { Check, Loader2, RefreshCw, Save, Wand2 } from "lucide-react"
+import { Check, Loader2, RefreshCw, Save, Wand2, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -462,7 +462,7 @@ export function ClassifierLoop({
       {page.length > 0 && !busy && (
         <div className="space-y-2">
           <p className="text-xs">
-            Click the tiles that are wrong (green = {object}, gray = not), then
+            Click the tiles that are wrong (green = {object}, red ✕ = not), then
             confirm. {page.length} tiles from{" "}
             {new Set(page.map((t) => t.date)).size} dates.
           </p>
@@ -552,10 +552,13 @@ function Tile({
       onClick={onClick}
       title={`${label} · classifier ${Math.round(tile.p * 100)}%`}
       className={`relative rounded border-4 ${
-        yes ? "border-green-600" : "border-zinc-400 opacity-70"
+        yes ? "border-green-600" : "border-red-500"
       }`}
     >
       <canvas ref={ref} width={TILE} height={TILE} className="block" />
+      {!yes && (
+        <X className="absolute top-0.5 right-0.5 h-4 w-4 rounded-sm bg-red-600 text-white" />
+      )}
       <span className="absolute bottom-0 left-0 bg-black/60 px-1 text-[10px] text-white">
         {label}
       </span>
