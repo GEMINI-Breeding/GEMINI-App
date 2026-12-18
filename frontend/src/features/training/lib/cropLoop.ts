@@ -200,6 +200,12 @@ export function mergeAnswers(a: Answers, b: Answers): Answers {
   return out
 }
 
+/** The least number of answers the stop rule can settle on (15 per date,
+ *  100 in all), in pages of 25. */
+export function suggestedGoal(dates: number, page = 25): number {
+  return Math.ceil(Math.max(100, 15 * dates) / page) * page
+}
+
 export const answerCount = (a: Answers) =>
   Object.values(a).reduce((n, x) => n + x.yes.length + x.no.length, 0)
 

@@ -9,6 +9,7 @@ import {
   mergeAnswers,
   proposerParams,
   seedAnswers,
+  suggestedGoal,
   type UnsureTile,
 } from "./cropLoop"
 import type { ModelEntry } from "./models"
@@ -131,5 +132,13 @@ describe("proposerParams", () => {
     expect(answersPath("e1|flower|x")).toMatch(
       /^Models\/cache\/crop_loop\/answers\//,
     )
+  })
+})
+
+describe("suggested goal", () => {
+  it("is the stop rule's minimum in whole pages", () => {
+    expect(suggestedGoal(13)).toBe(200)
+    expect(suggestedGoal(3)).toBe(100)
+    expect(suggestedGoal(7)).toBe(125)
   })
 })

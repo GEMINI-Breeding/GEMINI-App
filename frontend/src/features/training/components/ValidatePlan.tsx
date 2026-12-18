@@ -402,9 +402,10 @@ export function ValidatePlan({
   })
 
   const [busy, setBusy] = useState<Set<string>>(new Set())
-  // Objects whose classifier loop was opened by hand (the loop opens by
-  // itself where model health recommends a crop classifier).
-  const [loopOpen, setLoopOpen] = useState<Set<string>>(new Set())
+  // The lower part of the page shows one section at a time; the loop shows
+  // one object at a time (the one model health recommends it for first).
+  const [section, setSection] = useState<"loop" | "checks" | "help">("loop")
+  const [loopPick, setLoopPick] = useState<string>()
   const prepare = async (
     o: string,
     cell: (typeof rows)[number]["cells"][number],
@@ -489,6 +490,12 @@ export function ValidatePlan({
       },
     })
   }
+
+  const loopRows = rows.filter((r) => r.plan.model)
+  const loopRow =
+    loopRows.find((r) => r.object === loopPick) ??
+    loopRows.find((r) => r.health.route === "classifier") ??
+    loopRows[0]
 
   const nameOf = (k?: string) => (k ? (entryByKey.get(k)?.name ?? k) : "")
 
@@ -885,86 +892,149 @@ export function ValidatePlan({
           </div>
         </div>
       )}
-      {rows.map((row) => (
-        <ModelCheck
-          key={`check:${row.object}`}
-          object={row.object}
-          setName={row.set}
-          planModel={row.plan.model}
-          entries={entries}
-          families={families.filter((f) => scopeKey(f) === expKey)}
-          cols={cols.map((c) => ({
-            date: c.date,
-            base: c.base,
-            imagesPrefix: c.imagesPrefix,
-            jobs: c.jobs,
-            experimentId: c.run.uploadScope?.experimentId,
-          }))}
-          onUse={(k) => setObject(row.object, { model: k })}
-        />
-      ))}
-      {rows.some(
-        (row) =>
-          row.health.route !== "classifier" &&
-          !loopOpen.has(row.object) &&
-          row.plan.model,
-      ) && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-muted-foreground">
-            Rank plots with a crop classifier instead:
-          </span>
-          {rows
-            .filter(
-              (row) =>
-                row.health.route !== "classifier" &&
-                !loopOpen.has(row.object) &&
-                row.plan.model,
-            )
-            .map((row) => (
-              <Button
-                key={`open-loop:${row.object}`}
-                size="sm"
-                variant="outline"
-                className="h-7 first-letter:uppercase"
-                onClick={() => setLoopOpen((s) => new Set(s).add(row.object))}
-                data-testid={`classifier-loop-open-${row.object}`}
+      {rows.length > 0 && (
+        <div className="space-y-3" data-testid="validate-sections">
+          <div className="flex flex-wrap items-center gap-1 border-b">
+            {(
+              [
+                ["loop", "Classifier loop"],
+                ["checks", "Compare models"],
+                ["help", "How validating works"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setSection(k)}
+                className={`-mb-px border-b-2 px-3 py-1.5 text-sm ${
+                  section === k
+                    ? "border-primary text-foreground font-medium"
+                    : "text-muted-foreground border-transparent hover:text-foreground"
+                }`}
+                data-testid={`validate-section-${k}`}
               >
-                {row.object.replace(/_/g, " ")}
-              </Button>
+                {label}
+              </button>
             ))}
+          </div>
+
+          {section === "loop" && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="text-muted-foreground">Object:</span>
+                {rows
+                  .filter((row) => row.plan.model)
+                  .map((row) => (
+                    <Button
+                      key={`loop-pick:${row.object}`}
+                      size="sm"
+                      variant={
+                        loopRow?.object === row.object ? "default" : "outline"
+                      }
+                      className="h-8 first-letter:uppercase"
+                      onClick={() => setLoopPick(row.object)}
+                      data-testid={`classifier-loop-open-${row.object}`}
+                    >
+                      {row.object.replace(/_/g, " ")}
+                      {row.health.route === "classifier" && (
+                        <span className="ml-1.5 rounded bg-amber-500/20 px-1 text-[10px] text-amber-700 dark:text-amber-400">
+                          recommended
+                        </span>
+                      )}
+                    </Button>
+                  ))}
+              </div>
+              {loopRow &&
+                (() => {
+                  const row = loopRow
+                  return (
+                    <ClassifierLoop
+                      key={`loop:${row.object}`}
+                      expKey={expKey}
+                      object={row.object}
+                      entry={
+                        row.plan.model
+                          ? entryByKey.get(row.plan.model)
+                          : undefined
+                      }
+                      dates={cols.map((c) => ({
+                        date: c.date,
+                        imagesPrefix: c.imagesPrefix,
+                        experimentId: c.run.uploadScope?.experimentId,
+                      }))}
+                      sets={families
+                        .filter(
+                          (f) => scopeKey(f) === expKey && f.name === row.set,
+                        )
+                        .flatMap((f) => f.parts.map((p) => p.set))}
+                      fmt={fmt}
+                    />
+                  )
+                })()}
+            </div>
+          )}
+
+          {section === "checks" &&
+            rows.map((row) => (
+              <details
+                key={`check:${row.object}`}
+                className="rounded-md border px-3 py-2"
+                data-testid={`model-check-section-${row.object}`}
+              >
+                <summary className="cursor-pointer text-sm font-medium first-letter:uppercase">
+                  {row.object.replace(/_/g, " ")}
+                  <span className="text-muted-foreground ml-2 text-xs font-normal">
+                    models compared on validated plots, count error per date,
+                    thresholds
+                  </span>
+                </summary>
+                <div className="pt-2">
+                  <ModelCheck
+                    key={`check:${row.object}`}
+                    object={row.object}
+                    setName={row.set}
+                    planModel={row.plan.model}
+                    entries={entries}
+                    families={families.filter((f) => scopeKey(f) === expKey)}
+                    cols={cols.map((c) => ({
+                      date: c.date,
+                      base: c.base,
+                      imagesPrefix: c.imagesPrefix,
+                      jobs: c.jobs,
+                      experimentId: c.run.uploadScope?.experimentId,
+                    }))}
+                    onUse={(k) => setObject(row.object, { model: k })}
+                  />
+                </div>
+              </details>
+            ))}
+
+          {section === "help" && (
+            <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
+              <li>
+                <span className="text-foreground">Prepare</span> runs the model
+                on a random sample of a date&rsquo;s plots (the same sample for
+                everyone). It saves no counts to Analyze.
+              </li>
+              <li>
+                <span className="text-foreground">Validate</span> opens those
+                plots one at a time: answer yes, no or not sure on each box,
+                draw any the model missed, then{" "}
+                <span className="text-foreground">Plot validated →</span>.
+              </li>
+              <li>
+                Validated plots train with nothing missed. A set held out for
+                testing scores models and is never trained on.
+              </li>
+              <li>
+                The <span className="text-foreground">classifier loop</span>{" "}
+                ranks plots across dates from yes/no answers on single boxes, a
+                page of 25 at a time.
+              </li>
+            </ul>
+          )}
         </div>
       )}
-      {rows
-        .filter(
-          (row) =>
-            row.health.route === "classifier" || loopOpen.has(row.object),
-        )
-        .map((row) => (
-          <ClassifierLoop
-            key={`loop:${row.object}`}
-            expKey={expKey}
-            object={row.object}
-            entry={row.plan.model ? entryByKey.get(row.plan.model) : undefined}
-            dates={cols.map((c) => ({
-              date: c.date,
-              imagesPrefix: c.imagesPrefix,
-              experimentId: c.run.uploadScope?.experimentId,
-            }))}
-            sets={families
-              .filter((f) => scopeKey(f) === expKey && f.name === row.set)
-              .flatMap((f) => f.parts.map((p) => p.set))}
-            fmt={fmt}
-          />
-        ))}
-      <p className="text-muted-foreground text-xs">
-        Validating opens the date's plots one at a time: yes, no or not sure on
-        each proposal, then the whole plot, where you keep any not-sure ones
-        that are right and draw any the model missed, then{" "}
-        <span className="font-medium">Plot validated →</span>. Validated plots
-        train with nothing missed. Preparing runs the model on a random sample
-        of each date&rsquo;s plots (the same sample for everyone) and saves no
-        counts to Analyze.
-      </p>
     </div>
   )
 }

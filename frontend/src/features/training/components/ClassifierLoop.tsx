@@ -41,6 +41,7 @@ import {
   type RefitResult,
   seedAnswers,
   submitLoopJob,
+  suggestedGoal,
   type UnsureTile,
   waitJob,
 } from "../lib/cropLoop"
@@ -235,106 +236,138 @@ export function ClassifierLoop({
   const last = saved?.last
   const own = answerCount(saved?.answers ?? {})
   const seeded = answerCount(seed)
-  const goal = saved?.goal
+  // The suggested goal: what the stop rule needs at the least (15 answers on
+  // every date, 100 in all), in whole pages. The loop still says when the
+  // ranking has settled; the person can set their own goal.
+  const suggested = suggestedGoal(dates.length)
+  const goal: number | undefined = saved?.goal ?? suggested
   const minutes = Math.round(
     (saved?.pages ?? []).reduce((n, p) => n + p.seconds, 0) / 60,
   )
+  const pageSize = 25
+  const next = !proposer
+    ? "This model can't run a loop: it needs weights in storage (not zero-shot or Roboflow)."
+    : !saved?.feature_key
+      ? "Choose how to start, then Prepare all dates (boxes every plot once; quick when done before)."
+      : !last
+        ? "Start for the first page of 25 tiles."
+        : page.length > 0
+          ? "Below: click the tiles that are wrong, then Confirm page."
+          : goal !== undefined && own >= goal
+            ? "Goal reached. Save as model, or keep going with Next page."
+            : last.stop.stop
+              ? "The ranking has settled and every date is checked: Save as model."
+              : "Next page for 25 more tiles."
   return (
     <div
-      className="space-y-3 rounded-lg border p-3"
+      className="space-y-3 rounded-lg border p-4"
       data-testid={`classifier-loop-${object}`}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-sm font-semibold first-letter:uppercase">
+      <div>
+        <p className="font-semibold first-letter:uppercase">
           {object.replace(/_/g, " ")}: classifier loop
         </p>
-        <span className="text-muted-foreground text-xs">
-          sorts the boxes of {entry.name};{" "}
+        <p className="text-muted-foreground text-xs">
+          Sorts the boxes of {entry.name} ·{" "}
           {variant === "fresh"
             ? "from scratch"
-            : `${seeded} answers from validated plots`}
-          , {own} from this loop
-          {(saved?.pages?.length ?? 0) > 0 && ` (${minutes} min)`}
-        </span>
-        <div className="ml-auto flex items-center gap-2">
+            : `starts from ${seeded} answers on validated plots`}{" "}
+          · {own} answers here
+          {(saved?.pages?.length ?? 0) > 0 && `, ${minutes} min`}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="space-y-1 text-xs">
+          <span className="text-muted-foreground block">Start from</span>
           <select
-            className="h-8 rounded-md border bg-transparent px-2 text-xs"
+            className="h-8 rounded-md border bg-transparent px-2 text-sm"
             value={variant}
             disabled={Boolean(busy)}
             onChange={(e) => setVariant(e.target.value as Variant)}
-            title="Start from your validated plots, or from scratch to measure how many answers the loop needs. The two loops are kept apart."
+            title="Your validated plots, or nothing (to measure how many answers the loop needs). The two loops are kept apart."
             data-testid={`classifier-loop-variant-${object}`}
           >
-            <option value="seeded">With validated plots</option>
-            <option value="fresh">From scratch</option>
+            <option value="seeded">Validated plots</option>
+            <option value="fresh">Scratch</option>
           </select>
-          <label className="text-muted-foreground flex items-center gap-1 text-xs">
-            Goal
-            <input
-              type="number"
-              min={0}
-              step={25}
-              className="h-8 w-20 rounded-md border bg-transparent px-2 text-xs"
-              value={goal ?? ""}
-              placeholder="answers"
-              disabled={!saved}
-              onChange={(e) => {
-                if (!saved) return
-                const v = Number(e.target.value)
-                void keep({ ...saved, goal: v > 0 ? v : undefined })
-              }}
-              data-testid={`classifier-loop-goal-${object}`}
-            />
-          </label>
+        </label>
+        <label className="space-y-1 text-xs">
+          <span className="text-muted-foreground block">Goal (answers)</span>
+          <input
+            type="number"
+            min={0}
+            step={pageSize}
+            className="h-8 w-24 rounded-md border bg-transparent px-2 text-sm"
+            value={saved?.goal ?? ""}
+            placeholder={String(suggested)}
+            title={`Suggested ${suggested}: the least the loop needs to settle (15 answers on each of ${dates.length} dates, 100 in all). Leave empty to use it.`}
+            disabled={!saved}
+            onChange={(e) => {
+              if (!saved) return
+              const v = Number(e.target.value)
+              void keep({ ...saved, goal: v > 0 ? v : undefined })
+            }}
+            data-testid={`classifier-loop-goal-${object}`}
+          />
+        </label>
+        <div className="flex gap-2">
           {!saved?.feature_key ? (
             <Button
               size="sm"
               disabled={!proposer || Boolean(busy) || !saved}
-              title={
-                proposer
-                  ? "Box every plot of every date with this model and keep each box's image features (one GPU job; minutes per date)."
-                  : "The classifier loop needs a model with weights in storage (not zero-shot or Roboflow)."
-              }
               onClick={() => void prepare()}
               data-testid={`classifier-loop-prepare-${object}`}
             >
               <Wand2 className="mr-1 h-3.5 w-3.5" /> Prepare all dates
             </Button>
           ) : (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={Boolean(busy)}
-                onClick={() => saved && void refit(saved.answers, saved)}
-                data-testid={`classifier-loop-refit-${object}`}
-              >
-                <RefreshCw className="mr-1 h-3.5 w-3.5" />
-                {last ? "Refit" : "Start"}
-              </Button>
-              <Button
-                size="sm"
-                variant={last?.stop.stop ? "default" : "outline"}
-                disabled={Boolean(busy) || !last || last.cold_start}
-                title="Keep this classifier as a model: its plot scores rank plots and dates (a relative index, not counts)."
-                onClick={() =>
-                  saved &&
-                  void refit(saved.answers, saved, `${object} classifier loop`)
-                }
-                data-testid={`classifier-loop-save-${object}`}
-              >
-                <Save className="mr-1 h-3.5 w-3.5" /> Save as model
-              </Button>
-            </>
+            <Button
+              size="sm"
+              variant={page.length > 0 ? "outline" : "default"}
+              disabled={Boolean(busy)}
+              onClick={() => saved && void refit(saved.answers, saved)}
+              title={
+                page.length > 0
+                  ? "Refit without answering this page (its tiles are not saved)."
+                  : undefined
+              }
+              data-testid={`classifier-loop-refit-${object}`}
+            >
+              <RefreshCw className="mr-1 h-3.5 w-3.5" />
+              {last ? "Next page" : "Start"}
+            </Button>
           )}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={Boolean(busy) || !last || last.cold_start}
+            title="Keep this classifier as a model: its plot scores rank plots and dates (a relative index, not counts)."
+            onClick={() =>
+              saved &&
+              void refit(saved.answers, saved, `${object} classifier loop`)
+            }
+            data-testid={`classifier-loop-save-${object}`}
+          >
+            <Save className="mr-1 h-3.5 w-3.5" /> Save as model
+          </Button>
         </div>
       </div>
 
-      {busy && (
-        <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" /> {busy}
-        </p>
-      )}
+      <p
+        className="bg-muted rounded-md px-3 py-2 text-sm"
+        data-testid={`classifier-loop-next-${object}`}
+      >
+        {busy ? (
+          <span className="flex items-center gap-1.5">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {busy}
+          </span>
+        ) : (
+          <>
+            <span className="font-medium">Next:</span> {next}
+          </>
+        )}
+      </p>
 
       {goal !== undefined && (
         <div className="space-y-1" data-testid="classifier-loop-goal-progress">
@@ -344,127 +377,137 @@ export function ClassifierLoop({
               style={{ width: `${Math.min(100, (100 * own) / goal)}%` }}
             />
           </div>
-          <p className="text-xs">
+          <p className="text-muted-foreground text-xs">
             {own >= goal
-              ? `Goal reached: ${own} answers in ${minutes} min. You can stop here.`
-              : `${own} of ${goal} answers · about ${Math.ceil((goal - own) / 25)} more page${Math.ceil((goal - own) / 25) === 1 ? "" : "s"} of 25 tiles.`}
+              ? `Goal reached: ${own} answers in ${minutes} min.`
+              : `${own} of ${goal} answers · ${Math.ceil((goal - own) / pageSize)} page${Math.ceil((goal - own) / pageSize) === 1 ? "" : "s"} to go`}
           </p>
         </div>
-      )}
-
-      {last?.cold_start && (
-        <p className="text-xs" data-testid="classifier-loop-cold">
-          First page, chosen by the detector&rsquo;s confidence: answer it and
-          the classifier takes over from the next page.
-        </p>
       )}
 
       {last && !last.cold_start && (
-        <div className="space-y-1 text-xs" data-testid="classifier-loop-stop">
-          <p
-            className={
-              last.stop.stop
-                ? "font-semibold text-green-700 dark:text-green-400"
-                : ""
-            }
-          >
-            {last.stop.stop
-              ? "The ranking has settled: more answers will barely change it."
-              : `Keep going: ${last.stop.missing.join("; ")}.`}
-          </p>
-          <p className="text-muted-foreground">
-            Agreement with the previous refit (Spearman):{" "}
-            {last.history
-              .slice(-8)
-              .map((h) => (h.rho === null ? "–" : h.rho.toFixed(2)))
-              .join(" → ")}
-          </p>
-          <table className="text-xs" data-testid="classifier-loop-dates">
-            <thead className="text-muted-foreground">
-              <tr>
-                <th className="pr-4 text-left font-normal">Date</th>
-                <th className="pr-4 text-right font-normal">Index per plot</th>
-                <th className="pr-4 text-right font-normal">Answers</th>
-                <th className="pr-4 text-left font-normal">
-                  Check against held-out plots
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {Object.entries(last.by_date)
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([d, v]) => {
-                  const c = last.checks_by_date?.[d]
-                  const accepted = (saved?.accept ?? []).includes(d)
-                  const needs =
-                    last.stop.unchecked_dates?.[d] !== undefined ||
-                    last.stop.disagree_dates?.[d] !== undefined
-                  return (
-                    <tr key={d}>
-                      <td className="pr-4">{fmt(d)}</td>
-                      <td className="pr-4 text-right tabular-nums">
-                        {v.score_mean.toFixed(1)}
-                      </td>
-                      <td className="pr-4 text-right tabular-nums">
-                        {last.answers_by_date[d] ?? 0}
-                      </td>
-                      <td className="pr-4">
-                        {c && c.plots >= 3 ? (
-                          <span
-                            className={
-                              c.rho !== null && c.rho >= 0.5
-                                ? "text-green-700 dark:text-green-400"
-                                : "text-amber-700 dark:text-amber-400"
-                            }
-                          >
-                            {c.plots} plots, Spearman{" "}
-                            {c.rho === null ? "–" : c.rho.toFixed(2)}
-                            {c.index_per_object !== null &&
-                              ` · ${c.index_per_object.toFixed(2)} per counted object`}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {c?.plots ?? 0} held-out plot
-                            {(c?.plots ?? 0) === 1 ? "" : "s"} (3 needed)
-                          </span>
-                        )}
-                        {(needs || accepted) && (
-                          <label className="ml-2 inline-flex items-center gap-1">
-                            <input
-                              type="checkbox"
-                              checked={accepted}
-                              onChange={(e) => {
-                                if (!saved) return
-                                const cur = new Set(saved.accept ?? [])
-                                if (e.target.checked) cur.add(d)
-                                else cur.delete(d)
-                                void keep({ ...saved, accept: [...cur].sort() })
-                              }}
-                              data-testid={`classifier-loop-accept-${d}`}
-                            />
-                            accept unchecked
-                          </label>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-            </tbody>
-          </table>
-          <p className="text-muted-foreground">
-            The index ranks plots within a date. Compare dates only where
-            &ldquo;per counted object&rdquo; is about the same. Accepted dates
-            take effect at the next refit and are recorded with a saved model.
-          </p>
-        </div>
+        <details className="text-xs" data-testid="classifier-loop-stop">
+          <summary className="cursor-pointer">
+            <span
+              className={
+                last.stop.stop
+                  ? "font-medium text-green-700 dark:text-green-400"
+                  : "font-medium text-amber-700 dark:text-amber-400"
+              }
+            >
+              {last.stop.stop ? "Settled" : "Not settled yet"}
+            </span>
+            <span className="text-muted-foreground">
+              {" "}
+              · ranking stability and the check on held-out plots, per date
+            </span>
+          </summary>
+          <div className="space-y-2 pt-2">
+            {!last.stop.stop && (
+              <ul className="list-disc space-y-0.5 pl-5">
+                {last.stop.missing.map((m) => (
+                  <li key={m}>{m}</li>
+                ))}
+              </ul>
+            )}
+            <p className="text-muted-foreground">
+              Agreement with the previous refit (Spearman):{" "}
+              {last.history
+                .slice(-8)
+                .map((h) => (h.rho === null ? "–" : h.rho.toFixed(2)))
+                .join(" → ")}
+            </p>
+            <table className="text-xs" data-testid="classifier-loop-dates">
+              <thead className="text-muted-foreground">
+                <tr>
+                  <th className="pr-4 text-left font-normal">Date</th>
+                  <th className="pr-4 text-right font-normal">
+                    Index per plot
+                  </th>
+                  <th className="pr-4 text-right font-normal">Answers</th>
+                  <th className="pr-4 text-left font-normal">
+                    Check against held-out plots
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(last.by_date)
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([d, v]) => {
+                    const c = last.checks_by_date?.[d]
+                    const accepted = (saved?.accept ?? []).includes(d)
+                    const needs =
+                      last.stop.unchecked_dates?.[d] !== undefined ||
+                      last.stop.disagree_dates?.[d] !== undefined
+                    return (
+                      <tr key={d}>
+                        <td className="pr-4">{fmt(d)}</td>
+                        <td className="pr-4 text-right tabular-nums">
+                          {v.score_mean.toFixed(1)}
+                        </td>
+                        <td className="pr-4 text-right tabular-nums">
+                          {last.answers_by_date[d] ?? 0}
+                        </td>
+                        <td className="pr-4">
+                          {c && c.plots >= 3 ? (
+                            <span
+                              className={
+                                c.rho !== null && c.rho >= 0.5
+                                  ? "text-green-700 dark:text-green-400"
+                                  : "text-amber-700 dark:text-amber-400"
+                              }
+                            >
+                              {c.plots} plots, Spearman{" "}
+                              {c.rho === null ? "–" : c.rho.toFixed(2)}
+                              {c.index_per_object !== null &&
+                                ` · ${c.index_per_object.toFixed(2)} per counted object`}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">
+                              {c?.plots ?? 0} held-out plot
+                              {(c?.plots ?? 0) === 1 ? "" : "s"} (3 needed)
+                            </span>
+                          )}
+                          {(needs || accepted) && (
+                            <label className="ml-2 inline-flex items-center gap-1">
+                              <input
+                                type="checkbox"
+                                checked={accepted}
+                                onChange={(e) => {
+                                  if (!saved) return
+                                  const cur = new Set(saved.accept ?? [])
+                                  if (e.target.checked) cur.add(d)
+                                  else cur.delete(d)
+                                  void keep({
+                                    ...saved,
+                                    accept: [...cur].sort(),
+                                  })
+                                }}
+                                data-testid={`classifier-loop-accept-${d}`}
+                              />
+                              accept unchecked
+                            </label>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+              </tbody>
+            </table>
+            <p className="text-muted-foreground">
+              The index ranks plots within a date. Compare dates only where
+              &ldquo;per counted object&rdquo; is about the same. Accepted dates
+              take effect at the next refit and are recorded with a saved model.
+            </p>
+          </div>
+        </details>
       )}
 
       {page.length > 0 && !busy && (
         <div className="space-y-2">
           <p className="text-xs">
-            Click the tiles that are wrong (green = {object}, red ✕ = not), then
-            confirm. {page.length} tiles from{" "}
-            {new Set(page.map((t) => t.date)).size} dates.
+            {page.length} tiles from {new Set(page.map((t) => t.date)).size}{" "}
+            dates. Click the wrong ones: green ✓ = {object}, red ✕ = not.
           </p>
           <div className="flex flex-wrap gap-1.5">
             {page.map((t, i) => (
@@ -489,7 +532,7 @@ export function ClassifierLoop({
             onClick={() => void confirmPage()}
             data-testid={`classifier-loop-confirm-${object}`}
           >
-            <Check className="mr-1 h-3.5 w-3.5" /> Confirm page and refit
+            <Check className="mr-1 h-3.5 w-3.5" /> Confirm page
           </Button>
         </div>
       )}
@@ -556,7 +599,9 @@ function Tile({
       }`}
     >
       <canvas ref={ref} width={TILE} height={TILE} className="block" />
-      {!yes && (
+      {yes ? (
+        <Check className="absolute top-0.5 right-0.5 h-4 w-4 rounded-sm bg-green-600 text-white" />
+      ) : (
         <X className="absolute top-0.5 right-0.5 h-4 w-4 rounded-sm bg-red-600 text-white" />
       )}
       <span className="absolute bottom-0 left-0 bg-black/60 px-1 text-[10px] text-white">

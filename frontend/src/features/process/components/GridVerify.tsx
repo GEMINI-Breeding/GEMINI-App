@@ -391,7 +391,9 @@ function Tile({
           height: bh * s + 4,
         }}
       />
-      {!yes && (
+      {yes ? (
+        <Check className="absolute right-0.5 top-0.5 h-4 w-4 rounded-sm bg-green-600 text-white" />
+      ) : (
         <X className="absolute right-0.5 top-0.5 h-4 w-4 rounded-sm bg-red-600 text-white" />
       )}
       <span
