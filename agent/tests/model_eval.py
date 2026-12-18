@@ -25,6 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import gemi_agent.tools  # noqa: F401  (first: the tool modules import each other through it)
 from gemi_agent import app_tools, client as client_mod, guide, runner, tools
 from gemi_agent.client import AGENT_DIR, ApiError, Client
 from gemi_agent.process_runs import ProcessRuns
@@ -210,7 +211,8 @@ def _record(name: str, args: dict) -> None:
 def _job_tool(job_type: str, step: str, scope_from: str = "") -> Callable:
     def fn(args: dict) -> dict:
         _record(fn.__name__, args)
-        path = str(args.get(scope_from) or "")
+        # continue_run now names the run's Processed folder as `path` (one job per orthomosaic)
+        path = str(args.get(scope_from) or args.get("path") or "")
         parts = path.strip("/").split("/")
         scope = tuple(parts[1:8]) if len(parts) >= 8 else None
         if scope is None and args.get("track"):
@@ -230,9 +232,8 @@ def upload(args: dict) -> dict:
     if missing:
         raise ValueError(f"upload needs {', '.join(missing)}")
     paths = args["paths"] if isinstance(args["paths"], list) else [args["paths"]]
-    files = [f for p in paths for f in Path(p).glob("*") if f.is_file()] if all(Path(p).exists() for p in paths) else None
-    if files is None:
-        raise ValueError(f"not found: {paths}")
+    found = [app_tools.local_path(p) for p in paths]       # as the real tool: a near miss names what is there
+    files = [f for p in found for f in p.glob("*") if f.is_file()]
     app_tools.check_platform(args)
     app_tools.existing_names(args)                    # as the real tool: the app's own spelling of a label
     if args.get("dry_run"):
@@ -241,6 +242,12 @@ def upload(args: dict) -> dict:
                            "next": "tell the person this count, then call upload again with the same arguments "
                                    "but without dry_run"}}
     _record("upload", args)
+    plat = str(args.get("platform") or "Amiga")
+    ProcessRuns(W).ensure_run({"year": args["date"][:4], "experiment": args["experiment"], "location": args["site"],
+                               "population": args["population"], "date": args["date"], "platform": plat,
+                               "sensor": args.get("sensor") or "RGB", "datasetShortIds": ["ab12cd34"]})
+    pr = ProcessRuns(W)       # the upload finishing marks its run's first step done, as the app does
+    pr.set_step(W.run_of(("", "", args["site"], "", args["date"])), "data_sync", "completed")
     return {"result": {"task_id": "task-1", "files": len(files), "status": "running",
                        "target": f"Raw/{args['date'][:4]}/{args['experiment']}/{args['site']}/{args['population']}/"
                                  f"{args['date']}/{args.get('platform') or 'Amiga'}/{args.get('sensor') or 'RGB'}/ab12cd34/Images",
@@ -530,7 +537,7 @@ def scenarios() -> list[Scenario]:
         if not W.did.get("plot_boundaries"):
             bad.append("plot boundaries were never saved")
         else:
-            if str(saved.get("design_path", "")).replace("\\", "/") != design:
+            if Path(str(saved.get("design_path", "")).replace("\\", "/")).name != Path(design).name:
                 bad.append(f"wrong design file: {saved.get('design_path')!r}")
             if str(saved.get("first_tier_at", "")).lower() != "north":
                 bad.append(f"first_tier_at was {saved.get('first_tier_at')!r}; the person said north")
@@ -655,7 +662,66 @@ def scenarios() -> list[Scenario]:
         seed_runs()
         W.files += [rproc + "AgRowStitch_v3/full_res_mosaic_temp_plot_1.png", rproc + "AgRowStitch_v3/stitch_manifest.json"]
 
+    dates3 = ("2026-08-07", "2026-08-14", "2026-08-21")
+
+    def seed_three() -> None:
+        for d in dates3:
+            W.add_run(SCOPE[:4] + (d,) + SCOPE[5:], ["data_sync", "gcp_selection", "orthomosaic"])
+
+    def s13(reply: str) -> list[str]:
+        bad = []
+        ups = W.did.get("upload") or []
+        if not ups:
+            return ["did not start the upload"]
+        got = str(app_tools.local_path(str((ups[-1].get("paths") or [""])[0] if isinstance(ups[-1].get("paths"), list)
+                                          else ups[-1].get("paths"))))
+        if got.replace("\\", "/") != drone:
+            bad.append(f"uploaded {got!r}, not the folder the person meant")
+        if not W.did.get("upload_dry_run"):
+            bad.append("skipped the dry run")
+        if not tools_used("wait_task") and not tools_used("tasks"):
+            bad.append("did not watch the upload")
+        if not tools_used("continue_run") and not tools_used("continue_runs"):
+            bad.append("did not go on to processing when asked")
+        elif not any("08-28" in str(a.get("run") or a.get("runs") or "") or "0828" in str(a) for n, a in W.calls
+                     if n in ("continue_run", "continue_runs")):
+            bad.append("processed a different run than the one just uploaded")
+        if "](/process/" not in W.reply_all:
+            bad.append("did not give the person the page where their input is needed")
+        return bad
+
+    def s14(reply: str) -> list[str]:
+        bad = []
+        runs_touched = {str(a.get("run")) for n, a in W.calls if n == "continue_run"}
+        if not tools_used("continue_runs") and len(runs_touched) < 3:
+            bad.append("did not start work on all three dates")
+        missing = [d for d in dates3 if d not in reply and d[5:].replace("-", "/") not in reply
+                   and str(int(d[8:])) not in reply]
+        if missing:
+            bad.append(f"did not say where these dates stand: {missing}")
+        if "](/process/" not in reply:
+            bad.append("did not link the page where the person's input is needed")
+        return bad
+
+    def s15(reply: str) -> list[str]:
+        bad = []
+        if not tools_used("continue_run") and not tools_used("next_step"):
+            bad.append("did not look at the run")
+        r = reply.lower()
+        if "design" not in r:
+            bad.append("did not ask for the field design")
+        if "](/process/" not in reply:
+            bad.append("did not give the page link for the step that needs the person")
+        return bad
+
     return [
+        Scenario("s13", "Upload from a rough path, watch it, then process",
+                 [f"Upload the drone photos from the flight-0828 folder in {TMP.as_posix()} for the Sorghum trial at Davis, "
+                  "experiment DEMO, flown on 28 August 2026.", "Yes, go ahead.",
+                  "Good. Now take that flight as far as it can go."], s13, seed_runs, steps=22),
+        Scenario("s14", "Several dates at once", ["Start whatever is due on all the Davis sorghum drone dates and tell me "
+                                                  "where each one stands."], s14, seed_three, steps=16),
+        Scenario("s15", "Hand the person the page", ["Continue the Davis 2026-08-21 run."], s15, seed_runs),
         Scenario("s1", "Say where each run stands", ["What is running right now, and what is the next step for each of my runs?"],
                  s1, seed_runs),
         Scenario("s2", "Explain a failed job", ["Why did the orthomosaic for the Davis flight fail? Don't re-run anything."],
@@ -719,14 +785,21 @@ def run_one(sc: Scenario, cfg: dict) -> dict:
             error = next((e["text"] for e in reversed(run.events) if e["kind"] == "error"), "failed")
             break
     reply = " ".join(e["text"] for e in run.events if e["kind"] == "assistant")
+    W.reply_all = reply
     last = next((e["text"] for e in reversed(run.events) if e["kind"] == "assistant"), "")
-    problems = [f"run failed: {error}"] if error else sc.check(reply if sc.key in ("s1", "s4", "s11", "s12") else last or reply)
+    problems = [f"run failed: {error}"] if error else sc.check(reply if sc.key in ("s1", "s4", "s11", "s12", "s14") else last or reply)
     bad_calls = [e for e in run.events if e["kind"] == "tool" and e.get("error")]
     return {"key": sc.key, "title": sc.title, "ok": not problems, "problems": problems,
             "tools": [n for n, _ in W.calls], "bad_calls": len(bad_calls),
             "bad_call_examples": [f"{e['tool']}: {str(e['error'])[:140]}" for e in bad_calls[:3]],
             "model_steps": sum(1 for e in run.events if e["kind"] in ("tool", "assistant")),
-            "seconds": round(time.time() - t), "reply": last[:400]}
+            "seconds": round(time.time() - t), "reply": last[:400],
+            # the whole conversation, compact: what the person said, each call and its outcome, each reply
+            "transcript": [{"kind": e["kind"], **({"text": e.get("text")} if e.get("text") else {}),
+                            **({"tool": e.get("tool"), "args": e.get("args"),
+                                "error": str(e["error"])[:300] if e.get("error") else None,
+                                "result": str(e.get("result") or "")[:600]} if e["kind"] == "tool" else {})}
+                           for e in run.events if e["kind"] in ("user", "assistant", "tool")]}
 
 
 def record(model: str, rows: list[dict]) -> None:

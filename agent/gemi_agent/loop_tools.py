@@ -329,7 +329,10 @@ def trust_for(scope: dict, weights: str) -> Optional[dict]:
     verdict += (" When the person says they have answered the loop's pages, call classifier_loop with "
                 f"{json.dumps(after['args'])} and report its per_date and checks_by_date; running the model "
                 "again does not use their answers.")
+    from .links import validate_page
+
     return {"object": obj, "route": row.get("route"), "date": date, "check": c, "after_answers": after,
+            "open_in_app": validate_page(f"Training → Validate → Classifier loop → {obj}"),
             "disagrees_on": row.get("disagrees_on"), "tell_the_person": verdict}
 
 
@@ -523,6 +526,9 @@ def classifier_loop(args: dict) -> dict:
 
     out = _summary(saved, seed, len(dates))
     out["where"] = where
+    from .links import validate_page
+
+    out["open_in_app"] = validate_page(where)
     out["note"] = ("The person answers each page of tiles (yes / no) in the app; it refits after every page and "
                    "says when the ranking has settled and each date passes its held-out check. The index is "
                    "relative (sum of probabilities per plot): compare plots within a date.")

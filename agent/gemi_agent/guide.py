@@ -558,7 +558,10 @@ def _row(pr, run: dict, pipelines: dict) -> dict:
     facts = facts_of(run["id"])
     if facts:
         row["known_facts"] = facts
-    row["open_in_app"] = d["open_in_app"]
+    from .links import run_page
+
+    key = d["current_step"] or next((k for k, v in d["steps"].items() if v == "failed"), None)
+    row["open_in_app"] = run_page(run, f"{_label(d)}: {STEP_TITLE.get(key, 'run')}" if key else _label(d), key)
     return {k: v for k, v in row.items() if v is not None}
 
 
@@ -640,9 +643,22 @@ def continue_run(args: dict) -> dict:
     did: list[dict] = []
     images: list[str] = []
 
+    here: dict = {}                     # the run and step key the loop is on, for the page link
+
     def stop(state: str, **more: Any) -> dict:
+        page = None
+        if here.get("run") is not None and state != "still running":
+            from .links import run_page
+
+            key = here.get("step")
+            page = run_page(here["run"], f"{label}: {STEP_TITLE.get(key, 'run')}" if key else label, key)
+            if state in ("needs the person", "failed", "earlier date first"):
+                # Models pass a ready sentence on; a bare field they often drop.
+                told = str(more.get("tell_the_person") or "").strip()
+                more["tell_the_person"] = (told + " " if told else "") + f"The page for this step: {page['markdown']}"
         return {"result": {"run": label, "did": did or None, "state": state,
-                           **{k: v for k, v in more.items() if v is not None}}, "images": images}
+                           **{k: v for k, v in more.items() if v is not None},
+                           **({"open_in_app": page} if page else {})}, "images": images}
 
     label = ""
     for _ in range(8):
@@ -684,14 +700,17 @@ def continue_run(args: dict) -> dict:
                             next="call continue_run again later; nothing else is needed from you now")
             did.append({"waited_for": "Extraction (rover log to images)", "jobs": wait["counts"]})
             continue
+        here["run"] = run
         if failed:
+            here["step"] = failed[0]
             ids = (run["steps"][failed[0]].get("jobIds") or [])[-1:]
             return stop("failed", step=STEP_TITLE[failed[0]], error=run["steps"][failed[0]].get("error"),
                         job_id=ids[0] if ids else None,
                         next="read job_detail and the step's skill; fix the cause, then run that step again by hand")
         step = d["current_step"]
+        here["step"] = step
         if step is None:
-            return stop("all steps done", open_in_app=d["open_in_app"])
+            return stop("all steps done")
         design = str(facts_of(run["id"]).get("design_path") or "").strip().lower()
         if kind == "ground" and step == "plot_boundary_prep" and design in ("stand-in", "stand in", "standin", "placeholder"):
             # No field design yet: make the placeholder one here, so the model has nothing to carry.
@@ -804,12 +823,61 @@ def continue_run(args: dict) -> dict:
     return stop("paused", next="call continue_run again")
 
 
+def continue_runs(args: dict) -> dict:
+    """continue_run on every run the words pick (several dates of a field), earliest first,
+    each briefly: due steps are started on all of them, and the answer says where each stands."""
+    from .process_runs import ProcessRuns
+
+    pr = ProcessRuns(client())
+    runs, pipelines = _state(pr)
+    found = _match(runs, str(args.get("runs") or ""))
+    if not found:
+        raise ValueError("no run matches; process_runs lists them")
+    found.sort(key=lambda r: str((r.get("uploadScope") or {}).get("date") or ""))
+    cap = int(args.get("limit") or 20)
+    if len(found) > cap:
+        raise ValueError(f"the words pick {len(found)} runs (more than {cap}); name the site, crop and platform, "
+                         "or give limit")
+    rows = []
+    for r in found:
+        one = {"run": r["id"], "timeout_s": int(args.get("timeout_s") or 30)}
+        try:
+            res = continue_run(one)["result"]
+        except Exception as e:          # one date's problem must not stop the others
+            res = {"run": _label(pr.describe(r, pipelines)), "state": "error", "error": str(e)[:300]}
+        rows.append({k: res.get(k) for k in ("run", "state", "step", "error", "ask_person", "earlier_run", "open_in_app")
+                     if res.get(k) is not None})
+    def line(x: dict) -> str:
+        bit = f"- {x['run']}: {x['state']}" + (f" ({x['step']})" if x.get("step") else "")
+        if x.get("earlier_run"):
+            bit += f", waits for {x['earlier_run']}"
+        if x["state"] in ("needs the person", "failed", "error") and x.get("open_in_app"):
+            bit += f" → {x['open_in_app']['markdown']}"
+        return bit
+    person = [x for x in rows if x["state"] in ("needs the person", "failed", "error")]
+    return {"result": {"runs": rows,
+                       "tell_the_person": "Where each date stands:\n" + "\n".join(line(x) for x in rows),
+                       "needs_the_person": [x["open_in_app"]["markdown"] for x in person if x.get("open_in_app")] or None,
+                       "next": ("reply with tell_the_person as it is (one line per date), then ask for what the "
+                                "first run that needs the person needs; call continue_runs again later for runs still "
+                                "running"),
+                       "same_in_the_app": "Process → the experiment's pipeline → Run across dates"}}
+
+
 _run_arg = {**_str, "description": "words that pick one run: its site and date as the person said them, or the "
                                    "name process_runs prints for it"}
 _tool(next_step, "What to do next for a pipeline run: the step, its skill, and the exact tool call with known "
       "arguments filled in. Call this whenever you are unsure what comes next. run: words that pick one run, "
       "its site and date as the person said them (default: the most recent runs).",
       {"run": _str}, [], track=False, group="status")
+_tool(continue_runs, "Carry several runs forward at once, such as every date of a field: continue_run on each, "
+      "earliest date first, briefly, so due steps start on all of them. Returns each run's state, what needs the "
+      "person (with links to the page), and what is still running. Call it again later to go on.",
+      {"runs": {**_str, "description": "words picking the runs: site, crop and platform as the person said them "
+                                       "(e.g. 'Davis cowpea drone')"},
+       "timeout_s": {**_int, "description": "seconds to wait on each run's jobs (default 30)"},
+       "limit": {**_int, "description": "most runs to take (default 20)"}},
+      ["runs"], track=False, group="status")
 _tool(continue_run, "Carry one pipeline run forward by itself: makes each due call (orthomosaic, plot images, "
       "stitching, filing plots, vegetation fraction), waits for its job, goes on to the next step, and stops when the "
       "run is finished or something needs the person. Returns what it did and what it needs. Call it again to "

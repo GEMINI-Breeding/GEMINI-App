@@ -12,6 +12,8 @@ description: Run the aerial (drone) pipeline — upload images, build the orthom
 3. It returns an overlay picture: show it and ask if every box sits on one plot. Yes: `continue_run` with `boundaries_confirmed` true.
 4. It then cuts plot images and measures vegetation fraction. Models: `read_skill` `inference`.
 An orthomosaic takes 30 minutes to a few hours: when `continue_run` says "still running", tell the person and call it again later.
+Several dates of one field ("all the Davis dates"): `continue_runs` with words naming them (site, crop, platform). It starts what is due on every date, earliest first, and lists what needs the person with links; later dates take the earliest date's plot boundaries. Call it again later to go on.
+Whenever the person has to do something in the app (draw or check boundaries, pick ground control points, answer tiles), put the result's `open_in_app` Markdown link in your reply.
 
 Drone images of a field become an orthomosaic, then per-plot traits.
 

@@ -2,21 +2,55 @@
  * AgentText — renders the agent's replies. Models answer in light Markdown
  * (tables, bold, headings, lists, `code`); this shows just that subset,
  * built as React elements (never as HTML), so nothing the model writes can
- * inject markup.
+ * inject markup. A link is kept only when it points inside the app
+ * ([Plot boundaries](/process/…)): it opens that page; any other link
+ * stays plain text.
  */
+import { useRouter } from "@tanstack/react-router"
 import type { ReactNode } from "react"
+
+/** A page of the app the agent sends the person to. */
+function AppLink({ to, children }: { to: string; children: ReactNode }) {
+  const router = useRouter()
+  return (
+    <a
+      href={to}
+      className="text-primary underline underline-offset-2"
+      onClick={(e) => {
+        e.preventDefault()
+        router.history.push(to)
+      }}
+    >
+      {children}
+    </a>
+  )
+}
+
+/** In-app paths only: one leading slash, no scheme, no protocol-relative //. */
+export const isAppPath = (p: string) => /^\/(?!\/)[^\s]*$/.test(p)
 
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = []
-  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\([^)\s]+\))/g
   let last = 0
   let n = 0
   for (const m of text.matchAll(re)) {
     const i = m.index ?? 0
     if (i > last) out.push(text.slice(last, i))
     const tok = m[0]
+    const lk = tok.startsWith("[")
+      ? /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok)
+      : null
     out.push(
-      tok.startsWith("**") ? (
+      lk ? (
+        isAppPath(lk[2]) ? (
+          <AppLink key={`${key}-${n}`} to={lk[2]}>
+            {lk[1]}
+          </AppLink>
+        ) : (
+          lk[1]
+        )
+      ) : tok.startsWith("**") ? (
         <strong key={`${key}-${n}`}>{tok.slice(2, -2)}</strong>
       ) : (
         <code
