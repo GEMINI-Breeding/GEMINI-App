@@ -657,6 +657,15 @@ export function AnalyzeMap() {
               ? selectedTrait.trait_name
               : undefined
           }
+          traitTitle={
+            selectedTrait
+              ? `${traitLabel(selectedTrait.trait_name)}${
+                  selectedTrait.trait_units
+                    ? ` (${selectedTrait.trait_units})`
+                    : ""
+                }`
+              : undefined
+          }
           onPlotClick={(plot, props) => setClickedPlot({ plot, props })}
           orthoTileUrl={tileUrls}
           orthoOpacity={orthoOpacity}

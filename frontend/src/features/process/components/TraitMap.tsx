@@ -19,9 +19,10 @@
 import { GeoJsonLayer } from "@deck.gl/layers"
 import DeckGL from "@deck.gl/react"
 import type { StyleSpecification } from "maplibre-gl"
-import { useMemo } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Map as MaplibreMap, NavigationControl } from "react-map-gl/maplibre"
 import "maplibre-gl/dist/maplibre-gl.css"
+import { fitFieldView, viewAt } from "../lib/fieldView"
 
 const ESRI_TILES = [
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -103,33 +104,6 @@ function viridis(t: number): Color {
   return stops[stops.length - 1][1]
 }
 
-function bboxOf(
-  fc: GeoJSON.FeatureCollection,
-): [number, number, number, number] | null {
-  let minX = Infinity,
-    minY = Infinity,
-    maxX = -Infinity,
-    maxY = -Infinity
-  let any = false
-  function visit(coords: unknown): void {
-    if (!Array.isArray(coords)) return
-    if (typeof coords[0] === "number" && typeof coords[1] === "number") {
-      const x = coords[0] as number
-      const y = coords[1] as number
-      if (x < minX) minX = x
-      if (y < minY) minY = y
-      if (x > maxX) maxX = x
-      if (y > maxY) maxY = y
-      any = true
-      return
-    }
-    for (const c of coords) visit(c)
-  }
-  for (const f of fc.features)
-    visit((f.geometry as { coordinates?: unknown })?.coordinates)
-  return any ? [minX, minY, maxX, maxY] : null
-}
-
 export type TraitMapProps = {
   data: GeoJSON.FeatureCollection
   /** When set, polygons are filled with viridis(value) and the legend
@@ -152,6 +126,14 @@ export type TraitMapProps = {
   fillOpacity?: number
   /** 0–1 opacity of the ortho underlay. */
   orthoOpacity?: number
+  /** The trait's readable name and units for the legend (else the column). */
+  traitTitle?: string
+}
+
+/** A legend end: about three significant digits. */
+function fmtLegend(v: number): string {
+  const a = Math.abs(v)
+  return a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(2)
 }
 
 function fmtTip(v: unknown): string {
@@ -174,6 +156,12 @@ function hoverLines(
   return lines.length ? `\n${lines.join("\n")}` : ""
 }
 
+function toView(v: ReturnType<typeof fitFieldView>) {
+  return v
+    ? { ...v, pitch: 0 }
+    : { longitude: -121.7, latitude: 38.5, zoom: 12, pitch: 0, bearing: 0 }
+}
+
 export function TraitMap({
   data,
   traitColumn,
@@ -182,8 +170,9 @@ export function TraitMap({
   onPlotClick,
   fillOpacity = 1,
   orthoOpacity = 1,
+  traitTitle,
 }: TraitMapProps) {
-  const { range, viewState } = useMemo(() => {
+  const { range } = useMemo(() => {
     let lo = Infinity
     let hi = -Infinity
     if (traitColumn) {
@@ -201,33 +190,48 @@ export function TraitMap({
       lo = 0
       hi = 1
     }
-    const bbox = bboxOf(data)
-    // Zoom to the plots: a fixed zoom left small trials (a rover block is
-    // ~100 m across, its plots a metre wide) as a few unreadable pixels.
-    // Map zoom levels count 512 px tiles; assume ~900 x 420 px of map.
-    let zoom = 17
-    if (bbox) {
-      const lat = (bbox[1] + bbox[3]) / 2
-      const lonSpan = Math.max(bbox[2] - bbox[0], 1e-6)
-      const latSpan =
-        Math.max(bbox[3] - bbox[1], 1e-6) / Math.cos((lat * Math.PI) / 180)
-      const fit = Math.min(
-        Math.log2((360 * 900) / (512 * lonSpan)),
-        Math.log2((360 * 420) / (512 * latSpan)),
-      )
-      zoom = Math.max(12, Math.min(22, fit - 0.3))
-    }
-    const view = bbox
-      ? {
-          longitude: (bbox[0] + bbox[2]) / 2,
-          latitude: (bbox[1] + bbox[3]) / 2,
-          zoom,
-          pitch: 0,
-          bearing: 0,
-        }
-      : { longitude: -121.7, latitude: 38.5, zoom: 12, pitch: 0, bearing: 0 }
-    return { range: [lo, hi] as [number, number], viewState: view }
+    return { range: [lo, hi] as [number, number] }
   }, [data, traitColumn])
+
+  // The field as big as the map allows: north up, or turned along the
+  // plots when that shows it much bigger (a long north-south trial in a
+  // wide map). The compass shows north; clicking it turns north up, and
+  // again back along the plots.
+  const box = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState<[number, number]>([900, 480])
+  useEffect(() => {
+    const el = box.current
+    if (!el || typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      if (w > 0 && h > 0)
+        setSize((s) =>
+          Math.abs(s[0] - w) > 8 || Math.abs(s[1] - h) > 8 ? [w, h] : s,
+        )
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const fitted = useMemo(
+    () => fitFieldView(data, size[0], size[1]),
+    [data, size],
+  )
+  const [viewState, setViewState] = useState(() => toView(fitted))
+  const fitKey = fitted
+    ? `${fitted.longitude.toFixed(6)}|${fitted.latitude.toFixed(6)}|${fitted.bearing}|${size.join("x")}`
+    : ""
+  const lastFit = useRef(fitKey)
+  useEffect(() => {
+    if (lastFit.current === fitKey) return
+    lastFit.current = fitKey
+    setViewState(toView(fitted))
+  }, [fitKey, fitted])
+  const turnNorth = () => {
+    if (!fitted) return
+    const north = Math.abs(viewState.bearing) > 0.5
+    setViewState(toView(north ? viewAt(data, 0, size[0], size[1]) : fitted))
+  }
 
   const mapStyle = useMemo(
     () => buildStyle(basemap, orthoTileUrl, orthoOpacity),
@@ -267,11 +271,15 @@ export function TraitMap({
 
   return (
     <div
+      ref={box}
       className="relative h-[480px] w-full overflow-hidden rounded-md border"
       data-testid="trait-map-container"
     >
       <DeckGL
-        initialViewState={viewState}
+        viewState={viewState}
+        onViewStateChange={({ viewState: v }) =>
+          setViewState(v as typeof viewState)
+        }
         controller={true}
         layers={[layer]}
         // On the DeckGL component, not the layer: `getTooltip` lives here
@@ -327,9 +335,43 @@ export function TraitMap({
           mapStyle={mapStyle as never}
           attributionControl={{ compact: true }}
         >
-          <NavigationControl position="top-right" />
+          <NavigationControl position="top-right" showCompass={false} />
         </MaplibreMap>
       </DeckGL>
+      <button
+        type="button"
+        onClick={turnNorth}
+        disabled={!fitted}
+        title={
+          Math.abs(viewState.bearing) > 0.5
+            ? "Turned to fit the field; click for north up"
+            : "North up; click to turn the view along the plots"
+        }
+        className="absolute top-[78px] right-[10px] flex h-[29px] w-[29px] items-center justify-center rounded bg-white shadow"
+        data-testid="trait-map-compass"
+        data-bearing={viewState.bearing}
+      >
+        <svg
+          viewBox="-10 -10 20 20"
+          className="h-5 w-5"
+          style={{ transform: `rotate(${-viewState.bearing}deg)` }}
+          aria-label="North"
+        >
+          <title>North</title>
+          <path d="M0,-9 L4,0 L-4,0 Z" fill="#e11d48" />
+          <path d="M0,9 L4,0 L-4,0 Z" fill="#525252" />
+          <text
+            y="-3"
+            x="0"
+            fontSize="5"
+            textAnchor="middle"
+            fill="#fff"
+            fontWeight="700"
+          >
+            N
+          </text>
+        </svg>
+      </button>
       {traitColumn ? (
         <div
           className="absolute bottom-2 left-2 rounded bg-white/85 px-2 py-1 text-xs text-neutral-900 shadow"
@@ -337,7 +379,19 @@ export function TraitMap({
           data-min={range[0]}
           data-max={range[1]}
         >
-          {traitColumn}: {range[0].toFixed(3)} → {range[1].toFixed(3)}
+          <div className="font-medium">{traitTitle || traitColumn}</div>
+          <div className="mt-0.5 flex items-center gap-1.5">
+            <span className="tabular-nums">{fmtLegend(range[0])}</span>
+            <span
+              className="inline-block h-2.5 w-28 rounded-sm"
+              style={{
+                background: `linear-gradient(to right, ${[0, 0.25, 0.5, 0.75, 1]
+                  .map((t) => `rgb(${viridis(t).slice(0, 3).join(",")})`)
+                  .join(",")})`,
+              }}
+            />
+            <span className="tabular-nums">{fmtLegend(range[1])}</span>
+          </div>
         </div>
       ) : (
         <div
