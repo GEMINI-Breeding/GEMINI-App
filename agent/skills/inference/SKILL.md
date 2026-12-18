@@ -180,6 +180,30 @@ The app's Training tab shows every labeled set and model; these tools see the sa
   than its parent there, needs checked labels from images like those (another date, the
   other light) before the next version.
 
+### Can the model be trusted? The report card and the classifier loop
+
+Before counting with a model over a season, read its report card, and say what it shows
+before acting on it:
+
+- `model_health experiment=…` gives, per object of the experiment's validation plan
+  (Training → Validate), the share of the person's objects on validated plots the model
+  found, the share of its boxes that are false, and the route: `as-is` (count with it),
+  `classifier` (add a crop classifier) or `other-model` (it finds under 10 %). It names
+  the dates to validate next when fewer than three are checked, and the held-out (test)
+  plots per date that a ranking is checked against.
+- Route `classifier`, or a date where the counts disagree with the held-out plots: offer
+  the classifier loop. `classifier_loop action=prepare` caches every plot image's boxes
+  once (minutes on a GPU worker); `action=start` puts the first page of 25 unsure tiles
+  in the app. The person answers the tiles (yes / no) in Training → Validate →
+  Classifier loop; it refits after each page. About 15 answers per date, 100 at least,
+  is the suggested goal; a page takes under a minute.
+- `classifier_loop action=status` reports answers, minutes, and whether the ranking has
+  settled and each date passes its held-out check. A steady ranking is not proof of
+  accuracy: a date without held-out plots (3 or more, `label_set_role role=test`) is
+  unchecked; say so, and suggest validating a few plots there.
+- The loop's index is relative (summed probabilities per plot): compare plots within a
+  date, not across dates, unless held-out plots calibrate each date.
+
 ## A measurement without a model
 
 `vegetation_fraction` with `run` measures the green share (0-1) of every
