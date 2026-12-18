@@ -38,6 +38,7 @@ import {
   modelJobParams,
   modelKey,
 } from "@/features/process/lib/inferenceModels"
+import { isComplete } from "@/features/process/lib/labelSet"
 import { seededSample } from "@/features/process/lib/plotSubset"
 import {
   appendStepJobId,
@@ -62,6 +63,7 @@ import {
   defaultSetName,
   type ExperimentPlan,
   emptyPlan,
+  exhaustedSample,
   HAND_CONF,
   isPlotJob,
   LOW_CONF,
@@ -303,6 +305,20 @@ export function ValidatePlan({
       .filter((p) => p.scope.date === date)
       .reduce((n, p) => n + p.summary.complete, 0)
 
+  // The plots of a date validated in full (any part of the row's set).
+  const completeOn = (set: string, date: string): Set<string> =>
+    new Set(
+      families
+        .filter((f) => scopeKey(f) === expKey && f.name === set)
+        .flatMap((f) => f.parts)
+        .filter((p) => p.scope.date === date)
+        .flatMap((p) =>
+          Object.entries(p.set.images ?? {})
+            .filter(([, img]) => isComplete(img))
+            .map(([name]) => name),
+        ),
+    )
+
   // The proposals a row's model made on a date, when plots there are
   // validated: model health reads its confidences on those plots.
   const proposalsOn = (o: string, c: DateCol): string => {
@@ -340,7 +356,9 @@ export function ValidatePlan({
         goal: plan.goal,
         model,
         proposals: model
-          ? proposalJob(c.jobs, keyOfJob, model, plan.method)
+          ? proposalJob(c.jobs, keyOfJob, model, plan.method, (j) =>
+              exhaustedSample(j, (im) => completeOn(set, c.date).has(im)),
+            )
           : null,
         hasImages: Boolean(c.imagesPrefix),
       })

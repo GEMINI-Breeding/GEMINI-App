@@ -962,7 +962,12 @@ function LabelingSession({
         images.find((p, i) => i > idx && !isComplete(next.images[p])) ??
         images.find((p) => !isComplete(next.images[p]))
       if (after) setIdx(images.indexOf(after))
-      else toast.success("Every plot on this date is validated")
+      else
+        toast.success(
+          review
+            ? "Every plot on this date is validated"
+            : "Every plot of this sample is validated. For more, go back to Training → Validate: the date offers Prepare for a new sample.",
+        )
       return
     }
     // Back while validating: only back (a plot counts once it is validated).

@@ -5,6 +5,7 @@ import type { Ann, LabelledImage } from "@/features/process/lib/labelSet"
 import {
   cellState,
   defaultSetName,
+  exhaustedSample,
   nextDate,
   proposalJob,
   proposalsPath,
@@ -217,5 +218,36 @@ describe("which plots to validate first", () => {
       "p4",
       "p5",
     ])
+  })
+})
+
+describe("samples with nothing left to validate", () => {
+  const prefix = "Processed/2026/E/S/P/2026-08-24/Drone/RGB/PlotFrames/"
+  const subset = (names: string[]): JobOutput =>
+    ({
+      ...job("s", 0.05),
+      parameters: {
+        ...(job("s", 0.05).parameters as object),
+        images_prefix: prefix,
+        image_subset: true,
+        image_names: names,
+      },
+    }) as JobOutput
+  it("skips a small sample whose plots are all validated", () => {
+    const done = new Set([`${prefix}plot_1.png`, `${prefix}plot_2.png`])
+    const j = subset(["plot_1.png", `${prefix}plot_2.png`])
+    expect(exhaustedSample(j, (n) => done.has(n))).toBe(true)
+    expect(
+      proposalJob([j], keyOf, "w.pt", "low", (x) =>
+        exhaustedSample(x, (n) => done.has(n)),
+      ),
+    ).toBeNull()
+  })
+  it("keeps a sample with plots left, and jobs over every plot", () => {
+    const done = new Set([`${prefix}plot_1.png`])
+    expect(
+      exhaustedSample(subset(["plot_1.png", "plot_2.png"]), (n) => done.has(n)),
+    ).toBe(false)
+    expect(exhaustedSample(job("all", 0.05), () => true)).toBe(false)
   })
 })

@@ -94,17 +94,41 @@ export const isPlotJob = (j: JobOutput): boolean => {
   )
 }
 
+/** A job that ran on some of the date's plots only (image_subset) and
+ *  whose plots are all validated already: nothing is left in it to validate.
+ *  A small job made elsewhere (a check on a few plots) would otherwise stop
+ *  validation after its last plot. */
+export function exhaustedSample(
+  j: JobOutput,
+  complete: (image: string) => boolean,
+): boolean {
+  const p = paramsOf(j) as Params & {
+    image_subset?: boolean
+    image_names?: unknown
+  }
+  if (!p.image_subset || !Array.isArray(p.image_names)) return false
+  const prefix = String(p.images_prefix ?? "").replace(/\/?$/, "/")
+  return p.image_names.every((n) =>
+    complete(String(n).includes("/") ? String(n) : prefix + String(n)),
+  )
+}
+
 /** The latest job of this model on these jobs whose proposals reach low
- *  enough for the method; running ones too (with `pending`). */
+ *  enough for the method; running ones too (with `pending`). `skip` leaves
+ *  jobs out (validation: samples with nothing left to validate). */
 export function proposalJob(
   jobs: JobOutput[],
   keyOf: (j: JobOutput) => string | null,
   model: string,
   method: ValidationMethod,
+  skip?: (j: JobOutput) => boolean,
 ): { job: JobOutput; pending: boolean } | null {
   const need = methodConf(method) + 1e-9
   const mine = jobs
-    .filter((j) => isPlotJob(j) && keyOf(j) === model && jobConf(j) <= need)
+    .filter(
+      (j) =>
+        isPlotJob(j) && keyOf(j) === model && jobConf(j) <= need && !skip?.(j),
+    )
     .sort((a, b) =>
       String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
     )
