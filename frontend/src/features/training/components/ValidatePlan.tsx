@@ -75,6 +75,7 @@ import {
   sampleSize,
   type ValidationMethod,
 } from "../lib/validate"
+import { ClassifierLoop } from "./ClassifierLoop"
 import { ModelCheck } from "./ModelCheck"
 import { ModelHealthHead, ModelHealthRow } from "./ModelHealth"
 
@@ -881,6 +882,25 @@ export function ValidatePlan({
           onUse={(k) => setObject(row.object, { model: k })}
         />
       ))}
+      {rows
+        .filter((row) => row.health.route === "classifier")
+        .map((row) => (
+          <ClassifierLoop
+            key={`loop:${row.object}`}
+            expKey={expKey}
+            object={row.object}
+            entry={row.plan.model ? entryByKey.get(row.plan.model) : undefined}
+            dates={cols.map((c) => ({
+              date: c.date,
+              imagesPrefix: c.imagesPrefix,
+              experimentId: c.run.uploadScope?.experimentId,
+            }))}
+            sets={families
+              .filter((f) => scopeKey(f) === expKey && f.name === row.set)
+              .flatMap((f) => f.parts.map((p) => p.set))}
+            fmt={fmt}
+          />
+        ))}
       <p className="text-muted-foreground text-xs">
         Validating opens the date's plots one at a time: yes, no or not sure on
         each proposal, then the whole plot, where you keep any not-sure ones
