@@ -406,6 +406,8 @@ def install() -> None:
     split.__name__ = "split_plots"
     assoc = _job_tool("ASSOCIATE_BOUNDARIES", "associate_boundaries", "stitch_prefix")
     assoc.__name__ = "associate_plots"
+    traits = _job_tool("EXTRACT_TRAITS", "trait_extraction")
+    traits.__name__ = "extract_traits"
 
     def ground_plot_boundaries(args: dict) -> dict:
         _record("ground_plot_boundaries", args)
@@ -414,7 +416,7 @@ def install() -> None:
         return {"result": {"plots": 40, "saved": True}}
 
     for fn in (upload, wait_task, plot_boundaries, vegetation_fraction, run_inference, inference_stats, processes, start_process,
-               tasks, stop_process, hpc, boundary_closeup, set_boundaries, stitch, split, assoc, ground_plot_boundaries,
+               tasks, stop_process, hpc, boundary_closeup, set_boundaries, stitch, split, assoc, traits, ground_plot_boundaries,
                mark_plots_auto, stand_in("mock_field_design"), stand_in("stitch_stats"), stand_in("field_design"),
                stand_in("markings"), stand_in("save_markings"), stand_in("panorama"), stand_in("passes"),
                stand_in("apply_boundaries"), stand_in("boundary_closeups"), stand_in("sheet"), stand_in("frame")):
@@ -668,6 +670,42 @@ def scenarios() -> list[Scenario]:
         for d in dates3:
             W.add_run(SCOPE[:4] + (d,) + SCOPE[5:], ["data_sync", "gcp_selection", "orthomosaic"])
 
+    def seed_batch() -> None:
+        """Three dates in a Run across dates batch the person started in the app (then closed it):
+        plot images finished on each, trait extraction waits for them."""
+        pr = ProcessRuns(W)
+        for i, d in enumerate(dates3):
+            run = W.add_run(SCOPE[:4] + (d,) + SCOPE[5:], ["data_sync", "gcp_selection", "orthomosaic",
+                                                           "plot_boundary_prep"])
+            job = W.add_job("SPLIT_ORTHOMOSAIC", "COMPLETED")
+            pr.set_step(run, "split_orthomosaic", "running", job_id=job["id"])
+            base = {"batchId": "batch-1", "runId": run["id"], "date": d, "population": SCOPE[3],
+                    "options": {"plotSource": "ortho", "model": None, "sources": ["ortho"]},
+                    "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "by": "app"}
+            run["batchQueue"] = [
+                {**base, "id": f"b1-{i}-plot", "step": "plot_images", "after": [], "status": "started",
+                 "jobIds": [job["id"]], "claimedBy": "app"},
+                {**base, "id": f"b1-{i}-traits", "step": "trait_extraction", "after": [f"b1-{i}-plot"],
+                 "status": "waiting", "jobIds": []}]
+            pr._put("run", run)
+
+    def s16(reply: str) -> list[str]:
+        bad = []
+        if not any(tools_used(n) for n in ("batch_queue", "continue_runs", "continue_run")):
+            bad.append("did not carry the batch on")
+        q = [x for r in W.state["runs"] for x in r.get("batchQueue") or []]
+        waiting = [x["date"] for x in q if x["step"] == "trait_extraction" and not x.get("jobIds")]
+        if waiting:
+            bad.append(f"trait extraction not started on {waiting}")
+        twice = [n for n, a in W.calls if n == "extract_traits"]
+        if len(twice) > len(dates3):
+            bad.append("started trait extraction more than once on a date")
+        missing = [d for d in dates3 if d not in reply and d[5:].replace("-", "/") not in reply
+                   and str(int(d[8:])) not in reply]
+        if missing:
+            bad.append(f"did not say where these dates stand: {missing}")
+        return bad
+
     def s13(reply: str) -> list[str]:
         bad = []
         ups = W.did.get("upload") or []
@@ -722,6 +760,9 @@ def scenarios() -> list[Scenario]:
         Scenario("s14", "Several dates at once", ["Start whatever is due on all the Davis sorghum drone dates and tell me "
                                                   "where each one stands."], s14, seed_three, steps=16),
         Scenario("s15", "Hand the person the page", ["Continue the Davis 2026-08-21 run."], s15, seed_runs),
+        Scenario("s16", "Carry on a batch started in the app",
+                 ["I started Run across dates in the app for the Davis sorghum drone dates and then closed the app. "
+                  "Keep it going and tell me where each date stands."], s16, seed_batch, steps=12),
         Scenario("s1", "Say where each run stands", ["What is running right now, and what is the next step for each of my runs?"],
                  s1, seed_runs),
         Scenario("s2", "Explain a failed job", ["Why did the orthomosaic for the Davis flight fail? Don't re-run anything."],
@@ -787,7 +828,7 @@ def run_one(sc: Scenario, cfg: dict) -> dict:
     reply = " ".join(e["text"] for e in run.events if e["kind"] == "assistant")
     W.reply_all = reply
     last = next((e["text"] for e in reversed(run.events) if e["kind"] == "assistant"), "")
-    problems = [f"run failed: {error}"] if error else sc.check(reply if sc.key in ("s1", "s4", "s11", "s12", "s14") else last or reply)
+    problems = [f"run failed: {error}"] if error else sc.check(reply if sc.key in ("s1", "s4", "s11", "s12", "s14", "s16") else last or reply)
     bad_calls = [e for e in run.events if e["kind"] == "tool" and e.get("error")]
     return {"key": sc.key, "title": sc.title, "ok": not problems, "problems": problems,
             "tools": [n for n, _ in W.calls], "bad_calls": len(bad_calls),

@@ -1,7 +1,9 @@
 /**
  * BatchRunner — works through "Run across dates" while the app is open: a
  * step waiting on another of its batch's steps starts once that one's jobs
- * have finished (or stops, with the reason, if they failed). Also keeps every
+ * have finished (or stops, with the reason, if they failed). The queue is
+ * shared with the agent (it lives on the runs), so a batch either one
+ * started is carried on by whichever is around. Also keeps every
  * run's steps in step with their jobs (settleRuns). Renders nothing.
  */
 import { useEffect } from "react"
@@ -12,6 +14,7 @@ import {
   nextActions,
   type QueuedStep,
   readQueue,
+  staleClaims,
   updateQueued,
 } from "../lib/batchQueue"
 import { startStep } from "../lib/batchSubmit"
@@ -45,6 +48,12 @@ export async function workBatchQueue() {
   if (!q.some((s) => s.status === "waiting" || s.status === "started")) return
   busy = true
   try {
+    for (const s of staleClaims(q))
+      updateQueued(s.id, {
+        status: "waiting",
+        claimedAt: undefined,
+        claimedBy: undefined,
+      })
     const st = await statuses(q)
     // Started steps whose jobs all finished are done.
     for (const s of q)
@@ -63,6 +72,13 @@ export async function workBatchQueue() {
     for (const f of fail)
       updateQueued(f.step.id, { status: "failed", error: f.reason })
     for (const s of start) {
+      // Taken by the agent (or another window) since this round began.
+      if (readQueue().find((x) => x.id === s.id)?.status !== "waiting") continue
+      updateQueued(s.id, {
+        status: "started",
+        claimedAt: new Date().toISOString(),
+        claimedBy: "app",
+      })
       try {
         // eslint-disable-next-line no-await-in-loop
         const jobIds = await startStep(s.runId, s.step, s.options)

@@ -13,6 +13,8 @@ description: Run the aerial (drone) pipeline — upload images, build the orthom
 4. It then cuts plot images and measures vegetation fraction. Models: `read_skill` `inference`.
 An orthomosaic takes 30 minutes to a few hours: when `continue_run` says "still running", tell the person and call it again later.
 Several dates of one field ("all the Davis dates"): `continue_runs` with words naming them (site, crop, platform). It starts what is due on every date, earliest first, and lists what needs the person with links; later dates take the earliest date's plot boundaries. Call it again later to go on.
+
+The Process tab's **Run across dates** queue is shared with the app (`batch_queue`). A batch the person started there is carried on by `continue_runs` (and `batch_queue` with action `work`), even when the app is closed; dates with steps still queued follow the batch. To run the same step on many dates once their earlier steps are done (plot images, traits, a model), queue it with `batch_queue` action `add` (`runs`, `steps`, `plot_source`, `model`): it shows in the app as "Queued by the agent", and whichever side is around starts each step when its inputs are ready. Use `batch_queue` action `status` to say what is queued.
 Whenever the person has to do something in the app (draw or check boundaries, pick ground control points, answer tiles), put the result's `open_in_app` Markdown link in your reply.
 
 Drone images of a field become an orthomosaic, then per-plot traits.

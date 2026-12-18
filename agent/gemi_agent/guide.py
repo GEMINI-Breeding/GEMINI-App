@@ -674,6 +674,20 @@ def continue_run(args: dict) -> dict:
             save_facts(run["id"], {"model": _model_spec(args["model"], None)})
         d = pr.describe(run, pipelines)
         label = _label(d)
+        from . import batch_tools
+
+        if batch_tools.open_steps(run):
+            # In a "Run across dates" batch (from the app or batch_queue): the batch decides what
+            # starts next, so this run is carried on through it, never beside it.
+            did += [{"batch": x} for x in batch_tools.work(pr, [run])]
+            going = [x for x in run.get("batchQueue") or [] if x.get("status") in ("waiting", "started")]
+            done = [x for x in run.get("batchQueue") or [] if x.get("status") in ("done", "failed")]
+            say = (f"{label} is in a Run across dates batch: " +
+                   ", ".join(f"{batch_tools.STEP_TITLE.get(x['step'], x['step'])} {x['status']}"
+                             for x in done + going) + ".")
+            return stop("in a Run across dates batch", tell_the_person=say,
+                        next="call continue_run (or continue_runs for several dates) again later; the batch starts "
+                             "each step when the one before it has finished")
         kind, order = d["pipeline"], (GROUND_STEPS if d["pipeline"] == "ground" else AERIAL_STEPS)
         busy = [k for k in order if d["steps"][k] == "running"]
         failed = [k for k in order if d["steps"][k] == "failed"]
@@ -838,8 +852,20 @@ def continue_runs(args: dict) -> dict:
     if len(found) > cap:
         raise ValueError(f"the words pick {len(found)} runs (more than {cap}); name the site, crop and platform, "
                          "or give limit")
+    # A "Run across dates" batch on these dates (queued in the app or by the agent) is carried
+    # on first; dates it still has steps for follow the batch, not continue_run.
+    from . import batch_tools
+
+    batch_did = batch_tools.work(pr, found)
     rows = []
     for r in found:
+        if batch_tools.open_steps(r):
+            q = r.get("batchQueue") or []
+            going = [x for x in q if x.get("status") in ("waiting", "started")]
+            rows.append({"run": _label(pr.describe(r, pipelines)), "state": "in a Run across dates batch",
+                         "step": ", ".join(f"{batch_tools.STEP_TITLE.get(x['step'], x['step'])} {x['status']}"
+                                           for x in going)})
+            continue
         one = {"run": r["id"], "timeout_s": int(args.get("timeout_s") or 30)}
         try:
             res = continue_run(one)["result"]
@@ -855,13 +881,14 @@ def continue_runs(args: dict) -> dict:
             bit += f" → {x['open_in_app']['markdown']}"
         return bit
     person = [x for x in rows if x["state"] in ("needs the person", "failed", "error")]
-    return {"result": {"runs": rows,
+    return {"result": {"runs": rows, "batch": batch_did or None,
                        "tell_the_person": "Where each date stands:\n" + "\n".join(line(x) for x in rows),
                        "needs_the_person": [x["open_in_app"]["markdown"] for x in person if x.get("open_in_app")] or None,
                        "next": ("reply with tell_the_person as it is (one line per date), then ask for what the "
                                 "first run that needs the person needs; call continue_runs again later for runs still "
                                 "running"),
-                       "same_in_the_app": "Process → the experiment's pipeline → Run across dates"}}
+                       "same_in_the_app": "Process → the experiment's pipeline → Run across dates (the same "
+                                          "queue: batch_queue reads and adds to it)"}}
 
 
 _run_arg = {**_str, "description": "words that pick one run: its site and date as the person said them, or the "
