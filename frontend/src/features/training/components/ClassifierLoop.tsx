@@ -13,6 +13,11 @@
  * each date is also checked against its held-out validated plots (test
  * sets): the loop is done only when every date passes, or the person
  * accepts a date unchecked, which a saved model records. See lib/cropLoop.ts.
+ *
+ * A loop can also start from scratch (no validated plots): its first page
+ * then comes from the detector's confidence. It is kept apart from the
+ * seeded loop, with an answer goal and the time spent on each page, so the
+ * labeling effort can be measured.
  */
 import { Check, Loader2, RefreshCw, Save, Wand2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -54,7 +59,13 @@ interface Saved {
   last?: RefitResult
   /** Dates accepted without a passing check against held-out plots. */
   accept?: string[]
+  /** Answers the person means to give (an effort test), if set. */
+  goal?: number
+  /** Each confirmed page: answers after it, seconds spent on it. */
+  pages?: { answers: number; tiles: number; seconds: number; at: string }[]
 }
+
+type Variant = "seeded" | "fresh"
 
 const TILE = 120
 
@@ -76,9 +87,15 @@ export function ClassifierLoop({
   fmt: (d: string) => string
 }) {
   const proposer = proposerParams(entry)
-  const loop = loopName(expKey, object, entry?.key ?? "")
+  const [variant, setVariant] = useState<Variant>("seeded")
+  const seededLoop = loopName(expKey, object, entry?.key ?? "")
+  const loop = variant === "fresh" ? `${seededLoop}|fresh` : seededLoop
   const path = answersPath(loop)
-  const seed = useMemo(() => seedAnswers(sets.map((set) => ({ set }))), [sets])
+  const validated = useMemo(
+    () => seedAnswers(sets.map((set) => ({ set }))),
+    [sets],
+  )
+  const seed = variant === "fresh" ? {} : validated
   const checks = useMemo(
     () => checkCounts(sets.map((set) => ({ set }))),
     [sets],
@@ -87,20 +104,29 @@ export function ClassifierLoop({
   const [busy, setBusy] = useState<string>("")
   const [page, setPage] = useState<UnsureTile[]>([])
   const [yes, setYes] = useState<Set<number>>(new Set())
+  const shownAt = useRef(Date.now())
   const experimentId = dates.find((d) => d.experimentId)?.experimentId
 
   useEffect(() => {
     let live = true
-    void readJson<Saved>(path).then((s) => {
-      if (!live) return
+    setSaved(null)
+    setPage([])
+    void (async () => {
+      const s = await readJson<Saved>(path)
       const v = s ?? { answers: {} }
+      // A fresh loop reuses the features the seeded loop already prepared.
+      if (!v.feature_key && path !== answersPath(seededLoop)) {
+        const other = await readJson<Saved>(answersPath(seededLoop))
+        if (other?.feature_key) v.feature_key = other.feature_key
+      }
+      if (!live) return
       setSaved(v)
       setPage(v.last?.unsure ?? [])
-    })
+    })()
     return () => {
       live = false
     }
-  }, [path])
+  }, [path, seededLoop])
 
   const all = useMemo(
     () => mergeAnswers(seed, saved?.answers ?? {}),
@@ -185,20 +211,34 @@ export function ClassifierLoop({
   useEffect(() => {
     if (pageKey === lastKey.current) return
     lastKey.current = pageKey
+    shownAt.current = Date.now()
     setYes(new Set(page.flatMap((t, i) => (t.p >= 0.5 ? [i] : []))))
   }, [pageKey, page])
 
   const confirmPage = async () => {
     if (!saved) return
     const answers = addPage(saved.answers, page, yes)
+    const pages = [
+      ...(saved.pages ?? []),
+      {
+        answers: answerCount(answers),
+        tiles: page.length,
+        seconds: Math.round((Date.now() - shownAt.current) / 1000),
+        at: new Date().toISOString(),
+      },
+    ]
     setPage([])
-    await refit(answers, { ...saved, answers })
+    await refit(answers, { ...saved, answers, pages })
   }
 
   if (!entry) return null
   const last = saved?.last
   const own = answerCount(saved?.answers ?? {})
   const seeded = answerCount(seed)
+  const goal = saved?.goal
+  const minutes = Math.round(
+    (saved?.pages ?? []).reduce((n, p) => n + p.seconds, 0) / 60,
+  )
   return (
     <div
       className="space-y-3 rounded-lg border p-3"
@@ -209,10 +249,43 @@ export function ClassifierLoop({
           {object.replace(/_/g, " ")}: classifier loop
         </p>
         <span className="text-muted-foreground text-xs">
-          sorts the boxes of {entry.name}; {seeded} answers from validated
-          plots, {own} from this loop
+          sorts the boxes of {entry.name};{" "}
+          {variant === "fresh"
+            ? "from scratch"
+            : `${seeded} answers from validated plots`}
+          , {own} from this loop
+          {(saved?.pages?.length ?? 0) > 0 && ` (${minutes} min)`}
         </span>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex items-center gap-2">
+          <select
+            className="h-8 rounded-md border bg-transparent px-2 text-xs"
+            value={variant}
+            disabled={Boolean(busy)}
+            onChange={(e) => setVariant(e.target.value as Variant)}
+            title="Start from your validated plots, or from scratch to measure how many answers the loop needs. The two loops are kept apart."
+            data-testid={`classifier-loop-variant-${object}`}
+          >
+            <option value="seeded">With validated plots</option>
+            <option value="fresh">From scratch</option>
+          </select>
+          <label className="text-muted-foreground flex items-center gap-1 text-xs">
+            Goal
+            <input
+              type="number"
+              min={0}
+              step={25}
+              className="h-8 w-20 rounded-md border bg-transparent px-2 text-xs"
+              value={goal ?? ""}
+              placeholder="answers"
+              disabled={!saved}
+              onChange={(e) => {
+                if (!saved) return
+                const v = Number(e.target.value)
+                void keep({ ...saved, goal: v > 0 ? v : undefined })
+              }}
+              data-testid={`classifier-loop-goal-${object}`}
+            />
+          </label>
           {!saved?.feature_key ? (
             <Button
               size="sm"
@@ -242,7 +315,7 @@ export function ClassifierLoop({
               <Button
                 size="sm"
                 variant={last?.stop.stop ? "default" : "outline"}
-                disabled={Boolean(busy) || !last}
+                disabled={Boolean(busy) || !last || last.cold_start}
                 title="Keep this classifier as a model: its plot scores rank plots and dates (a relative index, not counts)."
                 onClick={() =>
                   saved &&
@@ -263,7 +336,30 @@ export function ClassifierLoop({
         </p>
       )}
 
-      {last && (
+      {goal !== undefined && (
+        <div className="space-y-1" data-testid="classifier-loop-goal-progress">
+          <div className="bg-muted h-1.5 w-full overflow-hidden rounded">
+            <div
+              className="h-full bg-green-600"
+              style={{ width: `${Math.min(100, (100 * own) / goal)}%` }}
+            />
+          </div>
+          <p className="text-xs">
+            {own >= goal
+              ? `Goal reached: ${own} answers in ${minutes} min. You can stop here.`
+              : `${own} of ${goal} answers · about ${Math.ceil((goal - own) / 25)} more page${Math.ceil((goal - own) / 25) === 1 ? "" : "s"} of 25 tiles.`}
+          </p>
+        </div>
+      )}
+
+      {last?.cold_start && (
+        <p className="text-xs" data-testid="classifier-loop-cold">
+          First page, chosen by the detector&rsquo;s confidence: answer it and
+          the classifier takes over from the next page.
+        </p>
+      )}
+
+      {last && !last.cold_start && (
         <div className="space-y-1 text-xs" data-testid="classifier-loop-stop">
           <p
             className={

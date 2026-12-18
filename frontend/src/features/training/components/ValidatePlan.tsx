@@ -384,6 +384,9 @@ export function ValidatePlan({
   })
 
   const [busy, setBusy] = useState<Set<string>>(new Set())
+  // Objects whose classifier loop was opened by hand (the loop opens by
+  // itself where model health recommends a crop classifier).
+  const [loopOpen, setLoopOpen] = useState<Set<string>>(new Set())
   const prepare = async (
     o: string,
     cell: (typeof rows)[number]["cells"][number],
@@ -882,8 +885,42 @@ export function ValidatePlan({
           onUse={(k) => setObject(row.object, { model: k })}
         />
       ))}
+      {rows.some(
+        (row) =>
+          row.health.route !== "classifier" &&
+          !loopOpen.has(row.object) &&
+          row.plan.model,
+      ) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted-foreground">
+            Rank plots with a crop classifier instead:
+          </span>
+          {rows
+            .filter(
+              (row) =>
+                row.health.route !== "classifier" &&
+                !loopOpen.has(row.object) &&
+                row.plan.model,
+            )
+            .map((row) => (
+              <Button
+                key={`open-loop:${row.object}`}
+                size="sm"
+                variant="outline"
+                className="h-7 first-letter:uppercase"
+                onClick={() => setLoopOpen((s) => new Set(s).add(row.object))}
+                data-testid={`classifier-loop-open-${row.object}`}
+              >
+                {row.object.replace(/_/g, " ")}
+              </Button>
+            ))}
+        </div>
+      )}
       {rows
-        .filter((row) => row.health.route === "classifier")
+        .filter(
+          (row) =>
+            row.health.route === "classifier" || loopOpen.has(row.object),
+        )
         .map((row) => (
           <ClassifierLoop
             key={`loop:${row.object}`}

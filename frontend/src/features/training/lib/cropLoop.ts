@@ -71,8 +71,10 @@ export interface RefitResult {
   stop: StopSignal
   checks_by_date?: Record<string, DateCheck>
   unsure: UnsureTile[]
-  scores_path: string
+  scores_path: string | null
   weights_path: string | null
+  /** No answers to fit yet: the page comes from the detector's confidence. */
+  cold_start?: boolean
 }
 
 const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80)
