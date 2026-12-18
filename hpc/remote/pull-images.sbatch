@@ -26,6 +26,7 @@ worker-ml=$R/geminibase-worker-ml:$V
 worker-gwas=$R/geminibase-worker-gwas:$V
 titiler=ghcr.io/developmentseed/titiler:2.0.1@sha256:539a00dc24f17df686a546c9f9a781602d848c7c4a19f846554650362980440f
 nodeodm=opendronemap/nodeodm@sha256:cb07d06e21fd6189cfad287c6fedfa0b72568100355635cd9035cb86eed42ee2
+nodeodm-gpu=opendronemap/nodeodm@sha256:4013b4977c267afa8d7bb3ba99a2fcdf55f710ec32f26061800c989f48f3a3c9
 "
 failed=0
 for entry in $IMAGES_LIST; do
