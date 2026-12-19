@@ -729,11 +729,11 @@ def _model_spec(model: Any, task: Optional[str]) -> dict:
 
 
 def plot_images_prefix(run_dir: str) -> str:
-    """A run's per-plot images: the orthomosaic's plot images (…/PlotImages/),
-    or, when the plots were cut from the drone photos instead, the straightened
-    plot frames (…/PlotFrames/straightened/)."""
+    """A run's per-plot images: the straightened plot frames cut from the drone
+    photos (…/PlotFrames/straightened/), which are the sharpest, else the
+    orthomosaic's plot images (…/PlotImages/)."""
     c = client()
-    for sub in ("PlotImages/", "PlotFrames/straightened/"):
+    for sub in ("PlotFrames/straightened/", "PlotImages/"):
         page = c.list_page(run_dir + sub, limit=50)
         if any(str(f.get("object_name") or "").lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff"))
                for f in page.get("files") or []):

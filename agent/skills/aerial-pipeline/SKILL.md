@@ -10,7 +10,7 @@ description: Run the aerial (drone) pipeline — upload images, build the orthom
 1. `continue_run` with `run` naming the drone run — builds the orthomosaic, waits, and goes on.
 2. It stops at **Plot boundaries** needing the person: the field design file, which end the first tier is at, which side the first bed is on. Record their answers with `run_facts`, then `continue_run` again.
 3. It returns an overlay picture: show it and ask if every box sits on one plot. Yes: `continue_run` with `boundaries_confirmed` true.
-4. It then cuts plot images and measures vegetation fraction. Models: `read_skill` `inference`.
+4. It then cuts plot images (from the raw drone photos when it can: see "Orthomosaic or raw frames") and measures vegetation fraction. Models: `read_skill` `inference`.
 An orthomosaic takes 30 minutes to a few hours: when `continue_run` says "still running", tell the person and call it again later.
 Several dates of one field ("all the Davis dates"): `continue_runs` with words naming them (site, crop, platform). It starts what is due on every date, earliest first, and lists what needs the person with links; later dates take the earliest date's plot boundaries. Call it again later to go on.
 
@@ -59,6 +59,27 @@ run without GCPs** (`skip_gcps: true`): the orthomosaic is then positioned by
 the drone's own GPS (decimetres with RTK, metres without). Picking markers
 (e.g. ArUco plates) with the agent is not built yet.
 
+## Orthomosaic or raw frames
+
+Two choices, each a fact on the run (`run_facts`): `ortho_quality` and `plot_images_from`.
+
+| The person wants | Preset (`ortho_quality`) | Plot images (`plot_images_from`) |
+|---|---|---|
+| Counts of flowers, pods, panicles, other small things | `Quick (boundaries + raw frames)` (~15-25 min for ~1,000 photos) | `frames` |
+| A thermal camera was flown with the RGB one | `Quick (boundaries + raw frames)` or `Standard` | `frames` (only these get thermal plot images and canopy temperature) |
+| Canopy cover only | `Standard` | either |
+| Canopy height | `Plant height` | either |
+| A map to show or download | `Standard` (3 cm/px), `Detailed map` (1 cm/px) | orthomosaic |
+
+- Raw-frame plot images are cut from each plot's best drone photos, placed with the
+  orthomosaic's camera positions: about 2 mm/px, against 3-5 cm in any orthomosaic,
+  and no wind smear. Every orthomosaic keeps those positions, so `continue_run`
+  uses `frames` by default and says so; it uses the orthomosaic only when the
+  person asked or the positions are missing.
+- Canopy cover and height always come from the orthomosaic (trait extraction).
+- Measured on one cowpea flight (1,031 photos, 8 CPUs): Quick 17 min (a GPU does
+  not help it); Standard 101 min, 51 min with a GPU.
+- Not said and it matters (counts, or height): ask once, in one line, then record it.
 ## 3. Orthomosaic
 
 The scope is the six path parts of the upload:

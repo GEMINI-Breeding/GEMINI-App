@@ -49,6 +49,10 @@ FACT_KEYS = {
     "plots_per_bed": "rover: how many plots each bed has",
     "border_plots": "rover: border plots at each end of a bed (usually 1)",
     "model": "inference: the model to run, as the inference skill describes it",
+    "ortho_quality": "drone: the orthomosaic preset (Quick (boundaries + raw frames) | Standard | Plant height | "
+                     "Detailed map | High Quality | Ultra); default Standard",
+    "plot_images_from": "drone: frames (each plot cut from the best raw drone photos: sharpest, needed for counts "
+                        "and thermal) or orthomosaic; default frames when the orthomosaic kept the camera positions",
     "notes": "anything else the agent should know about this run",
 }
 
@@ -269,6 +273,27 @@ def _ortho(run: dict) -> Optional[str]:
     return path[len("gemini/"):] if path.startswith("gemini/") else path
 
 
+ORTHO_CHOICE = ("Preset: Standard (3 cm/px, ~1.5 h for ~1,000 photos on 8 CPUs; ~50 min with a GPU) unless the "
+                "person said otherwise. For counting flowers, pods or other small things, or with a thermal "
+                "camera, Quick (boundaries + raw frames) is enough and ~6x faster (~15-25 min): plot images then "
+                "come from the raw photos, which are far sharper than any orthomosaic. For canopy height use "
+                "Plant height. Record the person's choice with run_facts ortho_quality.")
+FRAMES_WHY = ("plot images from the raw drone photos (each plot's best frames, placed with the orthomosaic's "
+              "camera positions): about 2 mm/px against 3-5 cm in the orthomosaic, so models can count small "
+              "objects, and a thermal camera flown with it gives each plot's canopy temperature. Canopy cover "
+              "and height still come from the orthomosaic (trait extraction).")
+
+
+def _has_cameras(processed: str) -> bool:
+    """Whether an orthomosaic of this date kept its camera positions (odm_shots-*.geojson), which raw-frame
+    plot images need. Every recent run keeps them."""
+    try:
+        files = client().list_page(processed + "odm_shots", limit=5).get("files") or []
+    except Exception:                                   # unreadable: let split_plots say so
+        return True
+    return any("odm_shots" in str(f.get("object_name") or "") for f in files)
+
+
 def _plan(kind: str, step: str, run: dict) -> dict:
     """skill, the call to make, and what must come from the person. Facts
     recorded for the run fill the call; only what is still missing is asked."""
@@ -384,10 +409,15 @@ def _plan(kind: str, step: str, run: dict) -> dict:
             args = {k: scope[k] for k in ("experiment", "location", "population", "date", "platform", "sensor")}
             if not gcp:
                 args["skip_gcps"] = True
+            if facts.get("ortho_quality"):
+                args["reconstruction_quality"] = facts["ortho_quality"]
+            notes = [] if gcp else ["no ground control points were picked: the map is positioned by the drone's "
+                                    "GPS only. Say so to the person."]
+            if not facts.get("ortho_quality"):
+                notes.append(ORTHO_CHOICE)
             return {"skill": "aerial-pipeline", "do": {"tool": "run_orthomosaic", "args": args},
-                    "then": "wait_jobs with the returned job id (an orthomosaic takes 30 min to a few hours)",
-                    "note": None if gcp else "no ground control points were picked: the map is positioned by the "
-                                             "drone's GPS only. Say so to the person."}
+                    "then": "wait_jobs with the returned job id (an orthomosaic takes 15 min to a few hours)",
+                    "note": " ".join(notes)}
         ortho = _ortho(run)
         if step == "plot_boundary_prep":
             args: dict[str, Any] = {"orthomosaic_path": ortho, "design_path": design or "<field design file>",
@@ -401,8 +431,17 @@ def _plan(kind: str, step: str, run: dict) -> dict:
                             (facts.get("first_tier_at"), "which end of the field the design's first tier is at"),
                             (facts.get("first_bed_at"), "which side of the field the first bed is on")))
         if step == "split_orthomosaic":
-            return {"skill": "aerial-pipeline", "do": {"tool": "split_plots", "args": {"path": processed}},
-                    "then": "wait_jobs with the returned job ids (one per orthomosaic)"}
+            source = str(facts.get("plot_images_from") or "").strip().lower()
+            if source not in ("frames", "orthomosaic"):
+                source = "frames" if _has_cameras(processed) else "orthomosaic"
+            why = (FRAMES_WHY if source == "frames" else
+                   "plot images from the orthomosaic" + ("" if facts.get("plot_images_from") else
+                   ": this date's orthomosaic kept no camera positions, so raw frames cannot be picked") + ".")
+            return {"skill": "aerial-pipeline",
+                    "do": {"tool": "split_plots", "args": {"path": processed, "source": source}},
+                    "then": "wait_jobs with the returned job ids",
+                    "note": why + " Tell the person which you used, in one line; run_facts plot_images_from "
+                                  "changes it."}
         if step == "trait_extraction":
             # The full extraction: vegetation fraction and, from the elevation
             # model ODM writes with the orthomosaic, plant height.
@@ -642,10 +681,14 @@ def continue_run(args: dict) -> dict:
     deadline = time.time() + min(int(args.get("timeout_s") or 900), 3300)
     did: list[dict] = []
     images: list[str] = []
+    notes: list[str] = []               # what the calls made should be told to the person (one line each)
 
     here: dict = {}                     # the run and step key the loop is on, for the page link
 
     def stop(state: str, **more: Any) -> dict:
+        if notes:
+            told = str(more.get("tell_the_person") or "").strip()
+            more["tell_the_person"] = " ".join(notes + ([told] if told else []))
         page = None
         if here.get("run") is not None and state != "still running":
             from .links import run_page
@@ -672,6 +715,9 @@ def continue_run(args: dict) -> dict:
             from .app_tools import _model_spec
 
             save_facts(run["id"], {"model": _model_spec(args["model"], None)})
+        chosen = {k: args[k] for k in ("ortho_quality", "plot_images_from") if args.get(k)}
+        if chosen and not did:
+            save_facts(run["id"], chosen)
         d = pr.describe(run, pipelines)
         label = _label(d)
         from . import batch_tools
@@ -799,6 +845,16 @@ def continue_run(args: dict) -> dict:
         brief = {k: result[k] for k in ("id", "job_id", "status", "plots", "workers", "output", "assumed", "warnings")
                  if isinstance(result, dict) and k in result}
         did.append({"step": STEP_TITLE[step], "called": tool, "result": brief or str(result)[:300]})
+        if tool == "run_orthomosaic":
+            q = targs.get("reconstruction_quality") or "Standard"
+            notes.append(f"Orthomosaic started with the {q} preset."
+                         + ("" if targs.get("reconstruction_quality") else
+                            " (For counting small things or with a thermal camera, Quick (boundaries + raw frames) "
+                            "is ~6x faster; for canopy height, Plant height.)"))
+        if tool == "split_plots":
+            notes.append("Plot images are cut from the raw drone photos (about 2 mm per pixel, sharp enough to count "
+                         "flowers and pods); canopy cover and height still come from the orthomosaic."
+                         if targs.get("source") == "frames" else "Plot images are cut from the orthomosaic.")
         if tool == "plots_from_images":
             did[-1]["result"] = {k: result.get(k) for k in ("photos", "plots_in_design", "paired", "filed", "pairing_rule",
                                                             "first", "last", "problems") if result.get(k) is not None}
@@ -912,6 +968,11 @@ _tool(continue_run, "Carry one pipeline run forward by itself: makes each due ca
       {"run": _run_arg, "timeout_s": {**_int, "description": "how long to wait for jobs in this call (default 900)"},
        "fresh_boundaries": {**_bool, "description": "draw this date's plot boundaries on their own, not after the "
                             "earliest date of the field (only when the person asks)"},
+       "ortho_quality": {**_str, "description": "drone orthomosaic preset, from what the person said the flight is for: "
+                         "counting flowers / pods / small things, a thermal camera, or 'fast' -> 'Quick (boundaries + "
+                         "raw frames)'; canopy height -> 'Plant height'; otherwise leave out (Standard)"},
+       "plot_images_from": {**_str, "description": "'frames' (raw drone photos, default when possible) or "
+                            "'orthomosaic', only if the person asked"},
        "boundaries_confirmed": {**_bool, "description": "true only after the person approved what continue_run last "
                                                          "showed them: the plot-boundary overlay, or the pairing of "
                                                          "photos with plots"},

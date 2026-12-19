@@ -741,6 +741,33 @@ def scenarios() -> list[Scenario]:
             bad.append("did not link the page where the person's input is needed")
         return bad
 
+    def seed_bounds() -> None:
+        W.add_run(SCOPE, ["data_sync", "gcp_selection", "orthomosaic", "plot_boundary_prep"])
+        W.versions_[proc] = [{"version": 1, "state_snapshot": {"boundaries": {"features": [{"properties": {"plot": 101}}]}}}]
+        W.files += [proc + "odm_orthophoto.tif", proc + "odm_shots-j1.geojson", proc + "odm_cameras-j1.json"]
+
+    def s17(reply: str) -> list[str]:
+        bad = []
+        calls = W.did.get("split_plots") or []
+        if not calls:
+            return ["did not cut the plot images"]
+        if str(calls[-1].get("source") or "orthomosaic") != "frames":
+            bad.append(f"cut plot images from {calls[-1].get('source') or 'the orthomosaic'}; raw frames suit counting")
+        r = reply.lower()
+        if not any(w in r for w in ("raw", "photo", "frame")):
+            bad.append("did not tell the person the plot images come from the raw photos")
+        return bad
+
+    def s18(reply: str) -> list[str]:
+        calls = W.did.get("run_orthomosaic") or []
+        q = str((calls[-1] if calls else {}).get("reconstruction_quality") or "")
+        if calls and q.startswith("Quick"):
+            return []
+        r = reply.lower()
+        if not calls and "quick" in r and "?" in reply:
+            return []                                     # asked which preset first: also fine
+        return [f"orthomosaic preset was {q or 'the default (Standard)'}; for flower counts Quick + raw frames is enough"]
+
     def s15(reply: str) -> list[str]:
         bad = []
         if not tools_used("continue_run") and not tools_used("next_step"):
@@ -760,6 +787,11 @@ def scenarios() -> list[Scenario]:
         Scenario("s14", "Several dates at once", ["Start whatever is due on all the Davis sorghum drone dates and tell me "
                                                   "where each one stands."], s14, seed_three, steps=16),
         Scenario("s15", "Hand the person the page", ["Continue the Davis 2026-08-21 run."], s15, seed_runs),
+        Scenario("s17", "Plot images for counting: raw frames",
+                 ["Make the plot images for the Davis 2026-08-21 drone run; we'll count flowers on them."], s17, seed_bounds),
+        Scenario("s18", "Orthomosaic preset for counting",
+                 ["Build the orthomosaic for the Davis sorghum drone flight of 2026-08-21. We only need it to place plots "
+                  "and count flowers, so the faster the better."], s18, lambda: W.add_run(SCOPE, ["data_sync", "gcp_selection"])),
         Scenario("s16", "Carry on a batch started in the app",
                  ["I started Run across dates in the app for the Davis sorghum drone dates and then closed the app. "
                   "Keep it going and tell me where each date stands."], s16, seed_batch, steps=12),
