@@ -67,7 +67,7 @@ const STEP_HINTS: Record<BatchStep, string> = {
   quick_ortho:
     "A fast, low-resolution orthomosaic per flight, only to place the raw frames (camera positions) for raw-frame plot images. Not used for traits.",
   plot_images:
-    "One image per plot, for inference and the plot viewer. Treatments flown apart: each plot from the orthomosaic that covers it.",
+    "One image per plot, for inference and the plot viewer. Raw frames are far sharper than the map and give a thermal camera's plot images; the orthomosaic gives one even view of the field.",
   trait_extraction:
     "Vegetation fraction, and canopy height where there is an elevation model, at ExG 0.10 with the active plot boundaries.",
   inference:
@@ -162,7 +162,9 @@ export function BatchRunDialog({
     () => new Set(["plot_images", "trait_extraction", "inference"]),
   )
   const [plotSource, setPlotSource] = useState<"ortho" | "frames">(
-    (params.batch_plot_source as "ortho" | "frames") ?? "ortho",
+    // Raw frames by default: sharper than any orthomosaic (counts) and the only source
+    // of thermal plot images; the agent's continue_run makes the same choice.
+    (params.batch_plot_source as "ortho" | "frames") ?? "frames",
   )
   const [rerun, setRerun] = useState(false)
   const [sources, setSources] = useState<ImageSource[]>(() => {
