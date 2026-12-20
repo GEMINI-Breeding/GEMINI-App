@@ -7,6 +7,9 @@
  * chart ranks every genotype (season mean, peak, when it peaked) and is
  * searchable; clicking one adds it to the chart or takes it off, hovering
  * previews it. It opens with the three highest genotypes picked.
+ *
+ * Dates sit at their real distance in time; "Space dates evenly" is the
+ * person's choice.
  */
 
 import { useMemo, useState } from "react"
@@ -21,8 +24,10 @@ import {
 } from "recharts"
 import type { TraitRecordOutput } from "@/client"
 import { useTheme } from "@/components/theme-provider"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { chartTooltip } from "@/lib/chartTheme"
+import { timeAxis } from "@/lib/timeAxis"
 import { recordAccession, recordDate } from "../lib/seasonTraits"
 
 const PICK_COLORS = [
@@ -156,6 +161,7 @@ export function GenotypeTrends({
   const [picked, setPicked] = useState<string[] | null>(null)
   const chosen = picked ?? ranked.slice(0, 3).map((r) => r.accession)
   const [hover, setHover] = useState<string | null>(null)
+  const [even, setEven] = useState(false)
 
   const listed = useMemo(() => {
     const s = q.trim().toLowerCase()
@@ -179,23 +185,26 @@ export function GenotypeTrends({
       </p>
     )
 
-  const data = dates.map((d, i) => {
-    const o: Record<string, number | string | null> = {
-      date: d,
-      __median: median[i],
-    }
-    for (const r of rows) o[r.accession] = r.values[i]
-    return o
-  })
+  const axis = timeAxis(
+    dates.map((d, i) => {
+      const o: { date: string; [k: string]: number | string | null } = {
+        date: d,
+        __median: median[i],
+      }
+      for (const r of rows) o[r.accession] = r.values[i]
+      return o
+    }),
+    { even },
+  )
   if (compact) {
     const top = ranked.slice(0, 3).map((r) => r.accession)
     return (
       <ResponsiveContainer width="100%" height={180}>
         <LineChart
-          data={data}
+          data={axis.data}
           margin={{ top: 4, right: 56, bottom: 0, left: -16 }}
         >
-          <XAxis dataKey="date" tickFormatter={fmtDate} fontSize={10} />
+          <XAxis {...axis.props} fontSize={10} />
           <YAxis fontSize={10} />
           {rows
             .filter((r) => !top.includes(r.accession))
@@ -295,14 +304,27 @@ export function GenotypeTrends({
               clear
             </button>
           )}
+          <label
+            htmlFor="genotype-even-dates"
+            className="text-muted-foreground ml-auto flex items-center gap-1.5"
+            title="Off: flights sit at their real distance in time. On: the same distance between every flight."
+          >
+            <Checkbox
+              id="genotype-even-dates"
+              checked={even}
+              onCheckedChange={(v) => setEven(v === true)}
+              data-testid="genotype-even-dates"
+            />
+            Space dates evenly
+          </label>
         </div>
         <ResponsiveContainer width="100%" height={380}>
           <LineChart
-            data={data}
+            data={axis.data}
             margin={{ top: 8, right: 72, bottom: 8, left: 8 }}
           >
             <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-            <XAxis dataKey="date" tickFormatter={fmtDate} fontSize={11} />
+            <XAxis {...axis.props} fontSize={11} />
             <YAxis
               fontSize={11}
               label={{
@@ -314,7 +336,7 @@ export function GenotypeTrends({
             />
             <Tooltip
               {...chartTooltip}
-              labelFormatter={(d) => fmtDate(String(d))}
+              labelFormatter={axis.label}
               formatter={(v, name) => [
                 typeof v === "number" ? fmt(v) : String(v),
                 name === "__median" ? "field median" : String(name),

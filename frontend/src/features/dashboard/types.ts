@@ -127,6 +127,9 @@ export interface ChartConfig {
    * per group value so you see e.g. one line per accession over time.
    */
   groupByField?: string | null
+  /** Through-time charts: the same distance between dates whatever the time
+   *  between them. Unset = the real distance. */
+  evenDates?: boolean
 }
 
 export interface TableConfig {

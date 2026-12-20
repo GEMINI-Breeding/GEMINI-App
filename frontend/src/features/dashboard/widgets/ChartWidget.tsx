@@ -27,6 +27,7 @@ import {
   ZAxis,
 } from "recharts"
 import { chartTooltip } from "@/lib/chartTheme"
+import { timeAxis } from "@/lib/timeAxis"
 import { useMultiSourceData } from "../hooks/useMultiSourceData"
 import {
   applyFilters,
@@ -56,6 +57,8 @@ const SERIES_COLORS = [
 ]
 
 const BIN_COUNT = 10
+
+type DatedRow = { date: string; [key: string]: string | number | null }
 
 const AGG_DISPLAY: Record<string, string> = {
   avg: "avg",
@@ -327,6 +330,8 @@ function TemporalChart({ config }: { config: ChartConfig }) {
     bandType,
   ])
 
+  const axis = timeAxis(chartData as DatedRow[], { even: config.evenDates })
+
   if (loading) return <Loading />
   if (!config.pipelineId || effectiveYAxes.length === 0) return <Unconfigured />
   const failedCount = geojsons.filter((g) => g === null).length
@@ -368,7 +373,7 @@ function TemporalChart({ config }: { config: ChartConfig }) {
       )}
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart
-          data={chartData}
+          data={axis.data}
           margin={{ top: 4, right: dualAxis ? 48 : 8, bottom: 24, left: 16 }}
         >
           <defs>
@@ -400,7 +405,7 @@ function TemporalChart({ config }: { config: ChartConfig }) {
             className="stroke-border"
           />
           <XAxis
-            dataKey="date"
+            {...axis.props}
             tick={{ fontSize: 11 }}
             axisLine={false}
             tickLine={false}
@@ -459,7 +464,9 @@ function TemporalChart({ config }: { config: ChartConfig }) {
                     padding: "8px 12px",
                   }}
                 >
-                  <p style={{ marginBottom: 4, fontWeight: 500 }}>{label}</p>
+                  <p style={{ marginBottom: 4, fontWeight: 500 }}>
+                    {axis.label(label)}
+                  </p>
                   {visible.map((p) => (
                     <p
                       key={String(p.dataKey)}
@@ -847,6 +854,7 @@ function MultiSourceChart({ config }: { config: ChartConfig }) {
 
   if (groupByField && groupedTemporalData.data.length > 0) {
     const { data: gtData, subKeys } = groupedTemporalData
+    const axis = timeAxis(gtData as DatedRow[], { even: config.evenDates })
     return (
       <div className="flex flex-col h-full">
         {anyError && (
@@ -856,7 +864,7 @@ function MultiSourceChart({ config }: { config: ChartConfig }) {
         )}
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
-            data={gtData}
+            data={axis.data}
             margin={{ top: 28, right: 8, bottom: 24, left: 16 }}
           >
             <defs>
@@ -888,7 +896,7 @@ function MultiSourceChart({ config }: { config: ChartConfig }) {
               className="stroke-border"
             />
             <XAxis
-              dataKey="date"
+              {...axis.props}
               tick={{ fontSize: 11 }}
               axisLine={false}
               tickLine={false}
@@ -910,6 +918,7 @@ function MultiSourceChart({ config }: { config: ChartConfig }) {
               contentStyle={chartTooltip.contentStyle}
               labelStyle={chartTooltip.labelStyle}
               itemStyle={chartTooltip.itemStyle}
+              labelFormatter={axis.label}
               formatter={(v: any, name: any) => {
                 const parts = String(name).split("__")
                 return [
@@ -1068,6 +1077,8 @@ function MultiSourceChart({ config }: { config: ChartConfig }) {
 
   // ── Case 4: temporal mode (lines/areas, no groupBy) ───────────────────────
 
+  const axis = timeAxis(temporalData as DatedRow[], { even: config.evenDates })
+
   return (
     <div className="flex flex-col h-full">
       {anyError && (
@@ -1077,7 +1088,7 @@ function MultiSourceChart({ config }: { config: ChartConfig }) {
       )}
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart
-          data={temporalData}
+          data={axis.data}
           margin={{ top: 28, right: dualAxis ? 48 : 8, bottom: 24, left: 16 }}
         >
           <defs>
@@ -1101,7 +1112,7 @@ function MultiSourceChart({ config }: { config: ChartConfig }) {
             className="stroke-border"
           />
           <XAxis
-            dataKey="date"
+            {...axis.props}
             tick={{ fontSize: 11 }}
             axisLine={false}
             tickLine={false}
@@ -1161,6 +1172,7 @@ function MultiSourceChart({ config }: { config: ChartConfig }) {
             contentStyle={chartTooltip.contentStyle}
             labelStyle={chartTooltip.labelStyle}
             itemStyle={chartTooltip.itemStyle}
+            labelFormatter={axis.label}
             formatter={(value: any, name: any) => {
               const s = series.find((s) => s.key === String(name))
               return [formatDashboardValue(value), s?.label ?? String(name)]

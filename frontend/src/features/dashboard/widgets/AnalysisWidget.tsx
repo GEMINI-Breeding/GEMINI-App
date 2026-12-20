@@ -48,6 +48,7 @@ import {
 import { fetchTraitRecords as fetchPlotRecords } from "@/features/analyze/lib/traitRecords"
 import { readJson } from "@/features/training/lib/data"
 import { CHART_PRIMARY, chartActiveDot, chartTooltip } from "@/lib/chartTheme"
+import { timeAxis } from "@/lib/timeAxis"
 import { traitLabel } from "@/lib/traitName"
 import { useTraitRecords } from "../hooks/useTraitData"
 import type { AnalysisConfig } from "../types"
@@ -296,7 +297,9 @@ function Trend({
             aggregation_date: d,
           }),
         )
-        const point: Record<string, number | string | null> = { date: d }
+        const point: { date: string; [k: string]: number | string | null } = {
+          date: d,
+        }
         for (const t of traits) {
           const v = m.rows
             .map((r) => r.values[t])
@@ -319,6 +322,7 @@ function Trend({
   if (q.isLoading) return <Waiting />
   if (q.error) return <Failed error={q.error} />
   const data = q.data ?? []
+  const axis = timeAxis(data)
   const change = (t: string) => {
     const vals = data
       .map((p) => p[t])
@@ -367,12 +371,13 @@ function Trend({
               )}
             </div>
             <ResponsiveContainer width="100%" height={120}>
-              <LineChart data={data}>
+              <LineChart data={axis.data}>
                 <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-                <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+                <XAxis {...axis.props} tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 10 }} width={40} />
                 <Tooltip
                   {...chartTooltip}
+                  labelFormatter={axis.label}
                   formatter={(v) => [
                     typeof v === "number"
                       ? Number(v.toPrecision(3)).toLocaleString()
