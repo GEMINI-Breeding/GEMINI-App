@@ -619,6 +619,17 @@ export function ExperimentOverview() {
   // A trend through the season needs two dates at least.
   const trends = (ts: string[]) =>
     ts.filter((t) => (datesPerTrait.get(t) ?? 0) >= 2)
+  // The season tile: the image traits measured through the season, the
+  // measured ones before those derived from them (a difference to the air
+  // or to the field mean).
+  const derived = (t: string) =>
+    /\bvs\b|[−–]|minus|difference/i.test(
+      `${t} ${traitLabel(t)}`.replace(/_/g, " "),
+    )
+  const seasonTraits = [
+    ...trends(others).filter((t) => !derived(t)),
+    ...trends(others).filter(derived),
+  ].slice(0, 5)
   const runsAll = runs.filter(
     (r) =>
       !isHiddenScope(
@@ -851,19 +862,22 @@ export function ExperimentOverview() {
             config={{ ...config("heritability"), compact: true }}
           />
         </Tile>
-        {trends(others)
-          .slice(0, 1)
-          .map((t) => (
-            <Tile
-              key={t}
-              title={`Through the season · ${traitLabel(t)}`}
-              subtitle="the field's spread per date · open the trait"
-              onOpen={() => openTrait(t, "date-trend")}
-              testId="tile-season"
-            >
-              <AnalysisWidget config={config("trend", t)} />
-            </Tile>
-          ))}
+        {seasonTraits.length > 0 && (
+          <Tile
+            title="Through the season"
+            subtitle="field mean per date, first → last · click one to open"
+            testId="tile-season"
+          >
+            <AnalysisWidget
+              config={{
+                ...config("trend"),
+                traits: seasonTraits,
+                compact: true,
+              }}
+              onPickTrait={(t) => openTrait(t, "date-trend")}
+            />
+          </Tile>
+        )}
       </div>
 
       {traits.length > 0 && (

@@ -254,11 +254,14 @@ function Trend({
   records,
   onHideTrait,
   onUnavailable,
+  onPickTrait,
 }: {
   config: AnalysisConfig
   records: TraitRecord[]
   onHideTrait?: (trait: string) => void
   onUnavailable?: (unavailable: boolean) => void
+  /** Compact: a trait's row was clicked. */
+  onPickTrait?: (trait: string) => void
 }) {
   // Only traits measured on two or more dates have a trend to show.
   const hidden = new Set(config.hiddenTraits ?? [])
@@ -323,17 +326,56 @@ function Trend({
   if (q.error) return <Failed error={q.error} />
   const data = q.data ?? []
   const axis = timeAxis(data)
-  const change = (t: string) => {
+  // A trait's first and last plot mean, in its own units: a percent change
+  // means nothing for a temperature or a difference that crosses zero.
+  const ends = (t: string) => {
     const vals = data
       .map((p) => p[t])
       .filter((x): x is number => typeof x === "number")
-    if (vals.length < 2 || vals[0] === 0) return null
-    return ((vals[vals.length - 1] - vals[0]) / Math.abs(vals[0])) * 100
+    return vals.length < 2 ? null : [vals[0], vals[vals.length - 1]]
   }
+  const num = (v: number) => Number(v.toPrecision(3)).toLocaleString()
+  if (config.compact)
+    return (
+      <div className="space-y-1" data-testid="trend-compact">
+        {traits.map((t) => {
+          const e = ends(t)
+          return (
+            <button
+              key={t}
+              type="button"
+              onClick={() => onPickTrait?.(t)}
+              className="hover:bg-muted grid w-full grid-cols-[minmax(0,1fr)_6rem_7rem] items-center gap-2 rounded px-1 py-0.5 text-left"
+            >
+              <span className="truncate text-xs font-medium">
+                {traitLabel(t)}
+              </span>
+              <ResponsiveContainer width="100%" height={30}>
+                <LineChart data={axis.data}>
+                  <XAxis {...axis.props} hide />
+                  <YAxis hide domain={["dataMin", "dataMax"]} />
+                  <Line
+                    type="monotone"
+                    dataKey={t}
+                    stroke={CHART_PRIMARY}
+                    strokeWidth={1.5}
+                    dot={{ r: 1.5, fill: CHART_PRIMARY, strokeWidth: 0 }}
+                    isAnimationActive={false}
+                    connectNulls
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+              <span className="text-muted-foreground whitespace-nowrap text-right text-xs tabular-nums">
+                {e ? `${num(e[0])} → ${num(e[1])}` : "—"}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    )
   const moves = traits
-    .map((t) => ({ t, c: change(t) }))
-    .filter((x): x is { t: string; c: number } => x.c != null)
-    .sort((a, b) => Math.abs(b.c) - Math.abs(a.c))
+    .map((t) => ({ t, e: ends(t) }))
+    .filter((x): x is { t: string; e: number[] } => x.e != null)
   return (
     <div>
       <Note>
@@ -341,10 +383,7 @@ function Trend({
           ? `Plot means from ${dates[0]} to ${dates[dates.length - 1]}: ` +
             moves
               .slice(0, 3)
-              .map(
-                (m) =>
-                  `${traitLabel(m.t)} ${m.c >= 0 ? "up" : "down"} ${Math.abs(m.c).toFixed(0)}%`,
-              )
+              .map((m) => `${traitLabel(m.t)} ${num(m.e[0])} → ${num(m.e[1])}`)
               .join(", ") +
             "."
           : "Plot means per collection date."}
@@ -810,6 +849,7 @@ export function AnalysisWidget({
           records={records}
           onHideTrait={onHideTrait}
           onUnavailable={onUnavailable}
+          onPickTrait={onPickTrait}
         />
       )
     case "correlation":

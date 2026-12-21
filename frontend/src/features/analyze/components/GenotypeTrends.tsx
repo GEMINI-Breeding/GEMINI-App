@@ -27,6 +27,7 @@ import { useTheme } from "@/components/theme-provider"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { chartTooltip } from "@/lib/chartTheme"
+import { type EndLabel, EndLabels } from "@/lib/EndLabels"
 import { timeAxis } from "@/lib/timeAxis"
 import { recordAccession, recordDate } from "../lib/seasonTraits"
 
@@ -196,6 +197,21 @@ export function GenotypeTrends({
     }),
     { even },
   )
+  // Where a line ends: its last date with a value, for the name beside it.
+  const xKey = String(axis.props.dataKey)
+  const endOf = (a: string, color: string): EndLabel[] => {
+    const row = [...axis.data].reverse().find((r) => typeof r[a] === "number")
+    return row
+      ? [
+          {
+            name: a,
+            color,
+            x: row[xKey] as number | string,
+            y: row[a] as number,
+          },
+        ]
+      : []
+  }
   if (compact) {
     const top = ranked.slice(0, 3).map((r) => r.accession)
     return (
@@ -237,26 +253,13 @@ export function GenotypeTrends({
               dot={false}
               isAnimationActive={false}
               connectNulls
-              label={(props: {
-                x?: number | string
-                y?: number | string
-                index?: number
-              }) =>
-                props.index === dates.length - 1 ? (
-                  <text
-                    x={Number(props.x ?? 0) + 4}
-                    y={Number(props.y ?? 0) + 3}
-                    fontSize={10}
-                    fill={PICK_COLORS[i]}
-                  >
-                    {a}
-                  </text>
-                ) : (
-                  <g />
-                )
-              }
             />
           ))}
+          <EndLabels
+            labels={top.flatMap((a, i) => endOf(a, PICK_COLORS[i]))}
+            fontSize={10}
+            dx={4}
+          />
         </LineChart>
       </ResponsiveContainer>
     )
@@ -378,28 +381,13 @@ export function GenotypeTrends({
                 dot={{ r: 2.5 }}
                 isAnimationActive={false}
                 connectNulls
-                label={(props: {
-                  x?: number | string
-                  y?: number | string
-                  index?: number
-                }) => {
-                  const x = Number(props.x ?? 0)
-                  const y = Number(props.y ?? 0)
-                  return props.index === dates.length - 1 ? (
-                    <text
-                      x={x + 6}
-                      y={y + 4}
-                      fontSize={11}
-                      fill={chosen.includes(a) ? colorOf(a) : "#64748b"}
-                    >
-                      {a}
-                    </text>
-                  ) : (
-                    <g />
-                  )
-                }}
               />
             ))}
+            <EndLabels
+              labels={shown.flatMap((a) =>
+                endOf(a, chosen.includes(a) ? colorOf(a) : "#64748b"),
+              )}
+            />
           </LineChart>
         </ResponsiveContainer>
       </div>
