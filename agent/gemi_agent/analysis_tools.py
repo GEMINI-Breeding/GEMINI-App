@@ -317,6 +317,89 @@ def _save_run(kind: str, body: dict, summary: str) -> bool:
         return False
 
 
+def _reference_columns(experiment_rows: list[dict]) -> list[dict]:
+    """Columns of the reference datasets for the experiments and sites in scope."""
+    exps = {str(c["experiment_name"]).lower() for c in experiment_rows}
+    sites = {str(c["site_name"]).lower() for c in experiment_rows}
+    out = []
+    for d in client().get_json("/api/reference_data/") or []:
+        if d.get("experiment") and str(d["experiment"]).lower() not in exps:
+            continue
+        if d.get("location") and str(d["location"]).lower() not in sites:
+            continue
+        for col in d.get("trait_columns") or []:
+            out.append({"dataset_id": str(d.get("id")), "dataset": d.get("name"), "column": col,
+                        "date": d.get("dataset_date")})
+    return out
+
+
+def trait_check(args: dict) -> dict:
+    """An image trait against a field measurement on the same plots."""
+    body, rows = _scope(args)
+    available = sorted({t for c in rows for t in c["trait_names"]})
+    said = args.get("trait") or ""
+    hits = match_trait(said, available) if said else []
+    if len(hits) != 1:
+        raise ValueError(f"say which trait to check ({'several match: ' + ', '.join(hits[:8]) if hits else 'traits here: ' + ', '.join(available[:20])})")
+    trait = hits[0]
+    cols = _reference_columns(rows)
+    if not cols:
+        return {"result": {"trait": trait, "status": "no_field_data",
+                           "tell_the_person": (f"No field measurements are loaded for this experiment, so {trait} can't be "
+                                               "checked: its values are what the images give, on the images' scale. To check "
+                                               "it, upload a table of measurements taken on the same plots (skill "
+                                               "reference-data): with a date for a measurement taken on one day, without one "
+                                               "for a season measurement such as yield or days to flowering."),
+                           "see_it_in_the_app": "Analyze > single trait > Check against field data"}}
+    ref_words = str(args.get("reference") or "").strip()
+    names = [c["column"] for c in cols]
+    picked = match_trait(ref_words, names) if ref_words else []
+    choices = [c for c in cols if c["column"] in picked]
+    if len(choices) != 1:
+        listing = "; ".join(f"{c['column']} ({c['dataset']}, {c['date'] or 'season'})" for c in (choices or cols)[:15])
+        raise ValueError(f"say which field measurement to compare with (`reference`). {'Several match' if choices else 'Loaded'}: {listing}")
+    ref = choices[0]
+    mode = "same" if str(args.get("mode") or "").lower().startswith("same") else "related"
+    req = {**body, "trait_name": trait, "reference_dataset_id": ref["dataset_id"], "reference_column": ref["column"],
+           "mode": mode}
+    res = client().post_json(f"{API}/trait_check", req)
+    if res.get("status") != "ok":
+        return {"result": {"trait": trait, "reference": ref["column"], "status": "no_pairs",
+                           "tell_the_person": ("No plot matched in both: the reference may number plots differently, or "
+                                               "(for a dated table) no flight is within 3 days of its date.")}}
+    o = res["overall"]
+    table = [{"date": d["date"], "plots": d["n_plots"], "rho_plots": _r(d.get("spearman"), 2),
+              "rho_genotype_means": _r(d.get("genotype_spearman"), 2),
+              **({"mean_image": _r(d.get("mean_image")), "mean_field": _r(d.get("mean_reference")),
+                  "bias": _r(d.get("bias")), "rmse": _r(d.get("rmse")), "slope": _r(d.get("slope"))} if mode == "same" else {})}
+             for d in res.get("dates") or []]
+    rho = o.get("spearman")
+    words = "well" if rho is not None and abs(rho) >= 0.7 else "moderately" if rho is not None and abs(rho) >= 0.4 else "poorly"
+    tell = (f"{trait} against {ref['column']} ({ref['dataset']}): ranks plots {words} (Spearman {_r(rho, 2)} over "
+            f"{o['n_plots']} plot-dates; {_r(o.get('genotype_spearman'), 2)} on {o['n_genotypes']} genotype means).")
+    cal = res.get("calibration")
+    if mode == "same":
+        tell += (f" Mean on the images {_r(o.get('mean_image'))}, in the field {_r(o.get('mean_reference'))}; "
+                 f"error (RMSE) {_r(o.get('rmse'))}.")
+        if cal and cal.get("held_out"):
+            h = cal["held_out"]
+            tell += (f" A calibration (field = {_r(cal['intercept'])} + {_r(cal['slope'])} x image) is off by "
+                     f"{_r(h['mae'])} on average on {'dates' if h['held_out_by'] == 'date' else 'plots'} it was not fitted on.")
+    else:
+        tell += " This is a related measurement: it shows whether the trait follows the field, not whether its values are on the field's scale."
+    out = {"trait": trait, "reference": ref, "mode": mode, "overall": {k: _r(v, 3) for k, v in o.items()},
+           "by_date": table, "tell_the_person": tell,
+           "see_it_in_the_app": "Analyze > single trait > Check against field data"}
+    if cal:
+        out["calibration"] = cal
+    if args.get("save"):
+        client().post_json(f"{API}/trait_check/status", {"trait_name": trait, "status": "checked",
+                                                        "summary": {"reference": res.get("reference"), "mode": mode,
+                                                                    "overall": o, "calibration": cal}})
+        out["saved"] = "the trait is marked as checked against field data"
+    return {"result": out}
+
+
 _tool(traits_available, "What trait data the app holds (the Analyze tab's contents): per experiment, season and site, "
       "which traits and how many plots. Start here for any question about measured traits.",
       {"experiment": {**_str, "description": "words naming one experiment; omit to list them all"}}, [],
@@ -331,3 +414,16 @@ _tool(analyze, "Run one of the Analyze tab's analyses on trait data and get the 
        "population": {**_str, "description": "the population (crop) when the field has more than one, e.g. "
                       "\"Cowpea\" in a field that also has sorghum plots"}},
       ["kind", "experiment"], track=False, group="analysis")
+_tool(trait_check, "Check a trait measured from images (a model's count, canopy cover, height) against a field "
+      "measurement of the same plots from the reference data: how well it ranks plots and genotypes per date, and with "
+      "mode same (same quantity, same units) the bias, error, scale and a calibration scored on data it was not fitted "
+      "on. Use before reading a model's counts as field values.",
+      {"experiment": {**_str, "description": "words naming the experiment"},
+       "trait": {**_str, "description": "the image trait, in words (\"flower count\")"},
+       "reference": {**_str, "description": "the field measurement, in words (\"hand flower count\", \"days to flowering\")"},
+       "mode": {**_str, "description": "same (same quantity and units) | related (a different quantity; correlation only). Default related"},
+       "season": {**_str, "description": "a season if only one is wanted"},
+       "site": {**_str, "description": "a site if only one is wanted"},
+       "population": {**_str, "description": "the population (crop) when the field has more than one"},
+       "save": {"type": "boolean", "description": "true to mark the trait as checked (only when the person asks)"}},
+      ["experiment", "trait"], track=False, group="analysis")

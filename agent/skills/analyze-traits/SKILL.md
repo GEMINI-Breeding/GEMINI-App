@@ -23,6 +23,16 @@ Which `kind` for which question:
 | which line did best where, compare sites or years | `gge` | exactly one |
 | pattern across the field, is one side lower | `field` | exactly one |
 
+## Checking a trait against the field
+
+A count or an image trait is what the images give: a model checked against image labels can rank plots well and still
+be on the wrong scale, or miss what the camera cannot see. Before quoting such a trait as a field value (flowers per
+plot, height in m), run `trait_check` with the trait and the field measurement (`reference`) in the person's words.
+Use `mode` same only when both measure the same thing in the same units (drone flower count and flowers counted in the
+field); for a different quantity (days to flowering, yield) leave it related. Pass on `tell_the_person`. With no field
+data it says so: tell the person the values are on the images' scale. `save` only when the person asks to mark the
+trait as checked.
+
 ## Reading the results
 
 - **Correlation**: r from -1 to 1. Under 0.3 in size is weak; say so rather than calling it a relation. A correlation across plots of different genotypes mixes genetic and field effects.
