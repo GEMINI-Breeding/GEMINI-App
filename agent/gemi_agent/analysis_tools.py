@@ -352,6 +352,15 @@ def trait_check(args: dict) -> dict:
         raise ValueError(f"say which trait to check ({'several match: ' + ', '.join(hits[:8]) if hits else 'traits here: ' + ', '.join(available[:20])})")
     trait = hits[0]
     cols = _reference_columns(rows)
+    # Field data uploaded as trait records (yield, days to flowering) is a reference too;
+    # recorded on one day only, it is a season measurement.
+    days: dict[str, set] = {}
+    for c in rows:
+        for t in c["trait_names"]:
+            if t != trait:
+                days.setdefault(t, set()).add(str(c.get("collection_date"))[:10])
+    cols += [{"column": t, "dataset": "trait in the app", "dataset_id": None, "trait": t,
+              "date": None if len(d) == 1 else f"{len(d)} dates"} for t, d in sorted(days.items())]
     if not cols:
         return {"result": {"trait": trait, "status": "no_field_data",
                            "tell_the_person": (f"No field measurements are loaded for this experiment, so {trait} can't be "
@@ -375,8 +384,9 @@ def trait_check(args: dict) -> dict:
         raise ValueError(f"say which field measurement to compare with (`reference`). {'Several match' if choices else 'Loaded'}: {listing}")
     ref = choices[0]
     mode = "same" if str(args.get("mode") or "").lower().startswith("same") else "related"
-    req = {**body, "trait_name": trait, "reference_dataset_id": ref["dataset_id"], "reference_column": ref["column"],
-           "mode": mode}
+    req = {**body, "trait_name": trait, "mode": mode,
+           **({"reference_trait": ref["trait"]} if ref.get("trait") else
+              {"reference_dataset_id": ref["dataset_id"], "reference_column": ref["column"]})}
     res = client().post_json(f"{API}/trait_check", req)
     if res.get("status") != "ok":
         return {"result": {"trait": trait, "reference": ref["column"], "status": "no_pairs",
@@ -392,7 +402,7 @@ def trait_check(args: dict) -> dict:
     words = "well" if rho is not None and abs(rho) >= 0.7 else "moderately" if rho is not None and abs(rho) >= 0.4 else "poorly"
     tell = (f"{trait} against {ref['column']} ({ref['dataset']}): ranks plots {words} (Spearman {_r(rho, 2)} over "
             f"{o['n_plots']} plot-dates; {_r(o.get('genotype_spearman'), 2)} on {o['n_genotypes']} genotype means).")
-    best = res.get("best_date") if not ref.get("date") else None
+    best = res.get("best_date") if not (res.get("reference") or {}).get("date") else None
     if best and best.get("spearman") is not None:
         # Measured once (flowering time, yield): every flight pairs with it, and pooled
         # dates blur, so lead with the flight that ranks plots most like it.

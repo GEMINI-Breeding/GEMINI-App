@@ -29,7 +29,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
-import { TraitsService } from "@/client"
+import { MultivariateAnalysisService, TraitsService } from "@/client"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -189,6 +189,21 @@ export function FieldCheck({
 }) {
   const qc = useQueryClient()
   const datasets = useReferenceDatasets()
+  // Field data uploaded as trait records (yield, days to flowering) counts too.
+  const catalog = useQuery({
+    queryKey: ["multivariate-catalog"],
+    staleTime: 5 * 60_000,
+    queryFn: async () =>
+      ((await MultivariateAnalysisService.apiMultivariateAnalysisCatalogCatalog()) ??
+        []) as {
+        experiment_name?: string | null
+        season_name?: string | null
+        site_name?: string | null
+        population?: string | null
+        collection_date: string
+        trait_names: string[]
+      }[],
+  })
   const checks = useFieldChecks()
   const state = checks.data?.get(traitName)
 
@@ -206,7 +221,36 @@ export function FieldCheck({
       column: string
       date: string | null
       score: number
+      trait?: string
     }[] = []
+    // Other traits recorded in this scope; a trait recorded on one day
+    // only is a season measurement.
+    const days = new Map<string, Set<string>>()
+    for (const e of catalog.data ?? []) {
+      if (
+        !same(e.experiment_name, experimentNames) ||
+        !same(e.season_name, seasonNames) ||
+        !same(e.site_name, siteNames) ||
+        !same(e.population, populations)
+      )
+        continue
+      for (const t of e.trait_names) {
+        if (t === traitName) continue
+        if (!days.has(t)) days.set(t, new Set())
+        days.get(t)?.add(e.collection_date.slice(0, 10))
+      }
+    }
+    for (const [t, ds] of days) {
+      out.push({
+        key: `trait|${t}`,
+        datasetId: "",
+        dataset: "trait in the app",
+        column: t,
+        date: ds.size === 1 ? null : `${ds.size} dates`,
+        score: overlap(traitLabel(traitName), t),
+        trait: t,
+      })
+    }
     for (const d of datasets.data ?? []) {
       if (!same(d.experiment, experimentNames) || !same(d.location, siteNames))
         continue
@@ -228,7 +272,15 @@ export function FieldCheck({
         a.dataset.localeCompare(b.dataset) ||
         a.column.localeCompare(b.column),
     )
-  }, [datasets.data, experimentNames, siteNames, traitName])
+  }, [
+    datasets.data,
+    catalog.data,
+    experimentNames,
+    seasonNames,
+    siteNames,
+    populations,
+    traitName,
+  ])
 
   const [pick, setPick] = useState<string | null>(null)
   const [mode, setMode] = useState<TraitCheckMode>("related")
@@ -238,8 +290,12 @@ export function FieldCheck({
     mutationFn: () =>
       fetchTraitCheck({
         trait_name: traitName,
-        reference_dataset_id: chosen?.datasetId ?? "",
-        reference_column: chosen?.column ?? "",
+        ...(chosen?.trait
+          ? { reference_trait: chosen.trait }
+          : {
+              reference_dataset_id: chosen?.datasetId ?? "",
+              reference_column: chosen?.column ?? "",
+            }),
         mode,
         experiment_names: experimentNames.length ? experimentNames : undefined,
         season_names: seasonNames.length ? seasonNames : undefined,
@@ -335,7 +391,7 @@ export function FieldCheck({
                 {options.map((o) => (
                   <SelectItem key={o.key} value={o.key}>
                     {o.column} · {o.dataset}
-                    {o.date ? ` · ${o.date}` : " · season"}
+                    {o.date ? ` · ${o.date.slice(0, 10)}` : " · season"}
                   </SelectItem>
                 ))}
               </SelectContent>

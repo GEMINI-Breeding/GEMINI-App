@@ -304,8 +304,11 @@ export type TraitCheckMode = "same" | "related"
 
 export interface TraitCheckRequest {
   trait_name: string
-  reference_dataset_id: string
-  reference_column: string
+  /** A column of a reference dataset… */
+  reference_dataset_id?: string
+  reference_column?: string
+  /** …or another trait in the app (field data uploaded as trait records). */
+  reference_trait?: string
   mode: TraitCheckMode
   experiment_names?: string[]
   season_names?: string[]
