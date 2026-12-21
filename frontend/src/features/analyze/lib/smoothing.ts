@@ -193,6 +193,19 @@ export function growth(days: number[], ys: Series): Series {
   )
 }
 
+/** A local line can overshoot past the first and last flights (a count
+ *  that falls to zero turns negative); keep the curve inside the range
+ *  that was measured. */
+function within(out: Series, ys: Series): Series {
+  const seen = ys.filter(
+    (y): y is number => typeof y === "number" && Number.isFinite(y),
+  )
+  if (!seen.length) return out
+  const lo = Math.min(...seen)
+  const hi = Math.max(...seen)
+  return out.map((v) => (v == null ? v : Math.min(hi, Math.max(lo, v))))
+}
+
 export function smooth(
   method: SmoothMethod,
   days: number[],
@@ -203,7 +216,7 @@ export function smooth(
     case "moving":
       return movingAverage(days, ys)
     case "loess":
-      return loess(days, ys, span)
+      return within(loess(days, ys, span), ys)
     case "increasing":
       return increasing(days, ys)
     case "growth":

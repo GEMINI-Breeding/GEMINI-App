@@ -18,6 +18,7 @@ const analyzeSearchSchema = z.object({
       "season-table",
       "histogram",
       "heritability",
+      "field-check",
     ])
     .optional()
     // A link from a newer or older app names a chart this one may not

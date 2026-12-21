@@ -72,3 +72,16 @@ describe("timing", () => {
     expect(t?.end).toBeNull()
   })
 })
+
+describe("smooth with LOESS", () => {
+  it("stays inside the measured range where a count falls to zero", () => {
+    const days = [0, 7, 14, 21, 28, 42, 49, 56, 63, 70, 77, 78, 85]
+    const ys = [0, 0, 1, 3, 17, 61, 48, 9, 2, 0, 0, 0, 0]
+    const out = smooth("loess", days, ys, 0.5)
+    for (const v of out) {
+      expect(v).not.toBeNull()
+      expect(v as number).toBeGreaterThanOrEqual(0)
+      expect(v as number).toBeLessThanOrEqual(61)
+    }
+  })
+})

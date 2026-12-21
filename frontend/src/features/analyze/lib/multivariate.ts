@@ -344,6 +344,8 @@ export interface TraitCheckResponse {
   }
   overall?: TraitCheckBlock
   dates: ({ date: string } & TraitCheckBlock)[]
+  /** With more than one flight date: the date that ranks plots most like the reference. */
+  best_date?: { date: string } & TraitCheckBlock
   calibration?: {
     intercept: number
     slope: number

@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import statistics
 from typing import Any, Optional
+from urllib.parse import quote
 
+from .links import link
 from .tools import _str, _tool, client
 
 API = "/api/multivariate_analysis"
@@ -333,6 +335,13 @@ def _reference_columns(experiment_rows: list[dict]) -> list[dict]:
     return out
 
 
+def _field_check_page(args: dict, trait: str) -> dict:
+    """The Analyze page opened on this trait's field check."""
+    q = [("view", "single"), ("trait", trait), ("chart", "field-check")]
+    q += [(k, args[k]) for k in ("experiment", "season", "site", "population") if args.get(k)]
+    return link("/analyze?" + "&".join(f"{k}={quote(str(v))}" for k, v in q), "Check against field data")
+
+
 def trait_check(args: dict) -> dict:
     """An image trait against a field measurement on the same plots."""
     body, rows = _scope(args)
@@ -350,11 +359,17 @@ def trait_check(args: dict) -> dict:
                                                "it, upload a table of measurements taken on the same plots (skill "
                                                "reference-data): with a date for a measurement taken on one day, without one "
                                                "for a season measurement such as yield or days to flowering."),
-                           "see_it_in_the_app": "Analyze > single trait > Check against field data"}}
+                           "see_it_in_the_app": _field_check_page(args, trait)}}
     ref_words = str(args.get("reference") or "").strip()
     names = [c["column"] for c in cols]
     picked = match_trait(ref_words, names) if ref_words else []
     choices = [c for c in cols if c["column"] in picked]
+    if len(choices) > 1:
+        # The same column in several sheets (hand counts on different days): the sheet's
+        # name or date in `reference` picks one.
+        low = ref_words.lower()
+        named = [c for c in choices if (c["dataset"] or "").lower() in low or (c["date"] or "")[:10] in low and c["date"]]
+        choices = named or choices
     if len(choices) != 1:
         listing = "; ".join(f"{c['column']} ({c['dataset']}, {c['date'] or 'season'})" for c in (choices or cols)[:15])
         raise ValueError(f"say which field measurement to compare with (`reference`). {'Several match' if choices else 'Loaded'}: {listing}")
@@ -377,7 +392,22 @@ def trait_check(args: dict) -> dict:
     words = "well" if rho is not None and abs(rho) >= 0.7 else "moderately" if rho is not None and abs(rho) >= 0.4 else "poorly"
     tell = (f"{trait} against {ref['column']} ({ref['dataset']}): ranks plots {words} (Spearman {_r(rho, 2)} over "
             f"{o['n_plots']} plot-dates; {_r(o.get('genotype_spearman'), 2)} on {o['n_genotypes']} genotype means).")
+    best = res.get("best_date") if not ref.get("date") else None
+    if best and best.get("spearman") is not None:
+        # Measured once (flowering time, yield): every flight pairs with it, and pooled
+        # dates blur, so lead with the flight that ranks plots most like it.
+        b = best["spearman"]
+        bw = "well" if abs(b) >= 0.7 else "moderately" if abs(b) >= 0.4 else "poorly"
+        tell = (f"{trait} against {ref['column']} ({ref['dataset']}), measured once: the {best['date']} flight ranks "
+                f"plots {bw} (Spearman {_r(b, 2)} over {best['n_plots']} plots; {_r(best.get('genotype_spearman'), 2)} "
+                f"on {best.get('n_genotypes')} genotype means). Pooled over all {len(res.get('dates') or [])} dates "
+                f"it is {_r(rho, 2)}, since early and late flights relate to it differently; see by_date.")
+        out_best = {"date": best["date"], "rho_plots": _r(b, 2), "rho_genotype_means": _r(best.get("genotype_spearman"), 2)}
+    else:
+        out_best = None
     cal = res.get("calibration")
+    if mode == "same" and rho is not None and rho < 0:
+        tell += " For the same quantity the order is reversed: plots with more in the field have less in the images, so check the model and the plot matching before using it."
     if mode == "same":
         tell += (f" Mean on the images {_r(o.get('mean_image'))}, in the field {_r(o.get('mean_reference'))}; "
                  f"error (RMSE) {_r(o.get('rmse'))}.")
@@ -387,9 +417,14 @@ def trait_check(args: dict) -> dict:
                      f"{_r(h['mae'])} on average on {'dates' if h['held_out_by'] == 'date' else 'plots'} it was not fitted on.")
     else:
         tell += " This is a related measurement: it shows whether the trait follows the field, not whether its values are on the field's scale."
+    plots = (out_best and best["n_plots"]) or o["n_plots"]
+    if plots < 20:
+        tell += f" Only {plots} plots: these numbers are rough, and more measured plots would firm them up."
     out = {"trait": trait, "reference": ref, "mode": mode, "overall": {k: _r(v, 3) for k, v in o.items()},
            "by_date": table, "tell_the_person": tell,
-           "see_it_in_the_app": "Analyze > single trait > Check against field data"}
+           "see_it_in_the_app": _field_check_page(args, trait)}
+    if out_best:
+        out["best_date"] = out_best
     if cal:
         out["calibration"] = cal
     if args.get("save"):

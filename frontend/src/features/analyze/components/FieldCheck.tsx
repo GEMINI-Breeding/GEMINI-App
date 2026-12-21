@@ -62,6 +62,11 @@ const DATE_COLORS = [
   "#db2777",
 ]
 
+const dayLabel = (d: string) =>
+  new Date(`${d}T00:00:00`).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  })
 const r2 = (v: number | null | undefined) => (v == null ? "—" : v.toFixed(2))
 const n3 = (v: number | null | undefined) =>
   v == null ? "—" : Number(v.toPrecision(3)).toLocaleString()
@@ -126,14 +131,35 @@ function overlap(a: string, b: string): number {
 export function verdict(res: TraitCheckResponse): string {
   const o = res.overall
   if (res.status !== "ok" || !o) return ""
+  const how = (rho: number) =>
+    Math.abs(rho) >= 0.7
+      ? "well"
+      : Math.abs(rho) >= 0.4
+        ? "moderately"
+        : "poorly"
+  const genos = (b: TraitCheckBlock) =>
+    b.genotype_spearman != null
+      ? `; ${r2(b.genotype_spearman)} on ${b.n_genotypes} genotype means`
+      : ""
+  // A reference measured once pairs with every flight; pooled, early and
+  // late flights blur together, so the date that ranks best leads.
+  const best = !res.reference?.date ? res.best_date : undefined
   const rank =
-    o.spearman == null
-      ? "Too few plots to rank."
-      : `Ranks plots ${Math.abs(o.spearman) >= 0.7 ? "well" : Math.abs(o.spearman) >= 0.4 ? "moderately" : "poorly"} (Spearman ρ ${r2(o.spearman)} over ${o.n_plots} plot-dates` +
-        (o.genotype_spearman != null
-          ? `; ${r2(o.genotype_spearman)} on ${o.n_genotypes} genotype means).`
-          : ").")
-  if (res.mode !== "same" || o.slope == null || !o.mean_image) return rank
+    best?.spearman != null
+      ? `Ranks plots ${how(best.spearman)} on ${dayLabel(best.date)} (Spearman ρ ${r2(best.spearman)} over ${best.n_plots} plots${genos(best)}); pooled over all ${res.dates.length} dates ρ ${r2(o.spearman)}.`
+      : o.spearman == null
+        ? "Too few plots to rank."
+        : `Ranks plots ${how(o.spearman)} (Spearman ρ ${r2(o.spearman)} over ${o.n_plots} plot-dates${genos(o)}).`
+  const plots = best?.n_plots ?? o.n_plots
+  const few =
+    plots < 20
+      ? ` Only ${plots} plots: read these numbers as rough, and measure more plots to firm them up.`
+      : ""
+  if (res.mode !== "same" || o.slope == null || !o.mean_image) return rank + few
+  const reversed =
+    o.spearman != null && o.spearman < 0
+      ? " For the same quantity the order is reversed: plots with more in the field have less in the images, so check the model and the plot matching before using it."
+      : ""
   const ratio = (o.mean_reference ?? 0) / o.mean_image
   const scale =
     ratio > 1.15
@@ -145,7 +171,7 @@ export function verdict(res: TraitCheckResponse): string {
   const cal = held
     ? ` A straight-line calibration, scored on ${held.held_out_by === "date" ? "dates" : "plots"} it was not fitted on, is off by ${n3(held.mae)} on average (RMSE ${n3(held.rmse)}${held.r2 != null ? `, R² ${r2(held.r2)}` : ""}).`
     : ""
-  return `${rank} ${scale} (mean ${n3(o.mean_image)} vs ${n3(o.mean_reference)}, error ${n3(o.rmse)}).${cal}`
+  return `${rank}${reversed} ${scale} (mean ${n3(o.mean_image)} vs ${n3(o.mean_reference)}, error ${n3(o.rmse)}).${cal}${few}`
 }
 
 export function FieldCheck({
@@ -302,7 +328,7 @@ export function FieldCheck({
               Field measurement
             </span>
             <Select value={pick ?? ""} onValueChange={setPick}>
-              <SelectTrigger className="w-80" data-testid="field-check-column">
+              <SelectTrigger className="w-96" data-testid="field-check-column">
                 <SelectValue placeholder="Pick a reference column" />
               </SelectTrigger>
               <SelectContent>
@@ -376,10 +402,28 @@ export function FieldCheck({
           traitName={traitName}
           saving={save.isPending}
           onSave={() => save.mutate("checked")}
-          saved={state?.status === "checked" || state?.status === "calibrated"}
+          saved={
+            (state?.status === "checked" || state?.status === "calibrated") &&
+            sameCheck(state.summary, res)
+          }
         />
       )}
     </div>
+  )
+}
+
+/** Whether a saved summary is this comparison (same reference column and mode). */
+function sameCheck(
+  summary: Record<string, unknown> | undefined,
+  res: TraitCheckResponse,
+): boolean {
+  const ref = summary?.reference as
+    | { dataset_id?: string; column?: string }
+    | undefined
+  return (
+    summary?.mode === res.mode &&
+    ref?.dataset_id === res.reference?.dataset_id &&
+    ref?.column === res.reference?.column
   )
 }
 
@@ -397,10 +441,16 @@ function Result({
   onSave: () => void
 }) {
   const same = res.mode === "same"
+  // A reference measured once pairs with every flight; all of them in one
+  // cloud says little, so the scatter shows the date that ranks best.
+  const best = !res.reference?.date ? res.best_date?.date : undefined
   const dates = res.dates.map((d) => d.date)
-  const pairs = res.pairs ?? []
-  const lo = Math.min(...pairs.flatMap((p) => [p.x, p.y]))
-  const hi = Math.max(...pairs.flatMap((p) => [p.x, p.y]))
+  const shown = best ? [best] : dates
+  const pairs = (res.pairs ?? []).filter((p) => !best || p.date === best)
+  const values = pairs.flatMap((p) => [p.x, p.y])
+  // Counts and other values that cannot go below zero keep the axes at zero.
+  const lo = Math.min(...values) >= 0 ? 0 : Math.min(...values)
+  const hi = Math.max(...values)
   const cal = res.calibration
   const cols: [string, (b: TraitCheckBlock) => string][] = [
     ["Plots", (b) => String(b.n_plots)],
@@ -426,68 +476,79 @@ function Result({
         </p>
       )}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <ResponsiveContainer width="100%" height={300}>
-          <ScatterChart margin={{ top: 8, right: 16, bottom: 24, left: 8 }}>
-            <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-            <XAxis
-              type="number"
-              dataKey="x"
-              name={traitLabel(traitName)}
-              fontSize={11}
-              domain={same ? [lo, hi] : ["auto", "auto"]}
-              label={{
-                value: `${traitLabel(traitName)} (image)`,
-                position: "insideBottom",
-                offset: -12,
-                fontSize: 11,
-              }}
-            />
-            <YAxis
-              type="number"
-              dataKey="y"
-              name={res.reference?.column}
-              fontSize={11}
-              domain={same ? [lo, hi] : ["auto", "auto"]}
-              label={{
-                value: `${res.reference?.column} (field)`,
-                angle: -90,
-                position: "insideLeft",
-                fontSize: 11,
-              }}
-            />
-            <Tooltip {...chartTooltip} cursor={{ strokeDasharray: "3 3" }} />
-            {same && (
-              <ReferenceLine
-                segment={[
-                  { x: lo, y: lo },
-                  { x: hi, y: hi },
-                ]}
-                stroke="#94a3b8"
-                strokeDasharray="4 3"
-                ifOverflow="extendDomain"
+        <div>
+          <ResponsiveContainer width="100%" height={300}>
+            <ScatterChart margin={{ top: 8, right: 16, bottom: 24, left: 8 }}>
+              <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
+              <XAxis
+                type="number"
+                dataKey="x"
+                name={traitLabel(traitName)}
+                fontSize={11}
+                domain={same ? [lo, hi] : ["auto", "auto"]}
+                label={{
+                  value: `${traitLabel(traitName)} (image)`,
+                  position: "insideBottom",
+                  offset: -12,
+                  fontSize: 11,
+                }}
               />
-            )}
-            {same && cal && (
-              <ReferenceLine
-                segment={[
-                  { x: lo, y: cal.intercept + cal.slope * lo },
-                  { x: hi, y: cal.intercept + cal.slope * hi },
-                ]}
-                stroke="#16a34a"
-                ifOverflow="hidden"
+              <YAxis
+                type="number"
+                dataKey="y"
+                name={res.reference?.column}
+                fontSize={11}
+                domain={same ? [lo, hi] : ["auto", "auto"]}
+                label={{
+                  value: `${res.reference?.column} (field)`,
+                  angle: -90,
+                  position: "insideLeft",
+                  fontSize: 11,
+                }}
               />
-            )}
-            {dates.map((d, i) => (
-              <Scatter
-                key={d}
-                name={d}
-                data={pairs.filter((p) => p.date === d)}
-                fill={DATE_COLORS[i % DATE_COLORS.length]}
-                fillOpacity={0.75}
-              />
-            ))}
-          </ScatterChart>
-        </ResponsiveContainer>
+              <Tooltip {...chartTooltip} cursor={{ strokeDasharray: "3 3" }} />
+              {same && (
+                <ReferenceLine
+                  segment={[
+                    { x: lo, y: lo },
+                    { x: hi, y: hi },
+                  ]}
+                  stroke="#94a3b8"
+                  strokeDasharray="4 3"
+                  ifOverflow="extendDomain"
+                />
+              )}
+              {same && cal && (
+                <ReferenceLine
+                  segment={[
+                    { x: lo, y: cal.intercept + cal.slope * lo },
+                    { x: hi, y: cal.intercept + cal.slope * hi },
+                  ]}
+                  stroke="#16a34a"
+                  ifOverflow="hidden"
+                />
+              )}
+              {shown.map((d) => (
+                <Scatter
+                  key={d}
+                  name={d}
+                  data={pairs.filter((p) => p.date === d)}
+                  fill={DATE_COLORS[dates.indexOf(d) % DATE_COLORS.length]}
+                  fillOpacity={0.75}
+                />
+              ))}
+            </ScatterChart>
+          </ResponsiveContainer>
+          {best && (
+            <p
+              className="text-muted-foreground text-xs"
+              data-testid="field-check-best-date"
+            >
+              The {dayLabel(best)} flight, which ranks plots most like the field
+              measurement; the table has every date.
+            </p>
+          )}
+        </div>
         <div className="space-y-2 text-xs">
           <div className="overflow-auto rounded-md border">
             <table className="w-full tabular-nums">
