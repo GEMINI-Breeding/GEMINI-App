@@ -1,3 +1,4 @@
+import { traitLabel } from "@/lib/traitName"
 import type { ManovaPanel, ManovaResponse } from "../lib/multivariate"
 import {
   buildManovaVerdict,
@@ -34,7 +35,7 @@ export function ManovaTable({ response }: Props) {
         four statistics shown in the table below.
       </p>
       <p className="text-xs text-muted-foreground">
-        Traits: {response.trait_names.join(", ")}
+        Traits: {response.trait_names.map(traitLabel).join(", ")}
       </p>
       {response.panels.map((panel, i) => (
         <Panel key={i} panel={panel} />
@@ -67,6 +68,15 @@ function Panel({ panel }: { panel: ManovaPanel }) {
             <VerdictChipView key={chip.term} chip={chip} />
           ))}
         </div>
+      )}
+      {(panel.dropped_traits?.length ?? 0) > 0 && (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="mv-manova-dropped"
+        >
+          Left out (values on too few plots here):{" "}
+          {panel.dropped_traits?.map(traitLabel).join(", ")}
+        </p>
       )}
       {panel.replication_status !== "replicated" && (
         <div

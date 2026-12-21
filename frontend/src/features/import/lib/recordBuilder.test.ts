@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from "vitest"
 import {
+  alignPlotSpecs,
   buildTraitRecords,
   collectPlotSpecs,
   collectPopulationNames,
@@ -211,6 +212,94 @@ describe("collectPlotSpecs", () => {
       accessionName: "B73",
     })
     expect(plotSpecs[1].accessionName).toBe("MAGIC110")
+  })
+
+  it("keeps plots named with text (the server stores plot numbers as text)", () => {
+    const named: ColumnMapping = {
+      ...mapping,
+      sheets: [
+        {
+          ...mapping.sheets[0],
+          rows: [
+            { plot: " KW1 ", row: "3", col: "1", acc: "B73", ndvi: "0.4" },
+          ],
+        },
+      ],
+    }
+    expect(collectPlotSpecs(named, null).plotSpecs[0].plotNumber).toBe("KW1")
+    const recs = buildTraitRecords(
+      {
+        ...named,
+        sheetConfigs: [
+          {
+            ...named.sheetConfigs[0],
+            traitColumns: [
+              {
+                columnHeader: "ndvi",
+                traitName: "NDVI",
+                units: "",
+                enabled: true,
+              },
+            ],
+          },
+        ],
+      },
+      { now: () => new Date("2026-06-01T12:00:00Z") },
+    )
+    const rec = [...recs.groups[0].bySeasonSite.values()][0][0]
+    expect(rec.plot_number).toBe("KW1")
+  })
+
+  it("adopts the row / column of a plot the experiment already has", () => {
+    const { plotSpecs } = collectPlotSpecs(mapping, null)
+    // The sheet has plot 1 at row 1 col 1; the field already holds plot 1
+    // at row 5 col 9 (rows and columns counted the other way round).
+    const existing = [
+      {
+        season: "Summer 2026",
+        site: "Davis Field A",
+        plotNumber: 1,
+        row: 5,
+        col: 9,
+      },
+    ]
+    const aligned = alignPlotSpecs(plotSpecs, existing)
+    expect(aligned.adopted).toBe(1)
+    expect(aligned.specs[0]).toMatchObject({
+      plotNumber: 1,
+      plotRow: 5,
+      plotCol: 9,
+    })
+    expect(aligned.specs[1]).toMatchObject({
+      plotNumber: 2,
+      plotRow: 2,
+      plotCol: 1,
+    })
+    const withTrait: ColumnMapping = {
+      ...mapping,
+      sheetConfigs: [
+        {
+          ...mapping.sheetConfigs[0],
+          traitColumns: [
+            {
+              columnHeader: "ndvi",
+              traitName: "NDVI",
+              units: "",
+              enabled: true,
+            },
+          ],
+        },
+      ],
+    }
+    const recs = buildTraitRecords(withTrait, {
+      alignment: aligned.alignment,
+      now: () => new Date("2026-06-01T12:00:00Z"),
+    })
+    const all = [...recs.groups[0].bySeasonSite.values()].flat()
+    const p1 = all.filter((r) => r.plot_number === 1)
+    expect(
+      p1.every((r) => r.plot_row_number === 5 && r.plot_column_number === 9),
+    ).toBe(true)
   })
 
   it("for accession-only mapping, marks germplasm names for inline create", () => {

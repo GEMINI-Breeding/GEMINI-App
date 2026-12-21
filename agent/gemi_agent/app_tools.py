@@ -154,6 +154,29 @@ def browse(args: dict) -> dict:
     return {"result": out}
 
 
+def trait_date_scope(args: dict) -> dict:
+    """Set when a trait's values apply in Analyze: on their own date, under the
+    closest flight date, or once for the whole season (every date)."""
+    import json as _json
+    from urllib.parse import quote
+
+    scope = str(args.get("scope", "")).strip()
+    if scope not in ("date", "nearest", "season"):
+        raise ValueError("scope must be date, nearest or season")
+    c = client()
+    name = str(args["trait"])
+    found = c.get_json("/api/traits?trait_name=" + quote(name)) or []
+    row = next((t for t in found if t.get("trait_name") == name), None)
+    if row is None:
+        raise ValueError(f"no trait named {name!r}")
+    info = row.get("trait_info") or {}
+    if isinstance(info, str):
+        info = _json.loads(info or "{}")
+    info = {**info, "date_scope": scope}
+    c.request("PATCH", f"/api/traits/id/{row['id']}", {"trait_info": info})
+    return {"trait": name, "date_scope": scope}
+
+
 def reference_datasets(args: dict) -> dict:
     rows = client().get_json("/api/reference_data/") or []
     keep = ("id", "name", "experiment", "location", "population", "dataset_date", "trait_columns", "plot_count")
@@ -706,11 +729,11 @@ def _model_spec(model: Any, task: Optional[str]) -> dict:
 
 
 def plot_images_prefix(run_dir: str) -> str:
-    """A run's per-plot images: the orthomosaic's plot images (…/PlotImages/),
-    or, when the plots were cut from the drone photos instead, the straightened
-    plot frames (…/PlotFrames/straightened/)."""
+    """A run's per-plot images: the straightened plot frames cut from the drone
+    photos (…/PlotFrames/straightened/), which are the sharpest, else the
+    orthomosaic's plot images (…/PlotImages/)."""
     c = client()
-    for sub in ("PlotImages/", "PlotFrames/straightened/"):
+    for sub in ("PlotFrames/straightened/", "PlotImages/"):
         page = c.list_page(run_dir + sub, limit=50)
         if any(str(f.get("object_name") or "").lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff"))
                for f in page.get("files") or []):
@@ -827,6 +850,23 @@ def resolve_inference(args: dict) -> dict:
     return args
 
 
+def count_threshold_for(weights: str, date: Optional[str]) -> Optional[float]:
+    """The threshold a trained model counts with on a date: the date's own
+    (set in the Training tab's model check from that date's validated plots),
+    else the model's; None for models without a training record."""
+    if not weights.endswith(".pt"):
+        return None
+    try:
+        th = (json.loads(client().download(weights[: -len(".pt")] + ".json")).get("thresholds") or {})
+    except Exception:  # noqa: BLE001 — trained elsewhere: no record
+        return None
+    by_date = th.get("count_threshold_by_date") or {}
+    if date and isinstance(by_date.get(date), (int, float)):
+        return float(by_date[date])
+    t = th.get("count_threshold")
+    return float(t) if isinstance(t, (int, float)) else None
+
+
 def run_inference(args: dict) -> dict:
     """LOCATE_PLANTS: a detection / segmentation / classification model over images."""
     args = resolve_inference(args)
@@ -835,6 +875,12 @@ def run_inference(args: dict) -> dict:
     params = {k: args[k] for k in ("image_path", "images_prefix", "output_predictions_path", "count_label",
                                    "confidence_threshold", "iou_threshold") if args.get(k) is not None}
     params.update(args.get("model") or {})
+    if params.get("confidence_threshold") is None:
+        t = count_threshold_for(str(params.get("weights_path") or ""),
+                                (scope_from_path(params.get("images_prefix") or params.get("image_path") or "")
+                                 or {}).get("date"))
+        if t is not None:
+            params["confidence_threshold"] = t
     if args.get("per_plot") and params.get("images_prefix"):
         # Plot images + the scope's active boundaries: the worker then writes
         # each plot's count to the trait records (Analyze and map views).
@@ -849,10 +895,21 @@ def run_inference(args: dict) -> dict:
     job = client().submit_job("LOCATE_PLANTS", params, args.get("experiment_id") or
                               _experiment_id((scope_from_path(params.get("images_prefix") or params.get("image_path") or "")
                                               or {}).get("experiment", "")))
-    return {"result": {**_slim(job), "predictions": params.get("output_predictions_path"),
-                       "process_tab": _record(job, params),
-                       "next": [{"tool": "wait_jobs", "args": {"job_ids": [str(job.get("id"))]}},
-                                {"tool": "inference_stats", "args": {"predictions_path": params.get("output_predictions_path")}}]}}
+    out = {**_slim(job), "predictions": params.get("output_predictions_path"),
+           "process_tab": _record(job, params),
+           "next": [{"tool": "wait_jobs", "args": {"job_ids": [str(job.get("id"))]}},
+                    {"tool": "inference_stats", "args": {"predictions_path": params.get("output_predictions_path")}}]}
+    try:
+        from .loop_tools import trust_for
+
+        trust = trust_for(scope_from_path(params.get("images_prefix") or params.get("image_path") or "") or {},
+                          str(params.get("weights_path") or ""))
+    except Exception:       # the report card is advice; never block a run on it
+        trust = None
+    if trust:
+        out["report_card"] = trust
+        out["next"].append({"say": trust["tell_the_person"]})
+    return {"result": out}
 
 
 def run_trait_extraction(args: dict) -> dict:
@@ -934,6 +991,12 @@ _app(sync_positions, "Data Sync for a run: positions for every photo from their 
      ["run"], "jobs")
 _app(reference_datasets, "Reference data loaded in the app (field designs, hand-measured traits per plot).",
      {}, [], "status")
+_app(trait_date_scope, "Set when a trait's values apply in Analyze: scope=season for traits measured once (yield, "
+     "seed weight, flowering time; shown on every date instead of the upload date), nearest for hand measurements "
+     "on days without a flight (shown under the closest flight date), date (the default) for values on their own "
+     "date. Records are not changed.",
+     {"trait": {**_str, "description": "exact trait name"},
+      "scope": {**_str, "enum": ["date", "nearest", "season"]}}, ["trait", "scope"], "jobs")
 _app(upload, "Start a background upload of local files or folders into the app; returns a task id to poll with "
      "`tasks`. Creates the experiment/site/population/season/platform/sensor if missing. data_type: amiga_bin "
      "(rover .bin logs; extraction is queued per file), images, orthomosaic, gps_log (a GPS track — GPX, NMEA, "

@@ -109,18 +109,37 @@ export function catalogToRecords(entries: CatalogEntry[]): TraitRecord[] {
 }
 
 /**
- * Per-plot images for one flight date: prefer PNGs under a `/{date}/`
- * folder of the population, else any the population has.
+ * Per-plot images for one flight date: prefer images under a `/{date}/`
+ * folder of the population, else any the population has. A plot's image is
+ * the cut from the orthomosaic (`PlotImages/`) or, for runs split from the
+ * raw frames, the top-down view of its frames (`PlotFrames/straightened/`,
+ * RGB only: the thermal one lives under `PlotFrames/{Sensor}/`). The
+ * orthomosaic cut wins when a date has both.
  */
 export function plotImagesForDate(
   files: FileMetadata[],
   date: string,
 ): Map<number | string, string> {
-  const exact = new Map<number | string, string>()
-  const any = new Map<number | string, string>()
+  const rank = (n: string) =>
+    n.includes("/PlotImages/")
+      ? 2
+      : /\/PlotFrames\/straightened\/[^/]+$/.test(n)
+        ? 1
+        : 0
+  const exact = new Map<number | string, [number, string]>()
+  const any = new Map<number | string, [number, string]>()
+  const keep = (
+    m: Map<number | string, [number, string]>,
+    plot: number | string,
+    r: number,
+    n: string,
+  ) => {
+    const prev = m.get(plot)
+    if (!prev || r >= prev[0]) m.set(plot, [r, n])
+  }
   const names = files
     .map((f) => f.object_name ?? "")
-    .filter((n) => n.includes("/PlotImages/") && /\.(png|jpe?g)$/i.test(n))
+    .filter((n) => rank(n) > 0 && /\.(png|jpe?g)$/i.test(n))
     .sort()
   for (const n of names) {
     // plot_12_accession_X.png → 12; plot_KW3_accession_X.png → "KW3"
@@ -129,11 +148,14 @@ export function plotImagesForDate(
     )
     const plot = m ? normalizePlotNumber(m[1]) : undefined
     if (plot === undefined) continue
-    any.set(plot, n)
-    if (n.includes(`/${date}/`)) exact.set(plot, n)
+    const r = rank(n)
+    keep(any, plot, r, n)
+    if (n.includes(`/${date}/`)) keep(exact, plot, r, n)
   }
-  for (const [plot, n] of any) if (!exact.has(plot)) exact.set(plot, n)
-  return exact
+  const out = new Map<number | string, string>()
+  for (const [plot, [, n]] of exact) out.set(plot, n)
+  for (const [plot, [, n]] of any) if (!out.has(plot)) out.set(plot, n)
+  return out
 }
 
 /**

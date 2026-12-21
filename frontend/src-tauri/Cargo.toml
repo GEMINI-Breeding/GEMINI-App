@@ -30,5 +30,8 @@ getrandom = "0.2"
 fs2 = "0.4"
 # Reads the previous GEMI app's gemi.db (read-only) to find its data folder.
 rusqlite = { version = "0.32", features = ["bundled"] }
-tauri-plugin-single-instance = "2"
+# "deep-link": a gemi:// link opened while the app runs reaches the running window.
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# gemi://<page> links (from the agent in a terminal, say) open that page in the app.
+tauri-plugin-deep-link = "2"
 

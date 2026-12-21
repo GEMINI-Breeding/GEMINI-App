@@ -25,6 +25,7 @@ import { ChartWidget } from "../widgets/ChartWidget"
 import { KpiWidget } from "../widgets/KpiWidget"
 import { PlotViewerWidget } from "../widgets/PlotViewerWidget"
 import { TableWidget } from "../widgets/TableWidget"
+import { AnalysisConfigDialog } from "./AnalysisConfigDialog"
 import { WidgetConfigDialog } from "./WidgetConfigDialog"
 
 function isUnconfigured(widget: DashboardWidget): boolean {
@@ -41,6 +42,11 @@ function isUnconfigured(widget: DashboardWidget): boolean {
       !widget.config.traitRecordId &&
       !(widget.config.traitRecordIds?.length > 0)
     )
+  }
+  if (widget.type === "analysis") {
+    return widget.config.kind === "saved"
+      ? !widget.config.savedId
+      : !widget.config.experiment
   }
   if (widget.type === "plot-viewer") {
     return (
@@ -148,7 +154,7 @@ export function WidgetCard({
                 <Maximize2 className="w-3.5 h-3.5" />
               </Button>
             )}
-            {widget.type !== "analysis" && (
+            {(widget.type !== "analysis" || !widget.config.compact) && (
               <Button
                 variant="ghost"
                 size="icon"
@@ -185,6 +191,17 @@ export function WidgetCard({
       </FullscreenModal>
 
       {/* Config dialog */}
+      {configOpen && widget.type === "analysis" && (
+        <AnalysisConfigDialog
+          widget={widget}
+          open={configOpen}
+          onClose={() => setConfigOpen(false)}
+          onSave={(updated) => {
+            onUpdate(updated)
+            setConfigOpen(false)
+          }}
+        />
+      )}
       {configOpen && widget.type !== "analysis" && (
         <WidgetConfigDialog
           widget={widget}

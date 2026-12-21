@@ -54,10 +54,8 @@ import {
   newCropRule,
 } from "@/features/process/components/CropRuleList"
 import { EdgeCropTool } from "@/features/process/components/EdgeCropTool"
-import {
-  InferenceModelEditor,
-  ReuseModelPicker,
-} from "@/features/process/components/InferenceModelEditor"
+import { ReuseModelPicker } from "@/features/process/components/InferenceModelEditor"
+import { InferenceModelList } from "@/features/process/components/InferenceModelList"
 import {
   emptyModel,
   type InferenceModel,
@@ -189,6 +187,7 @@ type OdmPreset =
   | "High Quality"
   | "Ultra"
   | "Detailed map"
+  | "Plant height"
   | "Quick (boundaries + raw frames)"
   | "Custom"
 
@@ -212,6 +211,10 @@ const ODM_PRESETS: Record<OdmPreset, { label: string; desc: string }> = {
   "Detailed map": {
     label: "Detailed map",
     desc: "Fine map, light 3D — 1 cm/px orthophoto for plant counts and plot images; matching, point cloud and mesh kept light, no textured 3D model. Fits where Ultra runs out of memory.",
+  },
+  "Plant height": {
+    label: "Plant height",
+    desc: "For canopy height — a dense point cloud and a 2 cm surface model (DSM), which height is read from, with a 2 cm orthophoto. Needs some bare soil in or near each plot.",
   },
   "Quick (boundaries + raw frames)": {
     label: "Quick (boundaries + raw frames)",
@@ -265,6 +268,8 @@ export function ProcessingPipeline() {
   }))
   const [aerialConfig, setAerialConfig] = useState(AERIAL_DEFAULT_CONFIG)
   const [models, setModels] = useState<InferenceModel[]>([emptyModel()])
+  // The model open for editing in the list (one at a time).
+  const [openModel, setOpenModel] = useState<number | null>(null)
   const configuredModels = models.filter((m) => modelKey(m))
   const knownModels = useKnownModels()
   // A picked model fills an untouched blank entry, or is added below.
@@ -932,30 +937,21 @@ export function ProcessingPipeline() {
                 </p>
 
                 <div className="space-y-3">
-                  {models.map((model, idx) => (
-                    <InferenceModelEditor
-                      key={idx}
-                      index={idx}
-                      model={model}
-                      onChange={(next) =>
-                        setModels((prev) =>
-                          prev.map((m, i) => (i === idx ? next : m)),
-                        )
-                      }
-                      onRemove={() =>
-                        setModels((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      canRemove={models.length > 1}
-                    />
-                  ))}
+                  <InferenceModelList
+                    models={models}
+                    onChange={setModels}
+                    open={openModel}
+                    onOpen={setOpenModel}
+                  />
 
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() =>
+                      onClick={() => {
                         setModels((prev) => [...prev, emptyModel()])
-                      }
+                        setOpenModel(models.length)
+                      }}
                     >
                       <Plus className="mr-1 h-4 w-4" />
                       Add Model

@@ -20,6 +20,10 @@ import {
   remapAndSerialize,
 } from "@/features/process/lib/csv"
 import {
+  FIELD_DESIGN_ACCEPT,
+  readDesignFile,
+} from "@/features/process/lib/designFile"
+import {
   FD_ALIASES,
   FD_TARGET_COLS,
   FD_TRANSFORM_IDENTITY,
@@ -153,24 +157,32 @@ export function FieldDesignUploadDialog({
       loadText(got.csv)
       setLayoutNote(got.summary)
       return
-    } catch (err) {
-      if (!/\.csv$/i.test(file.name)) {
-        showErrorToast(
-          err instanceof Error
-            ? `Couldn't read ${file.name}: ${err.message}`
-            : `Couldn't read ${file.name}`,
-        )
-        return
-      }
+    } catch {
+      // No agent service here: read the table in the app (CSV or workbook).
     }
-    const reader = new FileReader()
-    reader.onload = (ev) => loadText((ev.target?.result as string) ?? "")
-    reader.readAsText(file)
+    try {
+      const t = await readDesignFile(file)
+      loadTable(t.headers, t.rows)
+    } catch (err) {
+      showErrorToast(
+        err instanceof Error
+          ? `Couldn't read ${file.name}: ${err.message}`
+          : `Couldn't read ${file.name}`,
+      )
+    }
   }
 
   function loadText(text: string) {
     try {
       const { headers: h, rows } = parseCSV(text)
+      loadTable(h, rows)
+    } catch (err) {
+      showErrorToast(err instanceof Error ? err.message : "Failed to parse CSV")
+    }
+  }
+
+  function loadTable(h: string[], rows: FieldDesignRow[]) {
+    try {
       if (!h.length) {
         showErrorToast("No columns found in CSV — file may be empty.")
         return
@@ -278,7 +290,7 @@ export function FieldDesignUploadDialog({
                 ref={fileInputRef}
                 data-testid="field-design-file"
                 type="file"
-                accept=".csv,text/csv,.xlsx,.xlsm"
+                accept={FIELD_DESIGN_ACCEPT}
                 className="hidden"
                 onChange={handleFileChange}
               />

@@ -27,9 +27,10 @@ import { useDrag } from "../hooks/useDrag"
 import { useTraitRecords } from "../hooks/useTraitData"
 import { AUTO_TAB_ID, useDashboardStore } from "../store"
 import type { DashboardWidget } from "../types"
-import { AutoOverview } from "./AutoOverview"
+import { AnalysisConfigDialog } from "./AnalysisConfigDialog"
 import { DashboardCanvas } from "./DashboardCanvas"
 import { DragGhost } from "./DragGhost"
+import { ExperimentOverview } from "./ExperimentOverview"
 import { WidgetConfigDialog } from "./WidgetConfigDialog"
 import { WIDGET_TEMPLATES, WidgetToolbox } from "./WidgetToolbox"
 
@@ -358,7 +359,7 @@ export function DashboardBuilder({ embedded = false }: { embedded?: boolean }) {
 
         {/* Canvas — receives ref for bounds detection */}
         {store.autoActive ? (
-          <AutoOverview />
+          <ExperimentOverview />
         ) : (
           <DashboardCanvas
             ref={drag.canvasRef}
@@ -382,7 +383,18 @@ export function DashboardBuilder({ embedded = false }: { embedded?: boolean }) {
       )}
 
       {/* Pending config dialog (auto-opens after drop) */}
-      {pendingConfigWidget && (
+      {pendingConfigWidget?.type === "analysis" && (
+        <AnalysisConfigDialog
+          widget={pendingConfigWidget}
+          open={true}
+          onClose={() => setPendingConfigWidget(null)}
+          onSave={(updated) => {
+            store.updateWidget(store.activeTab.id, updated.instanceId, updated)
+            setPendingConfigWidget(null)
+          }}
+        />
+      )}
+      {pendingConfigWidget && pendingConfigWidget.type !== "analysis" && (
         <WidgetConfigDialog
           widget={pendingConfigWidget}
           open={true}

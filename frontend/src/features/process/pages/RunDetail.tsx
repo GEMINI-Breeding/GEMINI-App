@@ -79,6 +79,7 @@ import { DataSyncPanel } from "@/features/process/components/DataSyncPanel"
 import { FlightCameras } from "@/features/process/components/FlightCameras"
 import { GroundPlotImagesPanel } from "@/features/process/components/GroundPlotImagesPanel"
 import { ImportOrthoDialog } from "@/features/process/components/ImportOrthoDialog"
+import { InferenceStepPanel } from "@/features/process/components/InferenceStepPanel"
 import { OrthoVersionsPanel } from "@/features/process/components/OrthoVersionsPanel"
 import { PlotImagesStepPanel } from "@/features/process/components/PlotImagesStepPanel"
 import { StepNavigator } from "@/features/process/components/StepNavigator"
@@ -213,6 +214,10 @@ interface StepDef {
   /** The steps it actually needs. Default: every earlier required step. */
   needs?: string[]
 }
+
+/** Ground steps that read the raw frames: not needed (and unable to run)
+ *  on a run that starts from stitches without its frames. */
+const FRAME_STEPS = ["data_sync", "plot_marking"]
 
 const GROUND_STEPS: StepDef[] = [
   {
@@ -489,7 +494,12 @@ function ProgressLog({ events }: { events: RunProgressEvent[] }) {
 // ── StepRow ─────────────────────────────────────────────────────────────────
 
 /** Steps whose card has its own start buttons (no step-wide "Run Step"). */
-const OWN_RUN_BUTTONS = new Set(["split_orthomosaic", "associate_boundaries"])
+const OWN_RUN_BUTTONS = new Set([
+  "split_orthomosaic",
+  "associate_boundaries",
+  // Results, previews and the ways in are on the step's own panel.
+  "inference",
+])
 
 /** The job each step submits (to find the worker that runs it). */
 const STEP_JOB_TYPE: Record<string, string> = {
@@ -587,6 +597,8 @@ interface StepRowProps {
   extraContent?: React.ReactNode
   /** Step-specific summary chip rendered alongside the kind/status badges. */
   headerBadge?: React.ReactNode
+  /** Why the step cannot run on this run (its button is disabled). */
+  blockedReason?: string
 }
 
 function StepRow(props: StepRowProps) {
@@ -609,6 +621,7 @@ function StepRow(props: StepRowProps) {
     warning,
     extraContent,
     headerBadge,
+    blockedReason,
   } = props
   const [expanded, setExpanded] = useState(false)
   const humanizedError =
@@ -655,7 +668,7 @@ function StepRow(props: StepRowProps) {
   const isActive = status === "running"
   const isInteractive = step.kind === "interactive" || step.kind === "optional"
   // "unavailable" is deliberately absent: there is nothing to run, and
-  // offering a button that silently does nothing is the behaviour this
+  // offering a button that silently does nothing is the behavior this
   // status exists to remove.
   const canRun =
     (status === "ready" || status === "completed" || status === "failed") &&
@@ -761,6 +774,7 @@ function StepRow(props: StepRowProps) {
                   variant={status === "completed" ? "outline" : "default"}
                   size="sm"
                   disabled={
+                    Boolean(blockedReason) ||
                     status === "locked" ||
                     status === "unavailable" ||
                     isActive ||
@@ -768,9 +782,10 @@ function StepRow(props: StepRowProps) {
                     (isExecuting && !isActive)
                   }
                   title={
-                    status === "unavailable"
+                    blockedReason ??
+                    (status === "unavailable"
                       ? "This backend cannot perform this step yet."
-                      : warning
+                      : warning)
                   }
                   onClick={() => {
                     if (isInteractive) onOpenTool()
@@ -972,23 +987,26 @@ const RECONSTRUCTION_QUALITY = [
   "High Quality",
   "Ultra",
   "Detailed map",
+  "Plant height",
   "Quick (boundaries + raw frames)",
   "Custom",
 ] as const
 
 const QUALITY_HINTS: Record<(typeof RECONSTRUCTION_QUALITY)[number], string> = {
   Draft:
-    "Fastest, lowest quality — good for quick previews (5 cm/px, pc-quality lowest, feature-quality low).",
+    "Fastest, lowest quality — good for quick previews (5 cm/px, pc-quality lowest, feature-quality low). Canopy height: too rough to use.",
   Standard:
-    "Balanced speed and quality — recommended for most surveys (3 cm/px, pc-quality medium, feature-quality high).",
+    "Balanced speed and quality — recommended for most surveys (3 cm/px, pc-quality medium, feature-quality high). Good for: plot boundaries, canopy cover, temperature; canopy height is rough.",
   "High Quality":
-    "Slower but detailed — suitable for final deliverables (2 cm/px, pc-quality high, feature-quality ultra).",
+    "Slower but detailed — suitable for final deliverables (2 cm/px, pc-quality high, feature-quality ultra). Good for: counts of larger objects and canopy height.",
   Ultra:
-    "Maximum quality, very slow — use for critical analysis (1 cm/px, pc-quality ultra, feature-quality ultra).",
+    "Maximum quality, very slow — use for critical analysis (1 cm/px, pc-quality ultra, feature-quality ultra). Good for: small objects and canopy height, if memory allows.",
   "Detailed map":
-    "Fine map, light 3D — the orthophoto at 1 cm/px for plant counts and plot images; image matching, point cloud and mesh kept light, no textured 3D model, 5 cm surface model. Fits where Ultra runs out of memory.",
+    "Fine map, light 3D — the orthophoto at 1 cm/px for plant counts and plot images; image matching, point cloud and mesh kept light, no textured 3D model, 5 cm surface model. Fits where Ultra runs out of memory. Good for: counts of small objects; canopy height is rough.",
+  "Plant height":
+    "For canopy height — a dense point cloud and a 2 cm surface model (DSM), which height is read from (canopy top minus the bare soil in each plot), with a 2 cm orthophoto. Good for: canopy height, cover and counts of larger objects. Needs some bare soil in or near each plot.",
   "Quick (boundaries + raw frames)":
-    "Quick map for placing plot boundaries and picking raw frames per plot — 5 cm/px from the sparse reconstruction (no dense point cloud, so wind-blown plants do not smear it); fast. Use when the full orthomosaic falls apart in wind.",
+    "Quick map for placing plot boundaries and picking raw frames per plot — 5 cm/px from the sparse reconstruction (no dense point cloud, so wind-blown plants do not smear it); fast. Use when the full orthomosaic falls apart in wind. No canopy height.",
   Custom: "Use the textbox below to pass raw NodeODM CLI flags.",
 }
 
@@ -1089,7 +1107,7 @@ function DatasetMultiSelect({
   available: string[]
   selected: string[]
   onChange: (next: string[]) => void
-  /** Short id → "run 2 · drought", for batches labelled at upload. */
+  /** Short id → "run 2 · drought", for batches labeled at upload. */
   labels?: Record<string, string>
 }) {
   if (available.length <= 1) {
@@ -1748,7 +1766,7 @@ export function RunDetail() {
   const hasOrtho =
     pipeline?.type !== "ground" &&
     buildOrthoVersions(run, scope, orthoFiles).length > 0
-  // This run's raw-frame plot images (a labelled run of the day has its own folder).
+  // This run's raw-frame plot images (a labeled run of the day has its own folder).
   const framesManifest = scope
     ? `${plotFramesPrefix(scope, run?.uploadScope?.batchLabel)}manifest.json`
     : ""
@@ -1824,6 +1842,46 @@ export function RunDetail() {
     if (!["completed", "running"].includes(run.steps.orthomosaic?.status ?? ""))
       setStepState(run.id, "orthomosaic", { status: "completed" })
   }, [fromUploadedOrtho, run])
+  // A rover run with stitches but no raw frames (results brought in from
+  // elsewhere, the frames not uploaded): the frame steps are not needed and
+  // cannot run; the stitches are the starting point.
+  const importedStitches = useMemo(
+    () =>
+      pipeline?.type === "ground" && scope
+        ? stitchVersions(processedFilesQuery.data ?? [], scope).filter(
+            (v) => v.plotImages.length > 0,
+          )
+        : [],
+    [pipeline?.type, scope, processedFilesQuery.data],
+  )
+  const fromImportedStitches =
+    pipeline?.type === "ground" &&
+    rawImagesQuery.isSuccess &&
+    imageFiles.length === 0 &&
+    importedStitches.length > 0
+  if (fromImportedStitches) {
+    for (const key of FRAME_STEPS) {
+      if (!["completed", "running"].includes(stepsState[key]?.status ?? ""))
+        stepsState[key] = { status: "skipped" }
+    }
+    if (stepsState.stitching?.status !== "running")
+      stepsState.stitching = { status: "completed" }
+  }
+  const recordedImported = useRef(false)
+  useEffect(() => {
+    if (!fromImportedStitches || !run || recordedImported.current) return
+    recordedImported.current = true
+    for (const key of FRAME_STEPS) {
+      if (
+        !["completed", "running", "skipped"].includes(
+          run.steps[key]?.status ?? "",
+        )
+      )
+        setStepState(run.id, key, { status: "skipped" })
+    }
+    if (!["completed", "running"].includes(run.steps.stitching?.status ?? ""))
+      setStepState(run.id, "stitching", { status: "completed" })
+  }, [fromImportedStitches, run])
   const uploadedDem = (rawImagesQuery.data ?? []).some((f) =>
     /Orthomosaic-DEM\/.*\.tiff?$/i.test(f.object_name ?? ""),
   )
@@ -2563,11 +2621,11 @@ export function RunDetail() {
       }
 
       // A date flown in parts (one flight per treatment): one job per
-      // treatment's orthomosaic, each with the plots nearest its centre
+      // treatment's orthomosaic, each with the plots nearest its center
       // and its own elevation model for plant height.
       const parts = treatmentParts
       if (parts.length > 1) {
-        const centres = await Promise.all(
+        const centers = await Promise.all(
           parts.map(async ({ o }) => {
             const url = `s3://${DEFAULT_BUCKET}/${o.cogPath ?? o.path}`
             const res = await fetch(
@@ -2583,7 +2641,7 @@ export function RunDetail() {
             return tj.bounds
           }),
         )
-        const groups = assignCovering(fc.features as GeoJSON.Feature[], centres)
+        const groups = assignCovering(fc.features as GeoJSON.Feature[], centers)
         const inputs = []
         for (let i = 0; i < parts.length; i++) {
           const { t, o } = parts[i]
@@ -2604,6 +2662,8 @@ export function RunDetail() {
             boundaryGeojsonPath: bPath,
             outputTraitsGeojsonPath: `${directory}traits/traits-v${boundaryVersion}-${tag}.geojson`,
             exgThreshold: traitDialogState.exgThreshold,
+            heightPercentile: traitDialogState.heightPercentile,
+            tempStat: traitDialogState.tempStat,
             ...(o.dsmPath ? { demPath: o.dsmPath } : {}),
             datasetLabel: `flight ${t.datasetShortId}`,
           })
@@ -2644,6 +2704,8 @@ export function RunDetail() {
           boundaryGeojsonPath: boundaryPath,
           outputTraitsGeojsonPath: outputPath,
           exgThreshold: traitDialogState.exgThreshold,
+          heightPercentile: traitDialogState.heightPercentile,
+          tempStat: traitDialogState.tempStat,
           ...(traitDialogState.demPath
             ? { demPath: traitDialogState.demPath }
             : {}),
@@ -2804,6 +2866,32 @@ export function RunDetail() {
               </div>
             </CardHeader>
           )}
+          {fromImportedStitches && (
+            <CardHeader className="px-4">
+              <div
+                className="border-primary/40 bg-primary/5 mt-2 rounded-md border px-3 py-2 text-sm"
+                data-testid="run-from-imported-stitches"
+              >
+                This run starts from stitched plots (
+                {importedStitches
+                  .map((v) => `v${v.version}`)
+                  .reverse()
+                  .join(", ")}
+                ) without the rover&rsquo;s raw frames, so Data Sync, Plot
+                Marking and new stitches are not available. Upload the frames
+                later to run them.{" "}
+                {nextKey ? (
+                  <>
+                    Next:{" "}
+                    <span className="font-medium">
+                      {steps.find((x) => x.key === nextKey)?.label}
+                    </span>
+                    .
+                  </>
+                ) : null}
+              </div>
+            </CardHeader>
+          )}
           <CardContent className="px-4">
             {pipeline?.type !== "ground" && (
               <div className="mb-3" data-onboarding="run-cameras">
@@ -2881,6 +2969,13 @@ export function RunDetail() {
                           : undefined
                       }
                       headerBadge={headerBadge}
+                      blockedReason={
+                        fromImportedStitches &&
+                        (FRAME_STEPS.includes(step.key) ||
+                          step.key === "stitching")
+                          ? "Needs the rover's raw frames, which this run does not have."
+                          : undefined
+                      }
                       extraContent={boundPanel(
                         `the ${step.label} results`,
                         `${run?.id}:${step.key}`,
@@ -2976,6 +3071,12 @@ export function RunDetail() {
                           <DataSyncPanel
                             jobId={run.steps.data_sync?.jobIds?.at(-1)}
                             status={status}
+                          />
+                        ) : step.key === "inference" && pipeline ? (
+                          <InferenceStepPanel
+                            run={run}
+                            pipeline={pipeline}
+                            workspaceId={workspaceId}
                           />
                         ) : step.key === "associate_boundaries" ? (
                           <GroundPlotImagesPanel

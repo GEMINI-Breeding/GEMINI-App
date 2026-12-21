@@ -6,15 +6,31 @@ import { AnalyzeDashboard } from "@/features/analyze/pages/AnalyzeDashboard"
 const analyzeSearchSchema = z.object({
   view: z
     .enum(["table", "query", "single", "multi", "map", "weather"])
-    .optional(),
+    .optional()
+    .catch(undefined),
   /** Single trait opened from a link: the trait (by name), the chart and the scope.
    *  Coerced: the router reads "2026" in the address as a number. */
   trait: z.coerce.string().optional(),
-  chart: z.enum(["date-trend", "season-table", "histogram"]).optional(),
+  chart: z
+    .enum([
+      "genotype-trend",
+      "date-trend",
+      "season-table",
+      "histogram",
+      "heritability",
+    ])
+    .optional()
+    // A link from a newer or older app names a chart this one may not
+    // have: open the default chart rather than an error page.
+    .catch(undefined),
   experiment: z.coerce.string().optional(),
   season: z.coerce.string().optional(),
   site: z.coerce.string().optional(),
   population: z.coerce.string().optional(),
+  /** Map opened from a link (Home's field card): the flight date and the
+   *  plot whose popup opens. `trait` names the trait shown. */
+  date: z.coerce.string().optional(),
+  plot: z.coerce.string().optional(),
 })
 
 export const Route = createFileRoute("/_layout/analyze/")({

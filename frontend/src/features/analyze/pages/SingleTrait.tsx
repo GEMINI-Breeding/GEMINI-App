@@ -4,10 +4,14 @@
  * only the traits measured there, searchable, each with how many flight
  * dates it has, instead of one long list of every trait.
  */
+
+import { Pin } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { toast } from "sonner"
 import type { TraitOutput } from "@/client"
 import { Input } from "@/components/ui/input"
 import { idAsString } from "@/features/admin/lib/ids"
+import { pinWidget } from "@/features/dashboard/store"
 import {
   useAllExperiments,
   useExperimentPopulations,
@@ -20,8 +24,15 @@ import {
 } from "@/features/process/components/AerialScopePicker"
 import { useProcessScope } from "@/features/process/lib/processScope"
 import { traitLabel } from "@/lib/traitName"
+import {
+  oneModelPerTrait,
+  shortTraitLabel,
+  useTraitSources,
+} from "@/lib/traitSources"
 import { type ChartType, TraitCharts } from "../components/TraitCharts"
+import { TraitGroups } from "../components/TraitGroups"
 import { useScopeTraits } from "../hooks/useScopeTraits"
+import { dateScopeOf } from "../lib/dateScope"
 
 export interface TraitLink {
   trait?: string
@@ -115,9 +126,25 @@ export function SingleTrait({
     if (t) setTraitId(idAsString(t.id))
   }, [link, traits, traitId])
 
+  // One model per trait (the picked one), not every model's copy.
+  const sourceChoice = useTraitSources()
+  const oneModel = useMemo(() => {
+    const keep = new Set(
+      oneModelPerTrait(
+        traits.map((t) => t.trait_name ?? ""),
+        sourceChoice,
+        inScope,
+      ),
+    )
+    return traits.filter((t) => keep.has(t.trait_name ?? ""))
+  }, [traits, sourceChoice, inScope])
+  const byName = useMemo(
+    () => new Map(traits.map((t) => [t.trait_name as string, t])),
+    [traits],
+  )
   const listed = useMemo(() => {
     const s = q.trim().toLowerCase()
-    return traits
+    return oneModel
       .filter((t) => t.trait_name)
       .filter((t) => showAll || inScope.has(t.trait_name as string))
       .filter(
@@ -132,7 +159,7 @@ export function SingleTrait({
             Number(inScope.has(a.trait_name as string)) ||
           traitLabel(a.trait_name).localeCompare(traitLabel(b.trait_name)),
       )
-  }, [traits, inScope, showAll, q])
+  }, [oneModel, inScope, showAll, q])
 
   const selected = traits.find((t) => idAsString(t.id) === traitId)
   const linkedHere = link?.trait && selected?.trait_name === link.trait
@@ -176,37 +203,52 @@ export function SingleTrait({
           </label>
         </div>
         <div
-          className="flex max-h-40 flex-wrap gap-1.5 overflow-auto"
+          className="max-h-72 overflow-auto"
           data-testid="analyze-trait-list"
         >
-          {listed.map((t) => {
-            const id = idAsString(t.id)
-            const n = inScope.get(t.trait_name as string)?.size ?? 0
-            const on = id === traitId
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTraitId(id)}
-                className={`rounded-full border px-3 py-1 text-xs ${
-                  on
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : n
-                      ? "hover:bg-muted"
-                      : "text-muted-foreground hover:bg-muted border-dashed"
-                }`}
-                title={t.trait_name ?? ""}
-                data-testid={`analyze-trait-${t.trait_name}`}
-              >
-                {traitLabel(t.trait_name)}
-                {t.trait_units ? ` (${t.trait_units})` : ""}
-                <span className={on ? "opacity-80" : "text-muted-foreground"}>
-                  {" "}
-                  · {n ? `${n} date${n === 1 ? "" : "s"}` : "not here"}
-                </span>
-              </button>
-            )
-          })}
+          <TraitGroups
+            names={listed.map((t) => t.trait_name as string)}
+            modelNames={
+              ctx.seasonName && ctx.siteName
+                ? traits
+                    .map((t) => t.trait_name ?? "")
+                    .filter((n) => showAll || inScope.has(n))
+                : undefined
+            }
+            dates={inScope}
+            forceOpen={q.trim().length > 0}
+            render={(name) => {
+              const t = byName.get(name)
+              if (!t) return null
+              const id = idAsString(t.id)
+              const n = inScope.get(t.trait_name as string)?.size ?? 0
+              const on = id === traitId
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTraitId(id)}
+                  className={`rounded-full border px-3 py-1 text-xs ${
+                    on
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : n
+                        ? "hover:bg-muted"
+                        : "text-muted-foreground hover:bg-muted border-dashed"
+                  }`}
+                  title={t.trait_name ?? ""}
+                  data-testid={`analyze-trait-${t.trait_name}`}
+                >
+                  {shortTraitLabel(t.trait_name ?? "", traitLabel)}
+                  {t.trait_units ? ` (${t.trait_units})` : ""}
+                  <span className={on ? "opacity-80" : "text-muted-foreground"}>
+                    {" "}
+                    · {n ? `${n} date${n === 1 ? "" : "s"}` : "not here"}
+                  </span>
+                </button>
+              )
+            }}
+            testId="analyze-single-traits"
+          />
           {listed.length === 0 && (
             <p className="text-muted-foreground text-sm">
               {traitsLoading || catalog.isLoading
@@ -228,19 +270,52 @@ export function SingleTrait({
           genotypes and sites.
         </p>
       ) : (
-        <TraitCharts
-          key={`${traitId}|${scopeKey}`}
-          traitId={traitId}
-          traitName={selected.trait_name}
-          traitUnits={selected.trait_units ?? undefined}
-          initialChart={(linkedHere && link?.chart) || "date-trend"}
-          initialFilters={{
-            experiment: ctx.experimentName || undefined,
-            season: ctx.seasonName || undefined,
-            site: ctx.siteName || undefined,
-            population: ctx.populationName || undefined,
-          }}
-        />
+        <>
+          {ctx.experimentName && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                className="inline-flex h-8 items-center gap-1 rounded-md border px-3 text-xs"
+                data-testid="analyze-pin-genotypes"
+                title="Keep this trait's genotype curves on Home (My views); they follow new flights"
+                onClick={() => {
+                  const name = selected.trait_name ?? ""
+                  const tab = pinWidget({
+                    instanceId: `widget-${Date.now()}`,
+                    type: "analysis",
+                    title: `Genotype curves · ${traitLabel(name)} · ${[ctx.experimentName, ctx.seasonName, ctx.populationName].filter(Boolean).join(" ")}`,
+                    span: "lg",
+                    config: {
+                      kind: "genotypes",
+                      experiment: ctx.experimentName,
+                      season: ctx.seasonName || null,
+                      site: ctx.siteName || null,
+                      population: ctx.populationName || null,
+                      traits: [name],
+                    },
+                  })
+                  toast.success(`Pinned to Home ("${tab}")`)
+                }}
+              >
+                <Pin className="h-3 w-3" /> Pin genotype curves to My views
+              </button>
+            </div>
+          )}
+          <TraitCharts
+            key={`${traitId}|${scopeKey}`}
+            traitId={traitId}
+            traitName={selected.trait_name}
+            traitUnits={selected.trait_units ?? undefined}
+            seasonWide={dateScopeOf(selected) === "season"}
+            initialChart={(linkedHere && link?.chart) || undefined}
+            initialFilters={{
+              experiment: ctx.experimentName || undefined,
+              season: ctx.seasonName || undefined,
+              site: ctx.siteName || undefined,
+              population: ctx.populationName || undefined,
+            }}
+          />
+        </>
       )}
     </div>
   )

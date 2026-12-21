@@ -49,6 +49,10 @@ FACT_KEYS = {
     "plots_per_bed": "rover: how many plots each bed has",
     "border_plots": "rover: border plots at each end of a bed (usually 1)",
     "model": "inference: the model to run, as the inference skill describes it",
+    "ortho_quality": "drone: the orthomosaic preset (Quick (boundaries + raw frames) | Standard | Plant height | "
+                     "Detailed map | High Quality | Ultra); default Standard",
+    "plot_images_from": "drone: frames (each plot cut from the best raw drone photos: sharpest, needed for counts "
+                        "and thermal) or orthomosaic; default frames when the orthomosaic kept the camera positions",
     "notes": "anything else the agent should know about this run",
 }
 
@@ -269,6 +273,27 @@ def _ortho(run: dict) -> Optional[str]:
     return path[len("gemini/"):] if path.startswith("gemini/") else path
 
 
+ORTHO_CHOICE = ("Preset: Standard (3 cm/px, ~1.5 h for ~1,000 photos on 8 CPUs; ~50 min with a GPU) unless the "
+                "person said otherwise. For counting flowers, pods or other small things, or with a thermal "
+                "camera, Quick (boundaries + raw frames) is enough and ~6x faster (~15-25 min): plot images then "
+                "come from the raw photos, which are far sharper than any orthomosaic. For canopy height use "
+                "Plant height. Record the person's choice with run_facts ortho_quality.")
+FRAMES_WHY = ("plot images from the raw drone photos (each plot's best frames, placed with the orthomosaic's "
+              "camera positions): about 2 mm/px against 3-5 cm in the orthomosaic, so models can count small "
+              "objects, and a thermal camera flown with it gives each plot's canopy temperature. Canopy cover "
+              "and height still come from the orthomosaic (trait extraction).")
+
+
+def _has_cameras(processed: str) -> bool:
+    """Whether an orthomosaic of this date kept its camera positions (odm_shots-*.geojson), which raw-frame
+    plot images need. Every recent run keeps them."""
+    try:
+        files = client().list_page(processed + "odm_shots", limit=5).get("files") or []
+    except Exception:                                   # unreadable: let split_plots say so
+        return True
+    return any("odm_shots" in str(f.get("object_name") or "") for f in files)
+
+
 def _plan(kind: str, step: str, run: dict) -> dict:
     """skill, the call to make, and what must come from the person. Facts
     recorded for the run fill the call; only what is still missing is asked."""
@@ -384,10 +409,15 @@ def _plan(kind: str, step: str, run: dict) -> dict:
             args = {k: scope[k] for k in ("experiment", "location", "population", "date", "platform", "sensor")}
             if not gcp:
                 args["skip_gcps"] = True
+            if facts.get("ortho_quality"):
+                args["reconstruction_quality"] = facts["ortho_quality"]
+            notes = [] if gcp else ["no ground control points were picked: the map is positioned by the drone's "
+                                    "GPS only. Say so to the person."]
+            if not facts.get("ortho_quality"):
+                notes.append(ORTHO_CHOICE)
             return {"skill": "aerial-pipeline", "do": {"tool": "run_orthomosaic", "args": args},
-                    "then": "wait_jobs with the returned job id (an orthomosaic takes 30 min to a few hours)",
-                    "note": None if gcp else "no ground control points were picked: the map is positioned by the "
-                                             "drone's GPS only. Say so to the person."}
+                    "then": "wait_jobs with the returned job id (an orthomosaic takes 15 min to a few hours)",
+                    "note": " ".join(notes)}
         ortho = _ortho(run)
         if step == "plot_boundary_prep":
             args: dict[str, Any] = {"orthomosaic_path": ortho, "design_path": design or "<field design file>",
@@ -401,8 +431,17 @@ def _plan(kind: str, step: str, run: dict) -> dict:
                             (facts.get("first_tier_at"), "which end of the field the design's first tier is at"),
                             (facts.get("first_bed_at"), "which side of the field the first bed is on")))
         if step == "split_orthomosaic":
-            return {"skill": "aerial-pipeline", "do": {"tool": "split_plots", "args": {"path": processed}},
-                    "then": "wait_jobs with the returned job ids (one per orthomosaic)"}
+            source = str(facts.get("plot_images_from") or "").strip().lower()
+            if source not in ("frames", "orthomosaic"):
+                source = "frames" if _has_cameras(processed) else "orthomosaic"
+            why = (FRAMES_WHY if source == "frames" else
+                   "plot images from the orthomosaic" + ("" if facts.get("plot_images_from") else
+                   ": this date's orthomosaic kept no camera positions, so raw frames cannot be picked") + ".")
+            return {"skill": "aerial-pipeline",
+                    "do": {"tool": "split_plots", "args": {"path": processed, "source": source}},
+                    "then": "wait_jobs with the returned job ids",
+                    "note": why + " Tell the person which you used, in one line; run_facts plot_images_from "
+                                  "changes it."}
         if step == "trait_extraction":
             # The full extraction: vegetation fraction and, from the elevation
             # model ODM writes with the orthomosaic, plant height.
@@ -524,7 +563,7 @@ def _row(pr, run: dict, pipelines: dict) -> dict:
         except Exception:
             pass
     if d["steps"].get("inference") in (None, "pending") and d["steps"].get("associate_boundaries", d["steps"].get("split_orthomosaic")) == "completed":
-        row["measurable_now_without_a_model"] = {"green canopy cover": {"tool": "canopy_cover", "args": {"run": _label(d)}}}
+        row["measurable_now_without_a_model"] = {"vegetation fraction": {"tool": "vegetation_fraction", "args": {"run": _label(d)}}}
     busy = [k for k in order if d["steps"][k] == "running"]
     failed = [k for k in order if d["steps"][k] == "failed"]
     if busy:
@@ -558,7 +597,10 @@ def _row(pr, run: dict, pipelines: dict) -> dict:
     facts = facts_of(run["id"])
     if facts:
         row["known_facts"] = facts
-    row["open_in_app"] = d["open_in_app"]
+    from .links import run_page
+
+    key = d["current_step"] or next((k for k, v in d["steps"].items() if v == "failed"), None)
+    row["open_in_app"] = run_page(run, f"{_label(d)}: {STEP_TITLE.get(key, 'run')}" if key else _label(d), key)
     return {k: v for k, v in row.items() if v is not None}
 
 
@@ -639,10 +681,27 @@ def continue_run(args: dict) -> dict:
     deadline = time.time() + min(int(args.get("timeout_s") or 900), 3300)
     did: list[dict] = []
     images: list[str] = []
+    notes: list[str] = []               # what the calls made should be told to the person (one line each)
+
+    here: dict = {}                     # the run and step key the loop is on, for the page link
 
     def stop(state: str, **more: Any) -> dict:
+        if notes:
+            told = str(more.get("tell_the_person") or "").strip()
+            more["tell_the_person"] = " ".join(notes + ([told] if told else []))
+        page = None
+        if here.get("run") is not None and state != "still running":
+            from .links import run_page
+
+            key = here.get("step")
+            page = run_page(here["run"], f"{label}: {STEP_TITLE.get(key, 'run')}" if key else label, key)
+            if state in ("needs the person", "failed", "earlier date first"):
+                # Models pass a ready sentence on; a bare field they often drop.
+                told = str(more.get("tell_the_person") or "").strip()
+                more["tell_the_person"] = (told + " " if told else "") + f"The page for this step: {page['markdown']}"
         return {"result": {"run": label, "did": did or None, "state": state,
-                           **{k: v for k, v in more.items() if v is not None}}, "images": images}
+                           **{k: v for k, v in more.items() if v is not None},
+                           **({"open_in_app": page} if page else {})}, "images": images}
 
     label = ""
     for _ in range(8):
@@ -656,8 +715,25 @@ def continue_run(args: dict) -> dict:
             from .app_tools import _model_spec
 
             save_facts(run["id"], {"model": _model_spec(args["model"], None)})
+        chosen = {k: args[k] for k in ("ortho_quality", "plot_images_from") if args.get(k)}
+        if chosen and not did:
+            save_facts(run["id"], chosen)
         d = pr.describe(run, pipelines)
         label = _label(d)
+        from . import batch_tools
+
+        if batch_tools.open_steps(run):
+            # In a "Run across dates" batch (from the app or batch_queue): the batch decides what
+            # starts next, so this run is carried on through it, never beside it.
+            did += [{"batch": x} for x in batch_tools.work(pr, [run])]
+            going = [x for x in run.get("batchQueue") or [] if x.get("status") in ("waiting", "started")]
+            done = [x for x in run.get("batchQueue") or [] if x.get("status") in ("done", "failed")]
+            say = (f"{label} is in a Run across dates batch: " +
+                   ", ".join(f"{batch_tools.STEP_TITLE.get(x['step'], x['step'])} {x['status']}"
+                             for x in done + going) + ".")
+            return stop("in a Run across dates batch", tell_the_person=say,
+                        next="call continue_run (or continue_runs for several dates) again later; the batch starts "
+                             "each step when the one before it has finished")
         kind, order = d["pipeline"], (GROUND_STEPS if d["pipeline"] == "ground" else AERIAL_STEPS)
         busy = [k for k in order if d["steps"][k] == "running"]
         failed = [k for k in order if d["steps"][k] == "failed"]
@@ -684,14 +760,17 @@ def continue_run(args: dict) -> dict:
                             next="call continue_run again later; nothing else is needed from you now")
             did.append({"waited_for": "Extraction (rover log to images)", "jobs": wait["counts"]})
             continue
+        here["run"] = run
         if failed:
+            here["step"] = failed[0]
             ids = (run["steps"][failed[0]].get("jobIds") or [])[-1:]
             return stop("failed", step=STEP_TITLE[failed[0]], error=run["steps"][failed[0]].get("error"),
                         job_id=ids[0] if ids else None,
                         next="read job_detail and the step's skill; fix the cause, then run that step again by hand")
         step = d["current_step"]
+        here["step"] = step
         if step is None:
-            return stop("all steps done", open_in_app=d["open_in_app"])
+            return stop("all steps done")
         design = str(facts_of(run["id"]).get("design_path") or "").strip().lower()
         if kind == "ground" and step == "plot_boundary_prep" and design in ("stand-in", "stand in", "standin", "placeholder"):
             # No field design yet: make the placeholder one here, so the model has nothing to carry.
@@ -730,7 +809,7 @@ def continue_run(args: dict) -> dict:
                             "<fact>": "<what the person said>"}}},
                         facts_you_can_record=[k for k in FACT_KEYS if k != "notes"],
                         no_design_yet=('record design_path = "stand-in"' if kind == "ground" and step != "inference" else None),
-                        needs_no_model=({"green canopy cover of the plots": {"tool": "canopy_cover", "args": {"run": label}}}
+                        needs_no_model=({"vegetation fraction of the plots": {"tool": "vegetation_fraction", "args": {"run": label}}}
                                         if step == "inference" else None),
                         if_the_person_already_said_it="look at their last message first: if it answers any of these (for "
                                                       "example \"there is no design, make one up\"), record that with "
@@ -766,6 +845,16 @@ def continue_run(args: dict) -> dict:
         brief = {k: result[k] for k in ("id", "job_id", "status", "plots", "workers", "output", "assumed", "warnings")
                  if isinstance(result, dict) and k in result}
         did.append({"step": STEP_TITLE[step], "called": tool, "result": brief or str(result)[:300]})
+        if tool == "run_orthomosaic":
+            q = targs.get("reconstruction_quality") or "Standard"
+            notes.append(f"Orthomosaic started with the {q} preset."
+                         + ("" if targs.get("reconstruction_quality") else
+                            " (For counting small things or with a thermal camera, Quick (boundaries + raw frames) "
+                            "is ~6x faster; for canopy height, Plant height.)"))
+        if tool == "split_plots":
+            notes.append("Plot images are cut from the raw drone photos (about 2 mm per pixel, sharp enough to count "
+                         "flowers and pods); canopy cover and height still come from the orthomosaic."
+                         if targs.get("source") == "frames" else "Plot images are cut from the orthomosaic.")
         if tool == "plots_from_images":
             did[-1]["result"] = {k: result.get(k) for k in ("photos", "plots_in_design", "paired", "filed", "pairing_rule",
                                                             "first", "last", "problems") if result.get(k) is not None}
@@ -797,11 +886,65 @@ def continue_run(args: dict) -> dict:
                         ask_person=["nothing is required: tell them the result. If they know how many plots a bed has "
                                     "and it differs from what was found, record it with run_facts and mark again"],
                         then="continue_run again to go on (stitching, or plot images from single frames)")
-        if tool in ("canopy_cover", "extract_traits"):
-            pr.set_step(run, "trait_extraction", "completed" if tool == "canopy_cover" else "running")
+        if tool in ("vegetation_fraction", "extract_traits"):
+            pr.set_step(run, "trait_extraction", "completed" if tool == "vegetation_fraction" else "running")
         if time.time() > deadline:
             return stop("paused", next="call continue_run again")
     return stop("paused", next="call continue_run again")
+
+
+def continue_runs(args: dict) -> dict:
+    """continue_run on every run the words pick (several dates of a field), earliest first,
+    each briefly: due steps are started on all of them, and the answer says where each stands."""
+    from .process_runs import ProcessRuns
+
+    pr = ProcessRuns(client())
+    runs, pipelines = _state(pr)
+    found = _match(runs, str(args.get("runs") or ""))
+    if not found:
+        raise ValueError("no run matches; process_runs lists them")
+    found.sort(key=lambda r: str((r.get("uploadScope") or {}).get("date") or ""))
+    cap = int(args.get("limit") or 20)
+    if len(found) > cap:
+        raise ValueError(f"the words pick {len(found)} runs (more than {cap}); name the site, crop and platform, "
+                         "or give limit")
+    # A "Run across dates" batch on these dates (queued in the app or by the agent) is carried
+    # on first; dates it still has steps for follow the batch, not continue_run.
+    from . import batch_tools
+
+    batch_did = batch_tools.work(pr, found)
+    rows = []
+    for r in found:
+        if batch_tools.open_steps(r):
+            q = r.get("batchQueue") or []
+            going = [x for x in q if x.get("status") in ("waiting", "started")]
+            rows.append({"run": _label(pr.describe(r, pipelines)), "state": "in a Run across dates batch",
+                         "step": ", ".join(f"{batch_tools.STEP_TITLE.get(x['step'], x['step'])} {x['status']}"
+                                           for x in going)})
+            continue
+        one = {"run": r["id"], "timeout_s": int(args.get("timeout_s") or 30)}
+        try:
+            res = continue_run(one)["result"]
+        except Exception as e:          # one date's problem must not stop the others
+            res = {"run": _label(pr.describe(r, pipelines)), "state": "error", "error": str(e)[:300]}
+        rows.append({k: res.get(k) for k in ("run", "state", "step", "error", "ask_person", "earlier_run", "open_in_app")
+                     if res.get(k) is not None})
+    def line(x: dict) -> str:
+        bit = f"- {x['run']}: {x['state']}" + (f" ({x['step']})" if x.get("step") else "")
+        if x.get("earlier_run"):
+            bit += f", waits for {x['earlier_run']}"
+        if x["state"] in ("needs the person", "failed", "error") and x.get("open_in_app"):
+            bit += f" → {x['open_in_app']['markdown']}"
+        return bit
+    person = [x for x in rows if x["state"] in ("needs the person", "failed", "error")]
+    return {"result": {"runs": rows, "batch": batch_did or None,
+                       "tell_the_person": "Where each date stands:\n" + "\n".join(line(x) for x in rows),
+                       "needs_the_person": [x["open_in_app"]["markdown"] for x in person if x.get("open_in_app")] or None,
+                       "next": ("reply with tell_the_person as it is (one line per date), then ask for what the "
+                                "first run that needs the person needs; call continue_runs again later for runs still "
+                                "running"),
+                       "same_in_the_app": "Process → the experiment's pipeline → Run across dates (the same "
+                                          "queue: batch_queue reads and adds to it)"}}
 
 
 _run_arg = {**_str, "description": "words that pick one run: its site and date as the person said them, or the "
@@ -810,13 +953,26 @@ _tool(next_step, "What to do next for a pipeline run: the step, its skill, and t
       "arguments filled in. Call this whenever you are unsure what comes next. run: words that pick one run, "
       "its site and date as the person said them (default: the most recent runs).",
       {"run": _str}, [], track=False, group="status")
+_tool(continue_runs, "Carry several runs forward at once, such as every date of a field: continue_run on each, "
+      "earliest date first, briefly, so due steps start on all of them. Returns each run's state, what needs the "
+      "person (with links to the page), and what is still running. Call it again later to go on.",
+      {"runs": {**_str, "description": "words picking the runs: site, crop and platform as the person said them "
+                                       "(e.g. 'Davis cowpea drone')"},
+       "timeout_s": {**_int, "description": "seconds to wait on each run's jobs (default 30)"},
+       "limit": {**_int, "description": "most runs to take (default 20)"}},
+      ["runs"], track=False, group="status")
 _tool(continue_run, "Carry one pipeline run forward by itself: makes each due call (orthomosaic, plot images, "
-      "stitching, filing plots, canopy cover), waits for its job, goes on to the next step, and stops when the "
+      "stitching, filing plots, vegetation fraction), waits for its job, goes on to the next step, and stops when the "
       "run is finished or something needs the person. Returns what it did and what it needs. Call it again to "
       "resume. Use this instead of making the step calls one by one.",
       {"run": _run_arg, "timeout_s": {**_int, "description": "how long to wait for jobs in this call (default 900)"},
        "fresh_boundaries": {**_bool, "description": "draw this date's plot boundaries on their own, not after the "
                             "earliest date of the field (only when the person asks)"},
+       "ortho_quality": {**_str, "description": "drone orthomosaic preset, from what the person said the flight is for: "
+                         "counting flowers / pods / small things, a thermal camera, or 'fast' -> 'Quick (boundaries + "
+                         "raw frames)'; canopy height -> 'Plant height'; otherwise leave out (Standard)"},
+       "plot_images_from": {**_str, "description": "'frames' (raw drone photos, default when possible) or "
+                            "'orthomosaic', only if the person asked"},
        "boundaries_confirmed": {**_bool, "description": "true only after the person approved what continue_run last "
                                                          "showed them: the plot-boundary overlay, or the pairing of "
                                                          "photos with plots"},

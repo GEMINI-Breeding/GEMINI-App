@@ -45,7 +45,7 @@ DEFAULTS = {"base_url": "http://127.0.0.1:8000/v1", "model": "gemma4", "api_key"
 # Always available: orientation, progress, and the things every stage needs.
 CORE_TOOLS = ("next_step", "continue_run", "run_facts", "read_skill", "status", "process_runs", "processes", "start_process", "stop_process",
               "hpc", "jobs", "job_detail", "wait_jobs", "cancel_job", "tasks", "wait_task", "browse", "datasets",
-              "entities", "inference_stats", "stitch_stats", "canopy_cover", "traits_available", "analyze",
+              "entities", "inference_stats", "stitch_stats", "vegetation_fraction", "traits_available", "analyze",
               "genotype_studies", "gwas", "gwas_result", "cluster_rules", "field_layout", "cluster_folder")
 _SKILL_TOOLS: dict[str, list[str]] = {}
 
@@ -175,7 +175,10 @@ def system_prompt(cfg: dict, names: list[str], context: dict) -> str:
         "7. Some calls stop and ask the person first (deleting data, starting or ending the cluster session). "
         "Say plainly what will happen and why before you make such a call.\n"
         "8. If something fails, report the exact error and what you tried. Never claim success you did not verify.\n"
-        "9. When the task is done or you need the person's decision, answer in plain text, briefly.",
+        "9. When the task is done or you need the person's decision, answer in plain text, briefly.\n"
+        "10. When the person has to look at or do something in the app, give them the page: a tool result's "
+        "`open_in_app` (or `open`) carries a `markdown` link such as [Plot boundaries](/process/…); copy it "
+        "into your reply as it is. Never make up a link.",
     ]
     if cfg["tool_mode"] == "text":
         parts.append(
@@ -983,7 +986,9 @@ class Run:
 def _print_event(e: dict) -> None:
     k = e["kind"]
     if k == "assistant":
-        print(f"\n{e['text']}\n")
+        from .links import for_terminal
+
+        print(f"\n{for_terminal(e['text'])}\n")
     elif k == "tool":
         args = json.dumps(e.get("args") or {})
         print(f"  > {e['tool']}({args[:160]})  {e.get('seconds', '')}s")

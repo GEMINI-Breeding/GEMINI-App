@@ -67,7 +67,7 @@ const STEP_HINTS: Record<BatchStep, string> = {
   quick_ortho:
     "A fast, low-resolution orthomosaic per flight, only to place the raw frames (camera positions) for raw-frame plot images. Not used for traits.",
   plot_images:
-    "One image per plot, for inference and the plot viewer. Treatments flown apart: each plot from the orthomosaic that covers it.",
+    "One image per plot, for inference and the plot viewer. Raw frames are far sharper than the map and give a thermal camera's plot images; the orthomosaic gives one even view of the field.",
   trait_extraction:
     "Vegetation fraction, and canopy height where there is an elevation model, at ExG 0.10 with the active plot boundaries.",
   inference:
@@ -162,7 +162,9 @@ export function BatchRunDialog({
     () => new Set(["plot_images", "trait_extraction", "inference"]),
   )
   const [plotSource, setPlotSource] = useState<"ortho" | "frames">(
-    (params.batch_plot_source as "ortho" | "frames") ?? "ortho",
+    // Raw frames by default: sharper than any orthomosaic (counts) and the only source
+    // of thermal plot images; the agent's continue_run makes the same choice.
+    (params.batch_plot_source as "ortho" | "frames") ?? "frames",
   )
   const [rerun, setRerun] = useState(false)
   const [sources, setSources] = useState<ImageSource[]>(() => {
@@ -266,7 +268,21 @@ export function BatchRunDialog({
   useEffect(() => {
     if (!open) setBatchId(null)
   }, [open])
-  const mine = batchId ? queue.filter((q) => q.batchId === batchId) : []
+  // The batch just started here, and any batch still going on these dates,
+  // whoever queued it (this app, another window, or the agent).
+  const runIds = new Set(dated.map((r) => r.id))
+  const shown = [
+    ...new Set(
+      queue
+        .filter(
+          (q) =>
+            q.batchId === batchId ||
+            (runIds.has(q.runId) &&
+              (q.status === "waiting" || q.status === "started")),
+        )
+        .map((q) => q.batchId),
+    ),
+  ].map((id) => queue.filter((q) => q.batchId === id))
   const [starting, setStarting] = useState(false)
 
   const start = async () => {
@@ -309,6 +325,7 @@ export function BatchRunDialog({
         status: "waiting",
         jobIds: [],
         createdAt: now,
+        by: "app",
       })
     }
     writeQueue([...readQueue(), ...queued])
@@ -582,14 +599,20 @@ export function BatchRunDialog({
           </p>
         )}
 
-        {mine.length > 0 && (
+        {shown.map((mine) => (
           <div
+            key={mine[0].batchId}
             className="rounded-md border p-2 text-xs"
             data-testid="batch-progress"
           >
             <p className="mb-1 font-medium">
-              This batch: {mine.filter((q) => q.status === "done").length} done
-              · {mine.filter((q) => q.status === "started").length} running ·{" "}
+              {mine[0].batchId === batchId
+                ? "This batch"
+                : mine[0].by === "agent"
+                  ? "Queued by the agent"
+                  : "Queued earlier"}
+              : {mine.filter((q) => q.status === "done").length} done ·{" "}
+              {mine.filter((q) => q.status === "started").length} running ·{" "}
               {mine.filter((q) => q.status === "waiting").length} waiting ·{" "}
               {mine.filter((q) => q.status === "failed").length} failed
             </p>
@@ -603,11 +626,12 @@ export function BatchRunDialog({
                 ))}
             </ul>
             <p className="text-muted-foreground mt-1">
-              Waiting steps start as their inputs finish, while the app is open.
-              Jobs show in the panel at the bottom.
+              Waiting steps start as their inputs finish: while the app is open,
+              or when the agent carries these runs on. Jobs show in the panel at
+              the bottom.
             </p>
           </div>
-        )}
+        ))}
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>

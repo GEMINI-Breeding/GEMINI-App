@@ -11,7 +11,7 @@ description: Turn a folder of plot photos that have no GPS and no orthomosaic (h
 2. `continue_run` with `run` naming the upload. It asks for the field design. If the person has said there is none, record `design_path` = `stand-in` with `run_facts` (a made-up design with one plot per photo is then made: tell the person it is made up) and call `continue_run` again.
 3. `continue_run` then shows the pairing: which photo would become which plot and genotype, and the rule used. Nothing is filed yet. Tell the person the rule and the first and last pairs, ask whether it is right, and stop.
 4. When the person says the pairing is right: `continue_run` with `run` and `"boundaries_confirmed": true`. It files the plot images.
-5. Measure: `canopy_cover` with `run`, or `continue_run` with `run` and `model` for a detector. Report per-plot numbers, and the pairing rule they rest on.
+5. Measure: `vegetation_fraction` with `run`, or `continue_run` with `run` and `model` for a detector. Report per-plot numbers, and the pairing rule they rest on.
 
 ## Why the person must confirm
 

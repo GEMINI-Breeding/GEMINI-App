@@ -49,7 +49,18 @@ export interface TraitDialogState {
   demPath: string | null
   /** Thermal ortho in °C for canopy temperature; null = skip temperature. */
   thermalPath: string | null
+  /** Canopy height percentile; 95 when unset. */
+  heightPercentile?: number
+  /** Canopy temperature statistic: mean (unset), median or a percentile. */
+  tempStat?: string
 }
+
+const TEMP_STATS: { value: string; label: string }[] = [
+  { value: "mean", label: "Mean of plant pixels" },
+  { value: "median", label: "Median of plant pixels" },
+  { value: "25p", label: "25th percentile (leaves out warm edges)" },
+  { value: "10p", label: "10th percentile (coolest leaves)" },
+]
 
 export interface TraitDialogProps {
   open: boolean
@@ -219,6 +230,34 @@ export function TraitExtractionDialog({
               onChange={(demPath) => onChange({ ...state, demPath })}
             />
           )}
+          {(multi || state.demPath) && (
+            <div className="flex items-center gap-2 text-sm">
+              <Label htmlFor="trait-height-pct" className="text-sm">
+                Canopy height percentile
+              </Label>
+              <input
+                id="trait-height-pct"
+                data-testid="trait-height-percentile"
+                type="number"
+                min={50}
+                max={99}
+                step={1}
+                value={state.heightPercentile ?? 95}
+                onChange={(e) => {
+                  const v = Math.round(Number(e.target.value))
+                  if (v >= 1 && v <= 99)
+                    onChange({ ...state, heightPercentile: v })
+                }}
+                className="h-8 w-16 rounded-md border bg-background px-2 text-sm"
+              />
+              <span
+                className="text-muted-foreground text-xs"
+                title="Canopy top as this percentile of the plant pixels' heights, minus the ground. 95 ignores the tallest 5% (stray leaves, noise); 50 gives the median plant height."
+              >
+                95 = top of the canopy; 50 = median height
+              </span>
+            </div>
+          )}
 
           <RasterPicker
             id="trait-thermal"
@@ -229,6 +268,29 @@ export function TraitExtractionDialog({
             onChange={(thermalPath) => onChange({ ...state, thermalPath })}
             hint="Pixel values must be temperatures in °C. Orthos stitched from 8-bit palette previews are not."
           />
+          {state.thermalPath && (
+            <div className="flex items-center gap-2 text-sm">
+              <Label htmlFor="trait-temp-stat" className="text-sm">
+                Canopy temperature as
+              </Label>
+              <select
+                id="trait-temp-stat"
+                data-testid="trait-temp-stat"
+                value={state.tempStat ?? "mean"}
+                onChange={(e) =>
+                  onChange({ ...state, tempStat: e.target.value })
+                }
+                className="h-8 rounded-md border bg-background px-2 text-sm"
+                title="Each choice is saved as its own trait, so earlier results stay."
+              >
+                {TEMP_STATS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">

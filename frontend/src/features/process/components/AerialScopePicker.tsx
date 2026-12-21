@@ -35,8 +35,18 @@ import { useAvailableScopeOptions } from "@/features/process/hooks/useAvailableS
 import { useScopeCombos } from "@/features/process/hooks/useScopeCombos"
 import type { AerialScope } from "@/features/process/lib/paths"
 import { yearFromDate } from "@/features/process/lib/paths"
-import { useProcessScope } from "@/features/process/lib/processScope"
+import {
+  setWholeScope,
+  useProcessScope,
+} from "@/features/process/lib/processScope"
 import { narrowOptions, scopeChoices } from "@/features/process/lib/scopeCombos"
+import {
+  experimentFor,
+  experimentLabel,
+  isHiddenScope,
+  isMergedAway,
+  mergePartner,
+} from "@/lib/experimentAlias"
 
 export type AerialScopeFields = {
   date: string
@@ -165,8 +175,26 @@ export function ProcessScopeSelectors({
   const stillLoadingExperiments = loadingAll
 
   // The API lists what this person may see (public experiments, and private
-  // ones they belong to): no second filter here.
-  const visible = useMemo(() => all ?? [], [all])
+  // ones they belong to). An experiment merged into another in the app
+  // (lib/experimentAlias) is listed under that one.
+  const visible = useMemo(
+    () => (all ?? []).filter((e) => !isMergedAway(e.experiment_name)),
+    [all],
+  )
+  const idOfName = (n: string | null) =>
+    n ? (all ?? []).find((e) => e.experiment_name === n)?.id : undefined
+  const experimentName =
+    (all ?? []).find((e) => String(e.id) === experimentId)?.experiment_name ??
+    null
+  // The other half of a merged pair: its seasons, sites and populations are
+  // listed too, and picking them moves the scope to it.
+  const partnerName = mergePartner(experimentName)
+  const partnerRaw = idOfName(partnerName)
+  const partnerId = partnerRaw != null ? String(partnerRaw) : null
+  const merged = Boolean(partnerId)
+  const { data: pSeasons = [] } = useExperimentSeasons(partnerId)
+  const { data: pSites = [] } = useExperimentSites(partnerId)
+  const { data: pPopulations = [] } = useExperimentPopulations(partnerId)
 
   // Auto-select the first visible experiment if none is set, mirroring the
   // deleted sidebar ExperimentSelector. Also re-fire if the stored
@@ -174,68 +202,158 @@ export function ProcessScopeSelectors({
   useEffect(() => {
     if (visible.length === 0) return
     const match = experimentId
-      ? visible.find((e) => String(e.id) === experimentId)
+      ? (all ?? []).find((e) => String(e.id) === experimentId)
       : null
     if (!match && visible[0].id != null) {
       setExperimentId(String(visible[0].id))
     }
-  }, [experimentId, visible, setExperimentId])
+  }, [experimentId, visible, all, setExperimentId])
 
-  const allSeasonOptions = (seasons ?? [])
-    .filter((s) => s.id != null)
-    .map((s) => ({ id: String(s.id), name: s.season_name ?? "(unnamed)" }))
-  const allSiteOptions = (sites ?? [])
-    .filter((s) => s.id != null)
-    .map((s) => ({ id: String(s.id), name: s.site_name ?? "(unnamed)" }))
-  const allPopulationOptions = (populations ?? [])
-    .filter((p) => p.id != null)
-    .map((p) => ({ id: String(p.id), name: p.population_name ?? "(unnamed)" }))
+  type Opt = { id: string; name: string }
+  const opts = <T,>(
+    list: T[],
+    id: (x: T) => unknown,
+    name: (x: T) => string | null | undefined,
+  ): Opt[] =>
+    list
+      .filter((x) => id(x) != null)
+      .map((x) => ({ id: String(id(x)), name: name(x) ?? "(unnamed)" }))
+  const own = {
+    seasons: opts(
+      seasons ?? [],
+      (s) => s.id,
+      (s) => s.season_name,
+    ),
+    sites: opts(
+      sites ?? [],
+      (s) => s.id,
+      (s) => s.site_name,
+    ),
+    populations: opts(
+      populations ?? [],
+      (p) => p.id,
+      (p) => p.population_name,
+    ),
+  }
+  const other = {
+    seasons: opts(
+      pSeasons,
+      (s) => s.id,
+      (s) => s.season_name,
+    ),
+    sites: opts(
+      pSites,
+      (s) => s.id,
+      (s) => s.site_name,
+    ),
+    populations: opts(
+      pPopulations,
+      (p) => p.id,
+      (p) => p.population_name,
+    ),
+  }
+  const nameOf = (list: Opt[], id: string | null) =>
+    list.find((o) => o.id === id)?.name ?? null
+  const picked = {
+    season: nameOf(own.seasons, seasonId),
+    site: nameOf(own.sites, siteId),
+    population: nameOf(own.populations, populationId),
+  }
+  // A merged pair lists both experiments' names, keyed by name ("n:…").
+  const byName = (a: Opt[], b: Opt[]): Opt[] =>
+    [...new Set([...a, ...b].map((o) => o.name))]
+      .sort()
+      .map((n) => ({ id: `n:${n}`, name: n }))
+  const key = (list: Opt[], id: string | null) =>
+    merged ? (nameOf(list, id) ? `n:${nameOf(list, id)}` : null) : id
+  const allSeasonOptions = merged
+    ? byName(own.seasons, other.seasons)
+    : own.seasons
+  const allSiteOptions = merged ? byName(own.sites, other.sites) : own.sites
+  const allPopulationOptions = merged
+    ? byName(own.populations, other.populations)
+    : own.populations
+  const seasonKey = key(own.seasons, seasonId)
+  const siteKey = key(own.sites, siteId)
+  const populationKey = key(own.populations, populationId)
 
-  const experimentName =
-    visible.find((e) => String(e.id) === experimentId)?.experiment_name ?? null
-  const combos = useScopeCombos(
+  const ownCombos = useScopeCombos(
     onlyWithData ? experimentId : null,
     onlyWithData ? experimentName : null,
   )
-  const nameOf = (list: { id: string; name: string }[], id: string | null) =>
-    list.find((o) => o.id === id)?.name ?? null
-  const choices = scopeChoices(combos, {
-    season: nameOf(allSeasonOptions, seasonId),
-    site: nameOf(allSiteOptions, siteId),
-    population: nameOf(allPopulationOptions, populationId),
-  })
+  const otherCombos = useScopeCombos(
+    onlyWithData && merged ? partnerId : null,
+    onlyWithData && merged ? partnerName : null,
+  )
+  const combos = merged
+    ? [
+        ...ownCombos.map((c) => ({ ...c, e: experimentName })),
+        ...otherCombos.map((c) => ({ ...c, e: partnerName })),
+      ].filter((c) => !isHiddenScope(c.e, c.season, c.site))
+    : ownCombos
+  const choices = scopeChoices(combos, picked)
   const seasonOptions = narrowOptions(
     allSeasonOptions,
     choices.seasons,
-    seasonId,
+    seasonKey,
   )
-  const siteOptions = narrowOptions(allSiteOptions, choices.sites, siteId)
+  const siteOptions = narrowOptions(allSiteOptions, choices.sites, siteKey)
   const populationOptions = narrowOptions(
     allPopulationOptions,
     choices.populations,
-    populationId,
+    populationKey,
   )
+
+  // Picking in a merged pair: the experiment holding (season, site) takes
+  // the scope, each level found again by name in its lists.
+  const choose = (
+    level: "season" | "site" | "population",
+    value: string | null,
+  ) => {
+    if (!merged) {
+      if (level === "season") setSeasonId(value)
+      else if (level === "site") setSiteId(value)
+      else setPopulationId(value)
+      return
+    }
+    const next = { ...picked, [level]: value ? value.slice(2) : null }
+    const target = experimentFor(
+      experimentLabel(experimentName),
+      next.season,
+      next.site,
+    )
+    const lists = target === experimentName ? own : other
+    const idIn = (list: Opt[], n: string | null) =>
+      list.find((o) => o.name === n)?.id ?? null
+    const tid = idOfName(target)
+    setWholeScope({
+      experimentId: tid != null ? String(tid) : experimentId,
+      seasonId: idIn(lists.seasons, next.season),
+      siteId: idIn(lists.sites, next.site),
+      populationId: idIn(lists.populations, next.population),
+    })
+  }
 
   // Auto-pick the only child option to save the user a click.
   useEffect(() => {
     if (!seasonId && seasonOptions.length === 1) {
-      setSeasonId(seasonOptions[0].id)
+      choose("season", seasonOptions[0].id)
     }
-  }, [seasonId, seasonOptions, setSeasonId])
+  })
   useEffect(() => {
     if (!siteId && siteOptions.length === 1) {
-      setSiteId(siteOptions[0].id)
+      choose("site", siteOptions[0].id)
     }
-  }, [siteId, siteOptions, setSiteId])
+  })
   useEffect(() => {
     if (
       !allowAllPopulations &&
       !populationId &&
       populationOptions.length === 1
     ) {
-      setPopulationId(populationOptions[0].id)
+      choose("population", populationOptions[0].id)
     }
-  }, [allowAllPopulations, populationId, populationOptions, setPopulationId])
+  })
 
   return (
     // Every SelectTrigger below carries `w-full min-w-0`. The shared
@@ -264,8 +382,15 @@ export function ProcessScopeSelectors({
           </p>
         ) : (
           <Select
-            value={experimentId ?? undefined}
-            onValueChange={(v) => setExperimentId(v || null)}
+            value={
+              (isMergedAway(experimentName) ? partnerId : experimentId) ??
+              undefined
+            }
+            onValueChange={(v) =>
+              v !== experimentId &&
+              !(isMergedAway(experimentName) && v === partnerId) &&
+              setExperimentId(v || null)
+            }
           >
             <SelectTrigger
               id="process-experiment"
@@ -277,7 +402,7 @@ export function ProcessScopeSelectors({
             <SelectContent>
               {visible.map((e) => (
                 <SelectItem key={String(e.id)} value={String(e.id)}>
-                  {e.experiment_name}
+                  {experimentLabel(e.experiment_name)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -289,8 +414,8 @@ export function ProcessScopeSelectors({
           Season
         </Label>
         <Select
-          value={seasonId ?? undefined}
-          onValueChange={(v) => setSeasonId(v || null)}
+          value={seasonKey ?? undefined}
+          onValueChange={(v) => choose("season", v || null)}
           disabled={
             !experimentId || loadingSeasons || seasonOptions.length === 0
           }
@@ -326,8 +451,8 @@ export function ProcessScopeSelectors({
           Site
         </Label>
         <Select
-          value={siteId ?? undefined}
-          onValueChange={(v) => setSiteId(v || null)}
+          value={siteKey ?? undefined}
+          onValueChange={(v) => choose("site", v || null)}
           disabled={!experimentId || loadingSites || siteOptions.length === 0}
         >
           <SelectTrigger
@@ -362,10 +487,10 @@ export function ProcessScopeSelectors({
         </Label>
         <Select
           value={
-            populationId ?? (allowAllPopulations ? ALL_POPULATIONS : undefined)
+            populationKey ?? (allowAllPopulations ? ALL_POPULATIONS : undefined)
           }
           onValueChange={(v) =>
-            setPopulationId(v && v !== ALL_POPULATIONS ? v : null)
+            choose("population", v && v !== ALL_POPULATIONS ? v : null)
           }
           disabled={
             !experimentId ||

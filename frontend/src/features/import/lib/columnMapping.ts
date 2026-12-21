@@ -85,6 +85,7 @@ export function seedSheetConfig(
     lineNameColumn: copyIfPresent(prev.lineNameColumn),
     aliasColumn: copyIfPresent(prev.aliasColumn),
     collectionDateMode: prev.collectionDateMode,
+    snapToFlight: prev.snapToFlight,
     collectionDate: prev.collectionDate,
     collectionDateColumn: copyIfPresent(prev.collectionDateColumn),
     seasonMode: prev.seasonMode,

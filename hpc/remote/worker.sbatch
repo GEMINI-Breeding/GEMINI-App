@@ -60,9 +60,16 @@ if [ "$W" = odm ]; then
   # refuses POSIX semaphores unless /dev/shm is a real tmpfs, and without
   # them OpenSfM silently runs single-process and dies an hour in with
   # queue.Full ("strange values in the reconstruction").
-  apptainer exec --cleanenv --no-home --writable-tmpfs --pwd /var/www --ipc \
+  # With a GPU (and its image pulled: gemi-hpc pull nodeodm-gpu), NodeODM's GPU build:
+  # feature extraction and dense matching on CUDA. Otherwise the CPU build.
+  ODM_SIF=$IMAGES/nodeodm.sif ODM_NV=()
+  if [ "${GEMI_GPUS:-0}" -gt 0 ] && [ -s "$IMAGES/nodeodm-gpu.sif" ]; then
+    ODM_SIF=$IMAGES/nodeodm-gpu.sif ODM_NV=(--nv)
+  fi
+  log "nodeodm image: $(basename "$ODM_SIF")"
+  apptainer exec --cleanenv --no-home --writable-tmpfs --pwd /var/www --ipc "${ODM_NV[@]}" \
     -B "$WTMP/odm/data:/var/www/data" -B "$WTMP/odm/tmp:/var/www/tmp" -B "$WTMP/odm/config.json:/gemi-odm.json:ro" \
-    "$IMAGES/nodeodm.sif" /usr/bin/node /var/www/index.js --port "$ODM_PORT" --config /gemi-odm.json \
+    "$ODM_SIF" /usr/bin/node /var/www/index.js --port "$ODM_PORT" --config /gemi-odm.json \
     >"$LOGS/nodeodm-$SLURM_JOB_ID.log" 2>&1 &
   ODM_PID=$!
   wait_for 180 "nodeodm" curl -sf "http://127.0.0.1:$ODM_PORT/info" || { tail -20 "$LOGS/nodeodm-$SLURM_JOB_ID.log"; exit 1; }

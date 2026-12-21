@@ -86,6 +86,12 @@ saved markings mark Plot Marking done, each submitted job shows as its
 step running with live progress. Tool results carry a `process_tab` entry
 with the run and the page to open (`open_in_app`).
 
+`open_in_app` has the page as an in-app path (Markdown link, for the app's
+own agent panel), as `url` under the web UI (http://localhost:3333/…), and
+as `desktop_url` (gemi://…), which opens the page in the desktop app. Outside
+the app (a terminal, another assistant), give `desktop_url` when the person
+uses the desktop app, `url` when they use the web UI in a browser.
+
 - `process_runs` lists the runs and every step's state. Use it to see where
   a pipeline stands and what the next step is, and to tell the person which
   page to open.

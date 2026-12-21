@@ -34,7 +34,13 @@ import {
 } from "@/features/process/components/AerialScopePicker"
 import { processedPopulationPrefix } from "@/features/process/lib/paths"
 import { traitLabel } from "@/lib/traitName"
+import {
+  oneModelPerTrait,
+  shortTraitLabel,
+  useTraitSources,
+} from "@/lib/traitSources"
 import { PlotImageDialog } from "../components/PlotImageDialog"
+import { TraitGroups } from "../components/TraitGroups"
 import { usePlotImageListing } from "../hooks/usePlotImageListing"
 import { useScopeReference } from "../hooks/useScopeReference"
 import { useScopeTraits } from "../hooks/useScopeTraits"
@@ -103,7 +109,10 @@ export function AnalyzeTable() {
   const [showAllTraits, setShowAllTraits] = useState(false)
   const measuredHere = allTraits.filter((t) => scopeTraits.dates.has(t))
   const filtering = !showAllTraits && measuredHere.length > 0
-  const traits = filtering ? measuredHere : allTraits
+  const sourceChoice = useTraitSources()
+  const traitsAll = filtering ? measuredHere : allTraits
+  // One model per trait (the picked one), not every model's copy.
+  const traits = oneModelPerTrait(traitsAll, sourceChoice, scopeTraits.dates)
 
   // Unchecked traits, so "all" is the default and new traits appear
   // selected without any bookkeeping.
@@ -306,15 +315,23 @@ export function AnalyzeTable() {
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-              {traits.map((t, i) => (
+            <TraitGroups
+              names={traits}
+              modelNames={traitsAll}
+              dates={scopeTraits.dates}
+              isOn={(t) => !excluded.has(t)}
+              setOn={(ts, on) => {
+                const next = new Set(excluded)
+                for (const t of ts) on ? next.delete(t) : next.add(t)
+                setExcluded(next)
+              }}
+              render={(t) => (
                 <label
-                  key={t}
-                  htmlFor={`analyze-table-trait-cb-${i}`}
+                  htmlFor={`analyze-table-trait-cb-${t}`}
                   className="flex cursor-pointer items-center gap-1.5 text-sm"
                 >
                   <Checkbox
-                    id={`analyze-table-trait-cb-${i}`}
+                    id={`analyze-table-trait-cb-${t}`}
                     checked={!excluded.has(t)}
                     onCheckedChange={(c) => {
                       const next = new Set(excluded)
@@ -324,10 +341,11 @@ export function AnalyzeTable() {
                     }}
                     data-testid={`analyze-table-trait-${t}`}
                   />
-                  {traitLabel(t)}
+                  {shortTraitLabel(t, traitLabel)}
                 </label>
-              ))}
-            </div>
+              )}
+              testId="analyze-table-traits"
+            />
             {refSources.length > 0 && (
               <label
                 htmlFor="analyze-table-show-ref-cb"
@@ -448,7 +466,7 @@ export function AnalyzeTable() {
                   )}
                   {columns.map((t) =>
                     header(
-                      traitLabel(t),
+                      shortTraitLabel(t, traitLabel),
                       { trait: t },
                       `analyze-table-sort-trait-${t}`,
                     ),

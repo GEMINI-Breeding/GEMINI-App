@@ -72,6 +72,21 @@ describe("plotImagesForDate", () => {
     expect(m.get(2)).toContain("/2024-05-01/")
     expect(m.size).toBe(2)
   })
+  it("uses the raw-frame view when a run has no orthomosaic cuts", () => {
+    const d = `${base}/2024-06-01/D/RGB`
+    const m = plotImagesForDate(
+      [
+        f(`${d}/PlotFrames/Thermal/straightened/plot_1_accession_A.png`),
+        f(`${d}/PlotFrames/crops/plot_1_accession_A_frame1_X.jpg`),
+        f(`${d}/PlotFrames/straightened/plot_1_accession_A.png`),
+        f(`${d}/PlotFrames/straightened/plot_2_accession_B.png`),
+        f(`${d}/PlotImages/plot_2_accession_B.png`),
+      ],
+      "2024-06-01",
+    )
+    expect(m.get(1)).toBe(`${d}/PlotFrames/straightened/plot_1_accession_A.png`)
+    expect(m.get(2)).toBe(`${d}/PlotImages/plot_2_accession_B.png`)
+  })
 })
 
 describe("rowsToFeatureCollection", () => {

@@ -8,7 +8,7 @@
 
 import { useQuery } from "@tanstack/react-query"
 import { EyeOff, Loader2 } from "lucide-react"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import {
   CartesianGrid,
   Line,
@@ -18,19 +18,37 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
+import { TraitsService } from "@/client"
 import type { TraitRecord } from "@/features/analyze/api"
 import { CorrelationHeatmap } from "@/features/analyze/components/CorrelationHeatmap"
+import { GenotypeTrends } from "@/features/analyze/components/GenotypeTrends"
 import { HeritabilityPanel } from "@/features/analyze/components/HeritabilityPanel"
+import { ManovaTable } from "@/features/analyze/components/ManovaTable"
+import { PcaBiplot } from "@/features/analyze/components/PcaBiplot"
 import { SpatialHeatmap } from "@/features/analyze/components/SpatialHeatmap"
 import {
   type CorrelationResponse,
   fetchCorrelation,
   fetchHeritability,
+  fetchManova,
   fetchMatrix,
+  fetchPCA,
   fetchSpatial,
+  type ManovaResponse,
   type MultivariateRequest,
+  type PCAResponse,
 } from "@/features/analyze/lib/multivariate"
+import {
+  ANALYSES_DIR,
+  manovaSummary,
+  pcaSummary,
+  type SavedAnalysis,
+  scopeLine,
+} from "@/features/analyze/lib/savedAnalyses"
+import { fetchTraitRecords as fetchPlotRecords } from "@/features/analyze/lib/traitRecords"
+import { readJson } from "@/features/training/lib/data"
 import { CHART_PRIMARY, chartActiveDot, chartTooltip } from "@/lib/chartTheme"
+import { timeAxis } from "@/lib/timeAxis"
 import { traitLabel } from "@/lib/traitName"
 import { useTraitRecords } from "../hooks/useTraitData"
 import type { AnalysisConfig } from "../types"
@@ -242,13 +260,17 @@ function Trend({
   onHideTrait?: (trait: string) => void
   onUnavailable?: (unavailable: boolean) => void
 }) {
-  const dates = datesOf(records).slice(-12)
   // Only traits measured on two or more dates have a trend to show.
   const hidden = new Set(config.hiddenTraits ?? [])
   const withTrend = (
     config.traits.length ? config.traits : trendTraits(records)
   ).filter((t) => !hidden.has(t))
   const traits = withTrend.slice(0, TREND_MAX)
+  // The dates these traits were measured on: not a date that holds only
+  // other traits (a season-wide sheet stored on its upload day).
+  const dates = datesOf(
+    records.filter((r) => traits.some((t) => r.trait_columns.includes(t))),
+  ).slice(-12)
   const unavailable = withTrend.length === 0
   useEffect(() => {
     onUnavailable?.(unavailable)
@@ -275,7 +297,9 @@ function Trend({
             aggregation_date: d,
           }),
         )
-        const point: Record<string, number | string | null> = { date: d }
+        const point: { date: string; [k: string]: number | string | null } = {
+          date: d,
+        }
         for (const t of traits) {
           const v = m.rows
             .map((r) => r.values[t])
@@ -298,6 +322,7 @@ function Trend({
   if (q.isLoading) return <Waiting />
   if (q.error) return <Failed error={q.error} />
   const data = q.data ?? []
+  const axis = timeAxis(data)
   const change = (t: string) => {
     const vals = data
       .map((p) => p[t])
@@ -318,7 +343,7 @@ function Trend({
               .slice(0, 3)
               .map(
                 (m) =>
-                  `${m.t} ${m.c >= 0 ? "up" : "down"} ${Math.abs(m.c).toFixed(0)}%`,
+                  `${traitLabel(m.t)} ${m.c >= 0 ? "up" : "down"} ${Math.abs(m.c).toFixed(0)}%`,
               )
               .join(", ") +
             "."
@@ -346,12 +371,13 @@ function Trend({
               )}
             </div>
             <ResponsiveContainer width="100%" height={120}>
-              <LineChart data={data}>
+              <LineChart data={axis.data}>
                 <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-                <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+                <XAxis {...axis.props} tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 10 }} width={40} />
                 <Tooltip
                   {...chartTooltip}
+                  labelFormatter={axis.label}
                   formatter={(v) => [
                     typeof v === "number"
                       ? Number(v.toPrecision(3)).toLocaleString()
@@ -428,7 +454,7 @@ function Correlation({
   )
 }
 
-function Heritability({
+function Pca({
   config,
   records,
   onUnavailable,
@@ -436,6 +462,109 @@ function Heritability({
   config: AnalysisConfig
   records: TraitRecord[]
   onUnavailable?: (unavailable: boolean) => void
+}) {
+  const traits = config.traits.length ? config.traits : traitsOf(records)
+  const tooFew = traits.length < 3
+  useEffect(() => {
+    onUnavailable?.(tooFew)
+  }, [tooFew, onUnavailable])
+  const q = useQuery({
+    queryKey: [
+      "dash-pca",
+      config.experiment,
+      config.season,
+      config.site,
+      config.population,
+      traits,
+    ],
+    enabled: !tooFew,
+    staleTime: 60_000,
+    queryFn: () =>
+      fetchPCA(request(config, traits, { collapse_replicates: true })),
+  })
+  if (tooFew) return <Note>A PCA needs three or more traits.</Note>
+  if (q.isLoading) return <Waiting />
+  if (q.error) return <Failed error={q.error} />
+  if (!q.data || q.data.status !== "ok")
+    return <Note>{q.data?.message || "Not enough data yet."}</Note>
+  return (
+    <div>
+      <Note>{pcaSummary(q.data)}</Note>
+      <PcaBiplot response={q.data} />
+    </div>
+  )
+}
+
+/** A saved Multivariate run, as it was (or run again when only its
+ *  settings were saved, as the agent's runs are). */
+function Saved({ config }: { config: AnalysisConfig }) {
+  const q = useQuery({
+    queryKey: ["dash-saved", config.savedId],
+    enabled: Boolean(config.savedId),
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const a = await readJson<SavedAnalysis>(
+        `${ANALYSES_DIR}/${config.savedId}.json`,
+      )
+      if (!a) throw new Error("This saved analysis is no longer there.")
+      if (a.result) return a
+      const req = a.request
+      const result =
+        a.kind === "pca"
+          ? await fetchPCA(req)
+          : a.kind === "manova"
+            ? await fetchManova(req)
+            : await Promise.all([fetchMatrix(req), fetchCorrelation(req)]).then(
+                ([matrix, correlation]) => ({ matrix, correlation }),
+              )
+      return { ...a, result }
+    },
+  })
+  if (!config.savedId) return <Note>Pick a saved analysis.</Note>
+  if (q.isLoading) return <Waiting />
+  if (q.error) return <Failed error={q.error} />
+  const a = q.data
+  if (!a?.result) return <Note>Nothing to show.</Note>
+  const r = a.result
+  return (
+    <div>
+      <Note>{scopeLine(a.request)}</Note>
+      {"matrix" in r ? (
+        <>
+          <Note>{correlationSentence(r.correlation)}</Note>
+          <CorrelationHeatmap
+            matrix={r.matrix}
+            correlation={r.correlation}
+            fit
+          />
+        </>
+      ) : "scores" in r ? (
+        <>
+          <Note>{pcaSummary(r as PCAResponse)}</Note>
+          <PcaBiplot response={r as PCAResponse} />
+        </>
+      ) : (
+        <>
+          <Note>{manovaSummary(r as ManovaResponse)}</Note>
+          <ManovaTable response={r as ManovaResponse} />
+        </>
+      )}
+    </div>
+  )
+}
+
+function Heritability({
+  config,
+  records,
+  onUnavailable,
+  onPickTrait,
+  pickedTrait,
+}: {
+  config: AnalysisConfig
+  records: TraitRecord[]
+  onUnavailable?: (unavailable: boolean) => void
+  onPickTrait?: (trait: string) => void
+  pickedTrait?: string
 }) {
   const traits = config.traits.length ? config.traits : traitsOf(records)
   const q = useQuery({
@@ -462,6 +591,14 @@ function Heritability({
   const ok = q.data.panels
     .filter((p) => p.h2 != null)
     .sort((a, b) => (b.h2 ?? 0) - (a.h2 ?? 0))
+  if (config.compact)
+    return (
+      <HeritabilityTiles
+        panels={ok}
+        onPick={onPickTrait}
+        picked={pickedTrait}
+      />
+    )
   return (
     <div>
       <Note>
@@ -478,6 +615,113 @@ function Heritability({
     </div>
   )
 }
+
+/** Heritability bands, for reading at a glance. */
+export function h2Band(h2: number): { label: string; className: string } {
+  if (h2 >= 0.5)
+    return {
+      label: "high",
+      className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+    }
+  if (h2 >= 0.2)
+    return {
+      label: "moderate",
+      className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    }
+  return { label: "low", className: "bg-muted text-muted-foreground" }
+}
+
+/** One small tile per trait: its heritability as a number, a bar and a
+ *  band (high / moderate / low), the most genetic first. A trait estimated
+ *  in several environments shows its mean over them. */
+function HeritabilityTiles({
+  panels,
+  onPick,
+  picked,
+}: {
+  panels: HPanelLite[]
+  /** Tiles become buttons that pick their trait. */
+  onPick?: (trait: string) => void
+  picked?: string
+}) {
+  const [all, setAll] = useState(false)
+  const byTrait = new Map<string, number[]>()
+  for (const p of panels)
+    byTrait.set(p.trait_name, [...(byTrait.get(p.trait_name) ?? []), p.h2 ?? 0])
+  const rows = [...byTrait]
+    .map(([t, v]) => ({
+      t,
+      h2: v.reduce((a, b) => a + b, 0) / v.length,
+      n: v.length,
+    }))
+    .sort((a, b) => b.h2 - a.h2)
+  if (!rows.length)
+    return (
+      <Note>
+        Heritability needs replicated genotypes; none could be estimated here.
+      </Note>
+    )
+  return (
+    <div className="space-y-2" data-testid="h2-tiles">
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+        {(all ? rows : rows.slice(0, SHOWN_TILES)).map((r) => {
+          const band = h2Band(r.h2)
+          const Tag = onPick ? "button" : "div"
+          return (
+            <Tag
+              key={r.t}
+              {...(onPick
+                ? { type: "button" as const, onClick: () => onPick(r.t) }
+                : {})}
+              className={`rounded-md px-2 py-1.5 text-left ${band.className} ${
+                onPick ? "hover:ring-primary/50 hover:ring-2" : ""
+              } ${picked === r.t ? "ring-primary ring-2" : ""}`}
+              title={`${traitLabel(r.t)}: H² ${r.h2.toFixed(2)} (${band.label})${r.n > 1 ? `, mean of ${r.n} environments` : ""}`}
+            >
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-lg font-semibold tabular-nums leading-tight">
+                  {r.h2.toFixed(2)}
+                </span>
+                <span className="text-[10px] uppercase tracking-wide">
+                  {band.label}
+                </span>
+              </div>
+              <div className="bg-foreground/10 my-1 h-1 rounded">
+                <div
+                  className="h-1 rounded bg-current"
+                  style={{ width: `${Math.max(2, Math.min(1, r.h2) * 100)}%` }}
+                />
+              </div>
+              <p className="truncate text-[11px] text-foreground">
+                {traitLabel(r.t)}
+              </p>
+            </Tag>
+          )
+        })}
+      </div>
+      {rows.length > SHOWN_TILES && (
+        <button
+          type="button"
+          onClick={() => setAll((v) => !v)}
+          className="text-primary text-xs underline-offset-2 hover:underline"
+        >
+          {all
+            ? "Show the most heritable only"
+            : `Show all ${rows.length} traits (${rows.length - SHOWN_TILES} lower)`}
+        </button>
+      )}
+      <p className="text-muted-foreground text-[11px]">
+        H²: the share of a trait's variation that is genetic. Near 0: mostly
+        field or measurement noise.
+      </p>
+    </div>
+  )
+}
+
+/** Tiles shown before "Show all". */
+const SHOWN_TILES = 9
+
+type HPanelLite = { trait_name: string; h2: number | null }
 
 function Field({
   config,
@@ -514,10 +758,12 @@ function Field({
   if (!q.data) return null
   return (
     <div>
-      <Note>
-        {trait} across the field on {date}. Patches of one colour that follow
-        rows or columns rather than genotypes point to field effects.
-      </Note>
+      {!config.compact && (
+        <Note>
+          {trait} across the field on {date}. Patches of one color that follow
+          rows or columns rather than genotypes point to field effects.
+        </Note>
+      )}
       <SpatialHeatmap response={q.data} />
     </div>
   )
@@ -527,14 +773,20 @@ export function AnalysisWidget({
   config,
   onHideTrait,
   onUnavailable,
+  onPickTrait,
+  pickedTrait,
 }: {
   config: AnalysisConfig
   /** Trend: the person hid one trait's chart. */
   onHideTrait?: (trait: string) => void
+  /** Heritability tiles: a tile was clicked (and which one is picked). */
+  onPickTrait?: (trait: string) => void
+  pickedTrait?: string
   /** The view has nothing to show for this data (the page may hide it). */
   onUnavailable?: (unavailable: boolean) => void
 }) {
   const all = useTraitRecords()
+  if (config.kind === "saved") return <Saved config={config} />
   const records = inScope(
     experimentRecords(all.data, config.experiment, config.season, config.site),
     config,
@@ -574,9 +826,73 @@ export function AnalysisWidget({
           config={config}
           records={records}
           onUnavailable={onUnavailable}
+          onPickTrait={onPickTrait}
+          pickedTrait={pickedTrait}
         />
       )
     case "field":
       return <Field config={config} records={records} />
+    case "genotypes":
+      return <Genotypes config={config} records={records} />
+    case "pca":
+      return (
+        <Pca config={config} records={records} onUnavailable={onUnavailable} />
+      )
   }
+}
+
+/** One trait's plot records in the config's scope (by the trait's name). */
+export function useScopedTraitRecords(
+  config: AnalysisConfig,
+  trait: string | undefined,
+) {
+  const traits = useQuery({
+    queryKey: ["dash-traits-all"],
+    staleTime: 5 * 60_000,
+    queryFn: () =>
+      TraitsService.apiTraitsAllGetAllTraits({ limit: 500, offset: 0 }),
+  })
+  const id = (
+    traits.data as { id?: unknown; trait_name?: string }[] | undefined
+  )?.find((t) => t.trait_name === trait)?.id
+  return useQuery({
+    queryKey: [
+      "dash-trait-records",
+      String(id ?? ""),
+      config.experiment,
+      config.season,
+      config.site,
+      config.population,
+    ],
+    enabled: Boolean(id),
+    staleTime: 60_000,
+    queryFn: () =>
+      fetchPlotRecords(String(id), {
+        experimentName: config.experiment,
+        seasonName: config.season ?? undefined,
+        siteName: config.site ?? undefined,
+        populationName: config.population ?? undefined,
+      }),
+  })
+}
+
+function Genotypes({
+  config,
+  records,
+}: {
+  config: AnalysisConfig
+  records: TraitRecord[]
+}) {
+  const trait = config.traits[0] ?? traitsOf(records)[0]
+  const q = useScopedTraitRecords(config, trait)
+  if (!trait) return <Note>No traits yet.</Note>
+  if (q.isLoading) return <Waiting />
+  if (q.error) return <Failed error={q.error} />
+  return (
+    <GenotypeTrends
+      records={q.data ?? []}
+      valueLabel={traitLabel(trait)}
+      compact={config.compact}
+    />
+  )
 }

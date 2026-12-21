@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest"
-import { nextActions, type QueuedStep } from "./batchQueue"
+import {
+  nextActions,
+  type QueuedStep,
+  queueSnapshot,
+  readQueue,
+  staleClaims,
+  updateQueued,
+  writeQueue,
+} from "./batchQueue"
+import type { ProcessScope } from "./processScope"
+import {
+  __resetRunStoreForTests,
+  createPipeline,
+  createRun,
+  createWorkspace,
+  getRun,
+  updateRun,
+} from "./runStore"
 
 const step = (id: string, over: Partial<QueuedStep> = {}): QueuedStep => ({
   id,
@@ -46,5 +63,91 @@ describe("working through a batch", () => {
     const inf = step("i", { after: ["f"] })
     const r = nextActions([quick, frames, inf], () => "COMPLETED")
     expect(r.start.map((x) => x.id)).toEqual(["f"])
+  })
+})
+
+describe("the queue lives on the runs (shared with the agent)", () => {
+  const scope = {
+    experimentId: "e",
+    experimentName: "E",
+    seasonId: null,
+    seasonName: null,
+    siteId: null,
+    siteName: null,
+    populationId: null,
+    populationName: null,
+  } as unknown as ProcessScope
+  const twoRuns = () => {
+    __resetRunStoreForTests()
+    const w = createWorkspace({ name: "w" })
+    const p = createPipeline({
+      workspaceId: w.id,
+      name: "p",
+      type: "aerial",
+      params: {},
+    })
+    return [
+      createRun({ pipelineId: p.id, scope }),
+      createRun({ pipelineId: p.id, scope }),
+    ]
+  }
+
+  it("gives each run back its own steps", () => {
+    const [a, b] = twoRuns()
+    writeQueue([
+      step("1", { runId: a.id }),
+      step("2", { runId: b.id }),
+      step("3", { runId: a.id, after: ["1"] }),
+    ])
+    expect(getRun(a.id)?.batchQueue?.length).toBe(2)
+    expect(getRun(b.id)?.batchQueue?.length).toBe(1)
+    expect(
+      readQueue()
+        .map((x) => x.id)
+        .sort(),
+    ).toEqual(["1", "2", "3"])
+  })
+
+  it("sees steps the agent wrote onto a run", () => {
+    const [a] = twoRuns()
+    updateRun(a.id, {
+      batchQueue: [step("agent-1", { runId: a.id, by: "agent" })],
+    })
+    expect(queueSnapshot().map((x) => x.by)).toEqual(["agent"])
+    updateQueued("agent-1", { status: "started", jobIds: ["j"] })
+    expect((getRun(a.id)?.batchQueue as QueuedStep[])[0].status).toBe("started")
+  })
+
+  it("drops a week-old step", () => {
+    const [a] = twoRuns()
+    writeQueue([
+      step("old", { runId: a.id, createdAt: "2020-01-01T00:00:00Z" }),
+    ])
+    expect(getRun(a.id)?.batchQueue).toBeUndefined()
+  })
+
+  it("gives back a claim that never got its jobs", () => {
+    const now = Date.parse("2026-12-18T12:00:00Z")
+    const q = [
+      step("a", {
+        status: "started",
+        claimedAt: "2026-12-18T11:40:00Z",
+      }),
+      step("b", { status: "started", claimedAt: "2026-12-18T11:58:00Z" }),
+      step("c", {
+        status: "started",
+        jobIds: ["j"],
+        claimedAt: "2026-12-18T11:00:00Z",
+      }),
+    ]
+    expect(staleClaims(q, now).map((x) => x.id)).toEqual(["a"])
+  })
+
+  it("a claimed step keeps the steps after it waiting", () => {
+    const q = [
+      step("a", { status: "started", claimedAt: new Date().toISOString() }),
+      step("b", { after: ["a"] }),
+    ]
+    expect(nextActions(q, () => undefined).start).toEqual([])
   })
 })

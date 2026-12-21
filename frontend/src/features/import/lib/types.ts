@@ -94,6 +94,9 @@ export interface TraitColumn {
   units: string
   /** Whether this column is currently selected for import. */
   enabled: boolean
+  /** A 0 in this column means "not measured" (combine moisture / test
+   *  weight): those cells are skipped instead of saved as 0. */
+  zeroIsMissing?: boolean
 }
 
 export interface MetadataColumn {
@@ -125,6 +128,9 @@ export interface SheetMapping {
   collectionDateMode: "fixed" | "column" | "unknown"
   collectionDate: string
   collectionDateColumn: string | null
+  /** With dates from a column (hand measurements on days without a
+   *  flight): show each under the closest flight date in Analyze. */
+  snapToFlight?: boolean
   seasonMode: "fixed" | "column"
   seasonName: string
   seasonColumn: string | null

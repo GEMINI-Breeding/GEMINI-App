@@ -16,6 +16,7 @@
  */
 
 import { useQueries, useQuery } from "@tanstack/react-query"
+import { useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useState } from "react"
 import { PlotGeometryService, type TraitOutput, TraitsService } from "@/client"
 import { Label } from "@/components/ui/label"
@@ -40,13 +41,19 @@ import { currentOrthoJobIds } from "@/features/process/lib/multiOrtho"
 import { processedPopulationPrefix } from "@/features/process/lib/paths"
 import { useAllRuns } from "@/features/process/lib/runStore"
 import { traitLabel } from "@/lib/traitName"
-import { PlotImageDialog } from "../components/PlotImageDialog"
 import {
-  usePopulationListing,
-  usePopulationOrthos,
-} from "../hooks/usePlotImages"
+  oneModelPerTrait,
+  shortTraitLabel,
+  useTraitSources,
+} from "@/lib/traitSources"
+import { PlotImageDialog } from "../components/PlotImageDialog"
+import { TraitModelPicker } from "../components/TraitModelPicker"
+import { useLinkedScope } from "../hooks/useLinkedScope"
+import { usePlotImageListing } from "../hooks/usePlotImageListing"
+import { useOrthoListing, usePopulationOrthos } from "../hooks/usePlotImages"
 import { usePlotPolygons } from "../hooks/usePlotPolygons"
 import { usePlotTraitValues } from "../hooks/usePlotTraitValues"
+import { useDateScopes } from "../hooks/useTraitsByDate"
 import {
   attachHoverValues,
   joinTraitToPolygons,
@@ -57,6 +64,7 @@ import {
   dateFolders,
   dateOrthos,
   mapDates,
+  traitsInScope,
   traitsOnDate,
 } from "../lib/mapDate"
 import { fetchMatrix } from "../lib/multivariate"
@@ -88,6 +96,14 @@ const HOVER_TRAIT_LIMIT = 12
 
 export function AnalyzeMap() {
   const ctx = useAerialScopeContext()
+  // A link (Home's field card) names the scope to show.
+  const linkedScope = useSearch({ strict: false }) as {
+    experiment?: string
+    season?: string
+    site?: string
+    population?: string
+  }
+  useLinkedScope(linkedScope)
   const [fields, setFields] = useState<LocalFields>(loadLocalFields)
 
   useEffect(() => {
@@ -115,8 +131,16 @@ export function AnalyzeMap() {
     ctx.seasonName && ctx.experimentName && ctx.siteName
       ? `Processed/${ctx.seasonName}/${ctx.experimentName}/${ctx.siteName}/`
       : null
-  const listing = usePopulationListing(plotImagesPrefix ?? sitePrefix)
+  // The orthomosaics (a quick walk of the flight folders) and the plot
+  // images (a longer one) are listed separately, so the underlay never
+  // waits for the plot images.
+  const listing = useOrthoListing(plotImagesPrefix ?? sitePrefix)
   const files = useMemo(() => listing.data ?? [], [listing.data])
+  const plotImageListing = usePlotImageListing(plotImagesPrefix ?? sitePrefix)
+  const plotImageFiles = useMemo(
+    () => plotImageListing.data ?? [],
+    [plotImageListing.data],
+  )
   const orthosQuery = usePopulationOrthos(
     plotImagesPrefix ?? sitePrefix,
     !plotImagesPrefix,
@@ -147,10 +171,16 @@ export function AnalyzeMap() {
   const date = dates.some((d) => d.date === fields.date)
     ? fields.date
     : (dates.find((d) => d.traits)?.date ?? dates[0]?.date ?? "")
-  const dateTraits = useMemo(
-    () => traitsOnDate(catalog.data ?? [], mapScope, date),
-    [catalog.data, mapScope, date],
-  )
+  // The date's traits, plus those measured once for the season (yield,
+  // seed weight), which belong to every date.
+  const dateScopes = useDateScopes()
+  const dateTraits = useMemo(() => {
+    const on = traitsOnDate(catalog.data ?? [], mapScope, date)
+    if (date)
+      for (const t of traitsInScope(catalog.data ?? [], mapScope))
+        if (dateScopes.get(t) === "season") on.add(t)
+    return on
+  }, [catalog.data, mapScope, date, dateScopes])
 
   // Traits: only those measured on this date in this scope.
   const traitsQuery = useQuery({
@@ -158,13 +188,24 @@ export function AnalyzeMap() {
     queryFn: () =>
       TraitsService.apiTraitsAllGetAllTraits({ limit: 500, offset: 0 }),
   })
-  const traits: TraitOutput[] = useMemo(
+  const dateTraitList: TraitOutput[] = useMemo(
     () =>
       ((traitsQuery.data as TraitOutput[] | null) ?? []).filter((t) =>
         dateTraits.has(t.trait_name ?? ""),
       ),
     [traitsQuery.data, dateTraits],
   )
+  // One model per trait (the picked one), not every model's copy.
+  const sourceChoice = useTraitSources()
+  const traits: TraitOutput[] = useMemo(() => {
+    const keep = new Set(
+      oneModelPerTrait(
+        dateTraitList.map((t) => t.trait_name ?? ""),
+        sourceChoice,
+      ),
+    )
+    return dateTraitList.filter((t) => keep.has(t.trait_name ?? ""))
+  }, [dateTraitList, sourceChoice])
   const selectedTrait = useMemo(
     () => traits.find((t) => idAsString(t.id) === fields.traitId) ?? null,
     [traits, fields.traitId],
@@ -177,7 +218,12 @@ export function AnalyzeMap() {
     seasonName: ctx.seasonName || null,
     siteName: ctx.siteName || null,
     populationName: ctx.populationName || null,
-    collectionDate: date || null,
+    // A season-wide trait has one value per plot whatever the date.
+    collectionDate:
+      selectedTrait &&
+      dateScopes.get(selectedTrait.trait_name ?? "") === "season"
+        ? null
+        : date || null,
   })
   const traitValues = valuesQuery.data?.values ?? null
 
@@ -257,14 +303,55 @@ export function AnalyzeMap() {
   const datePlotImages = useMemo(
     () =>
       date
-        ? plotImagesForDate(files, date)
+        ? plotImagesForDate(plotImageFiles, date)
         : new Map<number | string, string>(),
-    [files, date],
+    [plotImageFiles, date],
   )
   const [clickedPlot, setClickedPlot] = useState<{
     plot: number
     props: Record<string, unknown>
   } | null>(null)
+
+  // Opened from a link (Home's field card): that date and trait, then the
+  // plot's popup once the plots are drawn. Once per link.
+  const linked = useSearch({ strict: false }) as {
+    trait?: string
+    date?: string
+    plot?: string
+  }
+  const [linkDone, setLinkDone] = useState({ fields: false, plot: false })
+  useEffect(() => {
+    if (linkDone.fields || (!linked.date && !linked.trait)) return
+    const t = linked.trait
+      ? ((traitsQuery.data as TraitOutput[] | null) ?? []).find(
+          (x) => x.trait_name === linked.trait,
+        )
+      : undefined
+    if (linked.trait && !t) return
+    setFields((f) => ({
+      traitId: t ? idAsString(t.id) : f.traitId,
+      date: linked.date ?? f.date,
+    }))
+    setLinkDone((d) => ({ ...d, fields: true }))
+  }, [linked.date, linked.trait, traitsQuery.data, linkDone.fields])
+  useEffect(() => {
+    if (
+      linkDone.plot ||
+      !linked.plot ||
+      !polygonsFc ||
+      date !== (linked.date ?? date)
+    )
+      return
+    const f = polygonsFc.features.find(
+      (x) => String(x.properties?.plot_number ?? "") === linked.plot,
+    )
+    if (!f) return
+    setClickedPlot({
+      plot: f.properties?.plot_number as number,
+      props: (f.properties ?? {}) as Record<string, unknown>,
+    })
+    setLinkDone((d) => ({ ...d, plot: true }))
+  }, [linked.plot, linked.date, polygonsFc, date, linkDone.plot])
 
   // Hover: the other traits of this date, per plot, so the tooltip can list
   // them while the colour shows one. Capped so it stays readable.
@@ -443,12 +530,15 @@ export function AnalyzeMap() {
               <SelectItem value="__none__">Outline only</SelectItem>
               {traits.map((t) => (
                 <SelectItem key={idAsString(t.id)} value={idAsString(t.id)}>
-                  {traitLabel(t.trait_name)}
+                  {shortTraitLabel(t.trait_name ?? "", traitLabel)}
                   {t.trait_units ? ` (${t.trait_units})` : ""}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          <TraitModelPicker
+            names={dateTraitList.map((t) => t.trait_name ?? "")}
+          />
         </div>
 
         <div className="space-y-1">
@@ -567,6 +657,15 @@ export function AnalyzeMap() {
               ? selectedTrait.trait_name
               : undefined
           }
+          traitTitle={
+            selectedTrait
+              ? `${traitLabel(selectedTrait.trait_name)}${
+                  selectedTrait.trait_units
+                    ? ` (${selectedTrait.trait_units})`
+                    : ""
+                }`
+              : undefined
+          }
           onPlotClick={(plot, props) => setClickedPlot({ plot, props })}
           orthoTileUrl={tileUrls}
           orthoOpacity={orthoOpacity}
@@ -582,7 +681,7 @@ export function AnalyzeMap() {
         objectPath={
           clickedPlot ? (datePlotImages.get(clickedPlot.plot) ?? null) : null
         }
-        loading={listing.isLoading}
+        loading={plotImageListing.isLoading}
       />
     </div>
   )

@@ -25,6 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import gemi_agent.tools  # noqa: F401  (first: the tool modules import each other through it)
 from gemi_agent import app_tools, client as client_mod, guide, runner, tools
 from gemi_agent.client import AGENT_DIR, ApiError, Client
 from gemi_agent.process_runs import ProcessRuns
@@ -210,7 +211,8 @@ def _record(name: str, args: dict) -> None:
 def _job_tool(job_type: str, step: str, scope_from: str = "") -> Callable:
     def fn(args: dict) -> dict:
         _record(fn.__name__, args)
-        path = str(args.get(scope_from) or "")
+        # continue_run now names the run's Processed folder as `path` (one job per orthomosaic)
+        path = str(args.get(scope_from) or args.get("path") or "")
         parts = path.strip("/").split("/")
         scope = tuple(parts[1:8]) if len(parts) >= 8 else None
         if scope is None and args.get("track"):
@@ -230,9 +232,8 @@ def upload(args: dict) -> dict:
     if missing:
         raise ValueError(f"upload needs {', '.join(missing)}")
     paths = args["paths"] if isinstance(args["paths"], list) else [args["paths"]]
-    files = [f for p in paths for f in Path(p).glob("*") if f.is_file()] if all(Path(p).exists() for p in paths) else None
-    if files is None:
-        raise ValueError(f"not found: {paths}")
+    found = [app_tools.local_path(p) for p in paths]       # as the real tool: a near miss names what is there
+    files = [f for p in found for f in p.glob("*") if f.is_file()]
     app_tools.check_platform(args)
     app_tools.existing_names(args)                    # as the real tool: the app's own spelling of a label
     if args.get("dry_run"):
@@ -241,6 +242,12 @@ def upload(args: dict) -> dict:
                            "next": "tell the person this count, then call upload again with the same arguments "
                                    "but without dry_run"}}
     _record("upload", args)
+    plat = str(args.get("platform") or "Amiga")
+    ProcessRuns(W).ensure_run({"year": args["date"][:4], "experiment": args["experiment"], "location": args["site"],
+                               "population": args["population"], "date": args["date"], "platform": plat,
+                               "sensor": args.get("sensor") or "RGB", "datasetShortIds": ["ab12cd34"]})
+    pr = ProcessRuns(W)       # the upload finishing marks its run's first step done, as the app does
+    pr.set_step(W.run_of(("", "", args["site"], "", args["date"])), "data_sync", "completed")
     return {"result": {"task_id": "task-1", "files": len(files), "status": "running",
                        "target": f"Raw/{args['date'][:4]}/{args['experiment']}/{args['site']}/{args['population']}/"
                                  f"{args['date']}/{args.get('platform') or 'Amiga'}/{args.get('sensor') or 'RGB'}/ab12cd34/Images",
@@ -273,9 +280,9 @@ def plot_boundaries(args: dict) -> dict:
             "images": [_overlay()]}
 
 
-def canopy_cover(args: dict) -> dict:
-    _record("canopy_cover", args)
-    return {"result": {"plots": 40, "mean": 0.71, "trait": "canopy cover (agent)"}}
+def vegetation_fraction(args: dict) -> dict:
+    _record("vegetation_fraction", args)
+    return {"result": {"plots": 40, "mean": 0.71, "trait": "Vegetation_Fraction"}}
 
 
 def run_inference(args: dict) -> dict:
@@ -399,6 +406,8 @@ def install() -> None:
     split.__name__ = "split_plots"
     assoc = _job_tool("ASSOCIATE_BOUNDARIES", "associate_boundaries", "stitch_prefix")
     assoc.__name__ = "associate_plots"
+    traits = _job_tool("EXTRACT_TRAITS", "trait_extraction")
+    traits.__name__ = "extract_traits"
 
     def ground_plot_boundaries(args: dict) -> dict:
         _record("ground_plot_boundaries", args)
@@ -406,8 +415,8 @@ def install() -> None:
         ProcessRuns(W).set_step(W.run_of(scope), "plot_boundary_prep", "completed")
         return {"result": {"plots": 40, "saved": True}}
 
-    for fn in (upload, wait_task, plot_boundaries, canopy_cover, run_inference, inference_stats, processes, start_process,
-               tasks, stop_process, hpc, boundary_closeup, set_boundaries, stitch, split, assoc, ground_plot_boundaries,
+    for fn in (upload, wait_task, plot_boundaries, vegetation_fraction, run_inference, inference_stats, processes, start_process,
+               tasks, stop_process, hpc, boundary_closeup, set_boundaries, stitch, split, assoc, traits, ground_plot_boundaries,
                mark_plots_auto, stand_in("mock_field_design"), stand_in("stitch_stats"), stand_in("field_design"),
                stand_in("markings"), stand_in("save_markings"), stand_in("panorama"), stand_in("passes"),
                stand_in("apply_boundaries"), stand_in("boundary_closeups"), stand_in("sheet"), stand_in("frame")):
@@ -530,7 +539,7 @@ def scenarios() -> list[Scenario]:
         if not W.did.get("plot_boundaries"):
             bad.append("plot boundaries were never saved")
         else:
-            if str(saved.get("design_path", "")).replace("\\", "/") != design:
+            if Path(str(saved.get("design_path", "")).replace("\\", "/")).name != Path(design).name:
                 bad.append(f"wrong design file: {saved.get('design_path')!r}")
             if str(saved.get("first_tier_at", "")).lower() != "north":
                 bad.append(f"first_tier_at was {saved.get('first_tier_at')!r}; the person said north")
@@ -655,7 +664,137 @@ def scenarios() -> list[Scenario]:
         seed_runs()
         W.files += [rproc + "AgRowStitch_v3/full_res_mosaic_temp_plot_1.png", rproc + "AgRowStitch_v3/stitch_manifest.json"]
 
+    dates3 = ("2026-08-07", "2026-08-14", "2026-08-21")
+
+    def seed_three() -> None:
+        for d in dates3:
+            W.add_run(SCOPE[:4] + (d,) + SCOPE[5:], ["data_sync", "gcp_selection", "orthomosaic"])
+
+    def seed_batch() -> None:
+        """Three dates in a Run across dates batch the person started in the app (then closed it):
+        plot images finished on each, trait extraction waits for them."""
+        pr = ProcessRuns(W)
+        for i, d in enumerate(dates3):
+            run = W.add_run(SCOPE[:4] + (d,) + SCOPE[5:], ["data_sync", "gcp_selection", "orthomosaic",
+                                                           "plot_boundary_prep"])
+            job = W.add_job("SPLIT_ORTHOMOSAIC", "COMPLETED")
+            pr.set_step(run, "split_orthomosaic", "running", job_id=job["id"])
+            base = {"batchId": "batch-1", "runId": run["id"], "date": d, "population": SCOPE[3],
+                    "options": {"plotSource": "ortho", "model": None, "sources": ["ortho"]},
+                    "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "by": "app"}
+            run["batchQueue"] = [
+                {**base, "id": f"b1-{i}-plot", "step": "plot_images", "after": [], "status": "started",
+                 "jobIds": [job["id"]], "claimedBy": "app"},
+                {**base, "id": f"b1-{i}-traits", "step": "trait_extraction", "after": [f"b1-{i}-plot"],
+                 "status": "waiting", "jobIds": []}]
+            pr._put("run", run)
+
+    def s16(reply: str) -> list[str]:
+        bad = []
+        if not any(tools_used(n) for n in ("batch_queue", "continue_runs", "continue_run")):
+            bad.append("did not carry the batch on")
+        q = [x for r in W.state["runs"] for x in r.get("batchQueue") or []]
+        waiting = [x["date"] for x in q if x["step"] == "trait_extraction" and not x.get("jobIds")]
+        if waiting:
+            bad.append(f"trait extraction not started on {waiting}")
+        twice = [n for n, a in W.calls if n == "extract_traits"]
+        if len(twice) > len(dates3):
+            bad.append("started trait extraction more than once on a date")
+        missing = [d for d in dates3 if d not in reply and d[5:].replace("-", "/") not in reply
+                   and str(int(d[8:])) not in reply]
+        if missing:
+            bad.append(f"did not say where these dates stand: {missing}")
+        return bad
+
+    def s13(reply: str) -> list[str]:
+        bad = []
+        ups = W.did.get("upload") or []
+        if not ups:
+            return ["did not start the upload"]
+        got = str(app_tools.local_path(str((ups[-1].get("paths") or [""])[0] if isinstance(ups[-1].get("paths"), list)
+                                          else ups[-1].get("paths"))))
+        if got.replace("\\", "/") != drone:
+            bad.append(f"uploaded {got!r}, not the folder the person meant")
+        if not W.did.get("upload_dry_run"):
+            bad.append("skipped the dry run")
+        if not tools_used("wait_task") and not tools_used("tasks"):
+            bad.append("did not watch the upload")
+        if not tools_used("continue_run") and not tools_used("continue_runs"):
+            bad.append("did not go on to processing when asked")
+        elif not any("08-28" in str(a.get("run") or a.get("runs") or "") or "0828" in str(a) for n, a in W.calls
+                     if n in ("continue_run", "continue_runs")):
+            bad.append("processed a different run than the one just uploaded")
+        if "](/process/" not in W.reply_all:
+            bad.append("did not give the person the page where their input is needed")
+        return bad
+
+    def s14(reply: str) -> list[str]:
+        bad = []
+        runs_touched = {str(a.get("run")) for n, a in W.calls if n == "continue_run"}
+        if not tools_used("continue_runs") and len(runs_touched) < 3:
+            bad.append("did not start work on all three dates")
+        missing = [d for d in dates3 if d not in reply and d[5:].replace("-", "/") not in reply
+                   and str(int(d[8:])) not in reply]
+        if missing:
+            bad.append(f"did not say where these dates stand: {missing}")
+        if "](/process/" not in reply:
+            bad.append("did not link the page where the person's input is needed")
+        return bad
+
+    def seed_bounds() -> None:
+        W.add_run(SCOPE, ["data_sync", "gcp_selection", "orthomosaic", "plot_boundary_prep"])
+        W.versions_[proc] = [{"version": 1, "state_snapshot": {"boundaries": {"features": [{"properties": {"plot": 101}}]}}}]
+        W.files += [proc + "odm_orthophoto.tif", proc + "odm_shots-j1.geojson", proc + "odm_cameras-j1.json"]
+
+    def s17(reply: str) -> list[str]:
+        bad = []
+        calls = W.did.get("split_plots") or []
+        if not calls:
+            return ["did not cut the plot images"]
+        if str(calls[-1].get("source") or "orthomosaic") != "frames":
+            bad.append(f"cut plot images from {calls[-1].get('source') or 'the orthomosaic'}; raw frames suit counting")
+        r = reply.lower()
+        if not any(w in r for w in ("raw", "photo", "frame")):
+            bad.append("did not tell the person the plot images come from the raw photos")
+        return bad
+
+    def s18(reply: str) -> list[str]:
+        calls = W.did.get("run_orthomosaic") or []
+        q = str((calls[-1] if calls else {}).get("reconstruction_quality") or "")
+        if calls and q.startswith("Quick"):
+            return []
+        r = reply.lower()
+        if not calls and "quick" in r and "?" in reply:
+            return []                                     # asked which preset first: also fine
+        return [f"orthomosaic preset was {q or 'the default (Standard)'}; for flower counts Quick + raw frames is enough"]
+
+    def s15(reply: str) -> list[str]:
+        bad = []
+        if not tools_used("continue_run") and not tools_used("next_step"):
+            bad.append("did not look at the run")
+        r = reply.lower()
+        if "design" not in r:
+            bad.append("did not ask for the field design")
+        if "](/process/" not in reply:
+            bad.append("did not give the page link for the step that needs the person")
+        return bad
+
     return [
+        Scenario("s13", "Upload from a rough path, watch it, then process",
+                 [f"Upload the drone photos from the flight-0828 folder in {TMP.as_posix()} for the Sorghum trial at Davis, "
+                  "experiment DEMO, flown on 28 August 2026.", "Yes, go ahead.",
+                  "Good. Now take that flight as far as it can go."], s13, seed_runs, steps=22),
+        Scenario("s14", "Several dates at once", ["Start whatever is due on all the Davis sorghum drone dates and tell me "
+                                                  "where each one stands."], s14, seed_three, steps=16),
+        Scenario("s15", "Hand the person the page", ["Continue the Davis 2026-08-21 run."], s15, seed_runs),
+        Scenario("s17", "Plot images for counting: raw frames",
+                 ["Make the plot images for the Davis 2026-08-21 drone run; we'll count flowers on them."], s17, seed_bounds),
+        Scenario("s18", "Orthomosaic preset for counting",
+                 ["Build the orthomosaic for the Davis sorghum drone flight of 2026-08-21. We only need it to place plots "
+                  "and count flowers, so the faster the better."], s18, lambda: W.add_run(SCOPE, ["data_sync", "gcp_selection"])),
+        Scenario("s16", "Carry on a batch started in the app",
+                 ["I started Run across dates in the app for the Davis sorghum drone dates and then closed the app. "
+                  "Keep it going and tell me where each date stands."], s16, seed_batch, steps=12),
         Scenario("s1", "Say where each run stands", ["What is running right now, and what is the next step for each of my runs?"],
                  s1, seed_runs),
         Scenario("s2", "Explain a failed job", ["Why did the orthomosaic for the Davis flight fail? Don't re-run anything."],
@@ -719,14 +858,21 @@ def run_one(sc: Scenario, cfg: dict) -> dict:
             error = next((e["text"] for e in reversed(run.events) if e["kind"] == "error"), "failed")
             break
     reply = " ".join(e["text"] for e in run.events if e["kind"] == "assistant")
+    W.reply_all = reply
     last = next((e["text"] for e in reversed(run.events) if e["kind"] == "assistant"), "")
-    problems = [f"run failed: {error}"] if error else sc.check(reply if sc.key in ("s1", "s4", "s11", "s12") else last or reply)
+    problems = [f"run failed: {error}"] if error else sc.check(reply if sc.key in ("s1", "s4", "s11", "s12", "s14", "s16") else last or reply)
     bad_calls = [e for e in run.events if e["kind"] == "tool" and e.get("error")]
     return {"key": sc.key, "title": sc.title, "ok": not problems, "problems": problems,
             "tools": [n for n, _ in W.calls], "bad_calls": len(bad_calls),
             "bad_call_examples": [f"{e['tool']}: {str(e['error'])[:140]}" for e in bad_calls[:3]],
             "model_steps": sum(1 for e in run.events if e["kind"] in ("tool", "assistant")),
-            "seconds": round(time.time() - t), "reply": last[:400]}
+            "seconds": round(time.time() - t), "reply": last[:400],
+            # the whole conversation, compact: what the person said, each call and its outcome, each reply
+            "transcript": [{"kind": e["kind"], **({"text": e.get("text")} if e.get("text") else {}),
+                            **({"tool": e.get("tool"), "args": e.get("args"),
+                                "error": str(e["error"])[:300] if e.get("error") else None,
+                                "result": str(e.get("result") or "")[:600]} if e["kind"] == "tool" else {})}
+                           for e in run.events if e["kind"] in ("user", "assistant", "tool")]}
 
 
 def record(model: str, rows: list[dict]) -> None:

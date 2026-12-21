@@ -326,6 +326,19 @@ export function GwasJobDetail({ studyId, jobId }: GwasJobDetailProps) {
                           <span className="text-muted-foreground/70">
                             (click image to open full-size in a new tab)
                           </span>
+                          <button
+                            type="button"
+                            data-testid="gwas-manhattan-save"
+                            onClick={() =>
+                              handleDownload(
+                                manhattanSrc,
+                                `Manhattan - ${(traitLabel ?? `gwas-${jobId}`).replace(/[^\w.-]+/g, "_")}.png`,
+                              )
+                            }
+                            className="hover:bg-muted ml-2 inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
+                          >
+                            <Download className="h-3 w-3" /> Save
+                          </button>
                         </p>
                         {/* Fit the Manhattan PNG to the content column width.
                         overflow-x-auto stays as a safety net for very
@@ -349,6 +362,19 @@ export function GwasJobDetail({ studyId, jobId }: GwasJobDetailProps) {
                           <span className="text-muted-foreground/70">
                             (click image to open full-size in a new tab)
                           </span>
+                          <button
+                            type="button"
+                            data-testid="gwas-qq-save"
+                            onClick={() =>
+                              handleDownload(
+                                qqSrc,
+                                `QQ - ${(traitLabel ?? `gwas-${jobId}`).replace(/[^\w.-]+/g, "_")}.png`,
+                              )
+                            }
+                            className="hover:bg-muted ml-2 inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
+                          >
+                            <Download className="h-3 w-3" /> Save
+                          </button>
                         </p>
                         {/* QQ stays compact — square plot, max 480 px. */}
                         <div className="rounded border bg-white">

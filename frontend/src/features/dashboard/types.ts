@@ -127,6 +127,9 @@ export interface ChartConfig {
    * per group value so you see e.g. one line per accession over time.
    */
   groupByField?: string | null
+  /** Through-time charts: the same distance between dates whatever the time
+   *  between them. Unset = the real distance. */
+  evenDates?: boolean
 }
 
 export interface TableConfig {
@@ -162,6 +165,12 @@ export type AnalysisKind =
   | "correlation"
   | "heritability"
   | "field"
+  /** One trait through the season, genotype by genotype. */
+  | "genotypes"
+  /** PCA biplot of the traits (genotype means). */
+  | "pca"
+  /** A saved Multivariate run (Recent analyses), shown as it was. */
+  | "saved"
 
 export interface AnalysisConfig {
   kind: AnalysisKind
@@ -179,6 +188,10 @@ export interface AnalysisConfig {
   population?: string | null
   /** For "trend": traits the person chose to hide. */
   hiddenTraits?: string[]
+  /** A small preview (the Home overview's tiles). */
+  compact?: boolean
+  /** For "saved": the saved analysis' id (Analyses/multivariate/<id>.json). */
+  savedId?: string
 }
 
 // ── Widget definitions ─────────────────────────────────────────────────────────
@@ -244,10 +257,11 @@ export interface WidgetTemplate {
   /** Lucide icon name (string — imported separately in WidgetToolbox) */
   iconName: string
   defaultSpan: WidgetSpan
-  category: "Metrics" | "Charts" | "Tables" | "Visual"
+  category: "Analyze views" | "Metrics" | "Charts" | "Tables" | "Visual"
   defaultConfig:
     | Partial<KpiConfig>
     | Partial<ChartConfig>
     | Partial<TableConfig>
     | Partial<PlotViewerConfig>
+    | Partial<AnalysisConfig>
 }

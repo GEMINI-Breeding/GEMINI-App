@@ -14,6 +14,7 @@ import {
   YAxis,
 } from "recharts"
 import type { TraitRecordOutput } from "@/client"
+import { FigureFrame } from "@/components/Common/FigureFrame"
 import { MultiSelectFilter } from "@/components/Common/MultiSelectFilter"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { chartTooltip } from "@/lib/chartTheme"
+import { rowsToCsv } from "@/lib/figureExport"
 import { traitLabel } from "@/lib/traitName"
 import {
   fetchAnova,
@@ -34,6 +36,7 @@ import {
 import { recordDate } from "../lib/seasonTraits"
 import { fetchTraitRecords } from "../lib/traitRecords"
 import { AnovaTable } from "./AnovaTable"
+import { GenotypeTrends } from "./GenotypeTrends"
 import { GgeBiplot } from "./GgeBiplot"
 import { HeritabilityPanel } from "./HeritabilityPanel"
 import { SeasonDateTrend, SeasonTable } from "./SeasonViews"
@@ -71,6 +74,9 @@ interface TraitChartsProps {
   traitUnits?: string
   /** Opened from a link (a run's trait results): the chart to show first. */
   initialChart?: ChartType
+  /** Measured once for the season (yield, seed weight): no through-the-
+   *  season charts; genotype means first. */
+  seasonWide?: boolean
   /** …and the scope to filter to (each a single value). */
   initialFilters?: {
     experiment?: string
@@ -83,6 +89,7 @@ interface TraitChartsProps {
 export type ChartType =
   | "histogram"
   | "date-trend"
+  | "genotype-trend"
   | "season-table"
   | "forest"
   | "season-trend"
@@ -92,6 +99,21 @@ export type ChartType =
   | "heritability"
   | "gge"
 type GroupBy = "none" | "experiment" | "season" | "site"
+
+/** Chart names as the chart picker shows them (also saved figures' names). */
+const CHART_TITLES: Record<ChartType, string> = {
+  "genotype-trend": "Genotypes through the season",
+  "date-trend": "Field through the season",
+  "season-table": "Season table",
+  histogram: "Histogram",
+  forest: "Genotype range",
+  "season-trend": "Season trend",
+  "site-trend": "Site trend",
+  spatial: "Field layout",
+  anova: "ANOVA",
+  heritability: "Heritability + BLUPs",
+  gge: "GGE biplot",
+}
 
 function extractUnique(
   records: TraitRecordOutput[],
@@ -281,9 +303,12 @@ export function TraitCharts({
   traitUnits,
   initialChart,
   initialFilters,
+  seasonWide = false,
 }: TraitChartsProps) {
-  const [chartType, setChartType] = useState<ChartType>(
-    initialChart ?? "date-trend",
+  // The chart picked, else the default: genotypes through the season when
+  // the plots have genotypes, the field's spread per date otherwise.
+  const [chartChoice, setChartType] = useState<ChartType | null>(
+    initialChart ?? null,
   )
   const [groupBy, setGroupBy] = useState<GroupBy>("none")
   const one = (v?: string) => new Set(v ? [v] : [])
@@ -345,6 +370,19 @@ export function TraitCharts({
     () => extractGenotypes(allRecords ?? []).length > 0,
     [allRecords],
   )
+  const overTime = (c: ChartType) =>
+    c === "genotype-trend" || c === "date-trend"
+  const chosen =
+    chartChoice && !(seasonWide && overTime(chartChoice)) ? chartChoice : null
+  const chartType: ChartType =
+    chosen ??
+    (seasonWide
+      ? hasGenotypes
+        ? "forest"
+        : "histogram"
+      : hasGenotypes
+        ? "genotype-trend"
+        : "date-trend")
 
   const filtered = useMemo(() => {
     if (!allRecords) return []
@@ -426,7 +464,15 @@ export function TraitCharts({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="date-trend">Through the season</SelectItem>
+              <SelectItem
+                value="genotype-trend"
+                disabled={!hasGenotypes || seasonWide}
+              >
+                Genotypes through the season
+              </SelectItem>
+              <SelectItem value="date-trend" disabled={seasonWide}>
+                Field through the season
+              </SelectItem>
               <SelectItem value="season-table">Season table</SelectItem>
               <SelectItem value="histogram">Histogram</SelectItem>
               <SelectItem value="forest" disabled={!hasGenotypes}>
@@ -444,11 +490,21 @@ export function TraitCharts({
               <SelectItem value="gge">GGE biplot</SelectItem>
             </SelectContent>
           </Select>
+          {seasonWide && (
+            <span
+              className="text-muted-foreground text-xs"
+              data-testid="trait-charts-season-wide"
+            >
+              Measured once for the season: shown by genotype and plot, not by
+              date.
+            </span>
+          )}
         </div>
 
         {chartType !== "season-trend" &&
           chartType !== "site-trend" &&
           chartType !== "date-trend" &&
+          chartType !== "genotype-trend" &&
           chartType !== "season-table" &&
           chartType !== "spatial" &&
           chartType !== "anova" &&
@@ -546,70 +602,100 @@ export function TraitCharts({
         {filtered.length} of {allRecords.length} records
       </div>
 
-      {chartType === "date-trend" && (
-        <SeasonDateTrend records={filtered} valueLabel={valueLabel} />
-      )}
-      {chartType === "season-table" && (
-        <SeasonTable
-          records={filtered}
-          valueLabel={valueLabel}
-          fileName={`${traitName}-${[...filterExperiment, ...filterSeason, ...filterSite].join("-") || "all"}.csv`}
-        />
-      )}
-      {chartType === "histogram" && (
-        <Histogram
-          records={filtered}
-          groupBy={groupBy}
-          valueLabel={valueLabel}
-        />
-      )}
-      {chartType === "forest" && (
-        <ForestPlot
-          records={filtered}
-          groupBy={groupBy}
-          valueLabel={valueLabel}
-        />
-      )}
-      {chartType === "season-trend" && (
-        <SeasonTrend records={filtered} valueLabel={valueLabel} />
-      )}
-      {chartType === "site-trend" && (
-        <SiteTrend records={filtered} valueLabel={valueLabel} />
-      )}
-      {chartType === "spatial" && (
-        <SpatialChart
-          traitName={traitName}
-          experimentNames={[...filterExperiment]}
-          seasonNames={[...filterSeason]}
-          siteNames={[...filterSite]}
-          populations={[...filterPopulation]}
-          dates={[...new Set(filtered.map(recordDate).filter(Boolean))].sort()}
-        />
-      )}
-      {chartType === "anova" && (
-        <AnovaChart
-          traitName={traitName}
-          experimentNames={[...filterExperiment]}
-          seasonNames={[...filterSeason]}
-          siteNames={[...filterSite]}
-        />
-      )}
-      {chartType === "heritability" && (
-        <HeritabilityChart
-          traitName={traitName}
-          experimentNames={[...filterExperiment]}
-          seasonNames={[...filterSeason]}
-          siteNames={[...filterSite]}
-        />
-      )}
-      {chartType === "gge" && (
-        <GgeChart
-          traitName={traitName}
-          experimentNames={[...filterExperiment]}
-          seasonNames={[...filterSeason]}
-          siteNames={[...filterSite]}
-        />
-      )}
+      <FigureFrame
+        name={`${traitName} - ${CHART_TITLES[chartType]}${
+          filterExperiment.size ? ` - ${[...filterExperiment].join(", ")}` : ""
+        }${filterSite.size ? ` - ${[...filterSite].join(", ")}` : ""}`}
+        csv={() =>
+          rowsToCsv(
+            filtered.map((r) => ({
+              date: recordDate(r),
+              experiment: r.experiment_name,
+              season: r.season_name,
+              site: r.site_name,
+              population: (r as { population_name?: string }).population_name,
+              dataset: r.dataset_name,
+              plot: (r as { plot_number?: string | number }).plot_number,
+              row: (r as { plot_row_number?: number }).plot_row_number,
+              column: (r as { plot_column_number?: number }).plot_column_number,
+              genotype: pickGenotype(r),
+              trait: traitName,
+              value: r.trait_value,
+            })),
+          )
+        }
+        testId="trait-figure"
+      >
+        {chartType === "genotype-trend" && (
+          <GenotypeTrends records={filtered} valueLabel={valueLabel} />
+        )}
+        {chartType === "date-trend" && (
+          <SeasonDateTrend records={filtered} valueLabel={valueLabel} />
+        )}
+        {chartType === "season-table" && (
+          <SeasonTable
+            records={filtered}
+            valueLabel={valueLabel}
+            fileName={`${traitName}-${[...filterExperiment, ...filterSeason, ...filterSite].join("-") || "all"}.csv`}
+          />
+        )}
+        {chartType === "histogram" && (
+          <Histogram
+            records={filtered}
+            groupBy={groupBy}
+            valueLabel={valueLabel}
+          />
+        )}
+        {chartType === "forest" && (
+          <ForestPlot
+            records={filtered}
+            groupBy={groupBy}
+            valueLabel={valueLabel}
+          />
+        )}
+        {chartType === "season-trend" && (
+          <SeasonTrend records={filtered} valueLabel={valueLabel} />
+        )}
+        {chartType === "site-trend" && (
+          <SiteTrend records={filtered} valueLabel={valueLabel} />
+        )}
+        {chartType === "spatial" && (
+          <SpatialChart
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
+            dates={[
+              ...new Set(filtered.map(recordDate).filter(Boolean)),
+            ].sort()}
+          />
+        )}
+        {chartType === "anova" && (
+          <AnovaChart
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+          />
+        )}
+        {chartType === "heritability" && (
+          <HeritabilityChart
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+          />
+        )}
+        {chartType === "gge" && (
+          <GgeChart
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+          />
+        )}
+      </FigureFrame>
     </div>
   )
 }

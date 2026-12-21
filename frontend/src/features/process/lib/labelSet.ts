@@ -1,10 +1,10 @@
 /**
- * A labelled set: objects the person drew or confirmed on plot images, for
+ * A labeled set: objects the person drew or confirmed on plot images, for
  * training or fine-tuning a model later. Kept as versions next to the plot
  * images (…/labels/{name}), exported as COCO JSON.
  */
 
-/** One labelled object. Coordinates in image pixels. */
+/** One labeled object. Coordinates in image pixels. */
 export interface Ann {
   id: string
   cls: string
@@ -14,26 +14,54 @@ export interface Ann {
   points?: [number, number][]
   /** Proposed by a model and not yet confirmed, or kept. */
   status: "proposed" | "kept"
-  source: "model" | "similar" | "sam" | "hand"
+  /** "pseudo": a model's detection used as a label (pseudoLabels.ts). */
+  source: "model" | "similar" | "sam" | "hand" | "pseudo"
   confidence?: number
+  /** A pseudo-label the person confirmed (a yes in Quick verify). */
+  verified?: boolean
 }
 
 export interface LabelledImage {
   width: number
   height: number
   annotations: Ann[]
-  /** The person has looked at this image and saved it. */
+  /** The person has looked at this image and saved it, or (pseudo-labeled)
+   *  every question on it is answered. */
   done: boolean
+  /** Labeled from a model's detections (pseudo-labels), not by hand. */
+  pseudo?: boolean
+  /** Boxes the person said no to: not proposed again. */
+  rejected?: [number, number, number, number][]
+  /** Every object on the image is marked: the person looked at the whole
+   *  image (and drew what the model missed). Only then can its unmarked
+   *  parts train as background; on other images a missed object would
+   *  teach the model to miss it. */
+  complete?: boolean
+}
+
+/** Every object marked: checked for missed objects, or (sets saved before
+ *  this flag) saved by hand. */
+export function isComplete(img: LabelledImage | undefined): boolean {
+  if (!img) return false
+  return Boolean(img.complete) || (img.done && !img.pseudo)
+}
+
+/** Pseudo-labeled images nobody has checked for missed objects yet. */
+export function needsMissedCheck(img: LabelledImage | undefined): boolean {
+  return Boolean(img?.pseudo) && !isComplete(img)
 }
 
 export interface LabelSet {
   classes: string[]
   images: Record<string, LabelledImage>
+  /** "test": held out to score models on, never trained on (Training tab).
+   *  Unset: a training set. */
+  role?: "train" | "test"
 }
 
 export const newId = () => Math.random().toString(36).slice(2, 10)
 
-/** The app's prediction shape (centre + size) → a box annotation. */
+/** The app's prediction shape (center + size) → a box annotation. */
 export function fromPrediction(
   p: {
     class: string
@@ -86,13 +114,34 @@ export function iou(
   return u > 0 ? inter / u : 0
 }
 
-/** Proposals not already covered by an object on the image. */
-export function newProposals(existing: Ann[], proposed: Ann[]): Ann[] {
-  return proposed.filter((p) => !existing.some((e) => iou(e.box, p.box) > 0.5))
+/** Proposals not already on the image: none over a box there (kept or
+ *  proposed) or one the person said no to (IoU > 0.5), nor twice among
+ *  themselves (the higher confidence stays). */
+export function newProposals(
+  existing: Ann[],
+  proposed: Ann[],
+  rejected: [number, number, number, number][] = [],
+): Ann[] {
+  const out: Ann[] = []
+  const byConf = [...proposed].sort(
+    (a, b) => (b.confidence ?? 0) - (a.confidence ?? 0),
+  )
+  for (const p of byConf)
+    if (
+      !existing.some((e) => iou(e.box, p.box) > 0.5) &&
+      !rejected.some((r) => iou(r, p.box) > 0.5) &&
+      !out.some((o) => iou(o.box, p.box) > 0.5)
+    )
+      out.push(p)
+  return out
 }
 
-/** COCO JSON of the kept objects on the images the person saved. */
-export function toCoco(set: LabelSet): object {
+/** COCO JSON of the kept objects on the images the person saved (and on
+ *  pseudo-labeled images, with their open questions as ignore boxes). */
+export function toCoco(
+  set: LabelSet,
+  opts: { completeOnly?: boolean } = {},
+): object {
   const categories = set.classes.map((name, i) => ({ id: i + 1, name }))
   const catId = new Map(set.classes.map((c, i) => [c, i + 1]))
   const images: object[] = []
@@ -100,7 +149,10 @@ export function toCoco(set: LabelSet): object {
   let imgId = 0
   let annId = 0
   for (const [path, img] of Object.entries(set.images)) {
-    if (!img.done) continue
+    // Pseudo-labeled images train before every question is answered: the
+    // open questions go as "ignore" boxes (their tiles are left out).
+    if (!img.done && !img.pseudo) continue
+    if (opts.completeOnly && !isComplete(img)) continue
     imgId += 1
     images.push({
       id: imgId,
@@ -109,7 +161,7 @@ export function toCoco(set: LabelSet): object {
       height: img.height,
     })
     for (const a of img.annotations) {
-      if (a.status !== "kept") continue
+      if (a.status !== "kept" && !img.pseudo) continue
       annId += 1
       const [x1, y1, x2, y2] = a.box
       annotations.push({
@@ -120,6 +172,10 @@ export function toCoco(set: LabelSet): object {
         area: (x2 - x1) * (y2 - y1),
         iscrowd: 0,
         segmentation: a.points?.length ? [a.points.flat()] : [],
+        // Training reports how many labels came from where.
+        source:
+          a.source === "pseudo" ? (a.verified ? "verified" : "pseudo") : "hand",
+        ...(a.status === "proposed" ? { ignore: true } : {}),
       })
     }
   }

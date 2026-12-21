@@ -13,15 +13,17 @@
  * records call that accession. Plot number is the stable part.
  *
  * The Analyze scope has no date/platform/sensor — a season+site may hold
- * several flights — so we list the whole experiment-scope prefix and accept
- * every PlotImages/ directory under it, newest last. Later flights
- * therefore win for a given plot, which is the behaviour a user expects
- * from "show me this plot".
+ * several flights — so every PlotImages/ directory under the prefix is
+ * accepted, newest last. Later flights therefore win for a given plot,
+ * which is the behavior a user expects from "show me this plot".
+ *
+ * This file also lists the orthomosaics under a prefix for the map's
+ * underlay; the plot images come from usePlotImageListing.
  */
 
 import { useQuery } from "@tanstack/react-query"
-import { type FileMetadata, FilesService } from "@/client"
-import { isLoggedIn } from "@/lib/auth"
+import { type FileMetadata, OpenAPI } from "@/client"
+import { getToken, isLoggedIn } from "@/lib/auth"
 import { normalizePlotNumber } from "@/lib/plotNumber"
 
 const DEFAULT_BUCKET = "gemini"
@@ -58,36 +60,39 @@ export function indexPlotImages(
   return byPlot
 }
 
+/** Orthomosaic file names, for a server without the orthos walk. */
+export const ORTHO_MATCH = "/odm_orthophoto[^/]*\\.tiff?$"
+
 /**
- * One recursive listing of everything under a population's Processed/
- * prefix. Plot images and ortho underlays both derive from it, so the map
- * makes a single request for both.
+ * The orthomosaics under a population (or site) Processed/ prefix: the
+ * server walks only down to each flight's sensor folder (a second or two);
+ * a server without that walk lists the whole prefix, filtered to them
+ * (tens of seconds once the frames of many plots are stored below).
  */
-function populationListingQuery(prefix: string | null) {
+function orthoListingQuery(prefix: string | null) {
   return {
-    queryKey: ["analyze", "population-listing", prefix],
+    queryKey: ["analyze", "ortho-listing", prefix],
     queryFn: async (): Promise<FileMetadata[]> => {
       if (!prefix) return []
-      const res = await FilesService.apiFilesListFilePathListFiles({
-        filePath: `${DEFAULT_BUCKET}/${prefix}`,
-      })
-      return (res as FileMetadata[] | null) ?? []
+      const base = (OpenAPI.BASE ?? "").replace(/\/$/, "")
+      const path = `${DEFAULT_BUCKET}/${prefix}`
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/")
+      const headers = { Authorization: `Bearer ${getToken()}` }
+      let res = await fetch(`${base}/api/files/orthos/${path}`, { headers })
+      if (res.status === 404 || res.status === 405)
+        res = await fetch(
+          `${base}/api/files/list/${path}?match=${encodeURIComponent(ORTHO_MATCH)}`,
+          { headers },
+        )
+      if (!res.ok)
+        throw new Error(`Listing orthomosaics failed (${res.status})`)
+      return ((await res.json()) as FileMetadata[] | null) ?? []
     },
     enabled: isLoggedIn() && Boolean(prefix),
     staleTime: 60_000,
   }
-}
-
-/**
- * Plot images for an Analyze scope. `prefix` is the Processed/ path down to
- * the population (no trailing date), e.g.
- * `Processed/2024/MyExp/Davis/Cowpea/`.
- */
-export function usePlotImages(prefix: string | null) {
-  return useQuery({
-    ...populationListingQuery(prefix),
-    select: indexPlotImages,
-  })
 }
 
 export interface OrthoUnderlay {
@@ -149,13 +154,13 @@ export function usePopulationOrthos(
   withPopulation = false,
 ) {
   return useQuery({
-    ...populationListingQuery(prefix),
+    ...orthoListingQuery(prefix),
     select: (files: FileMetadata[]) => orthosFromListing(files, withPopulation),
   })
 }
 
-/** Every file under a population (or site) prefix — the listing the plot
- *  images and orthomosaics above are read from, shared through the cache. */
-export function usePopulationListing(prefix: string | null) {
-  return useQuery(populationListingQuery(prefix))
+/** The orthomosaic files under a population (or site) prefix, the
+ *  listing the underlays above are read from, shared through the cache. */
+export function useOrthoListing(prefix: string | null) {
+  return useQuery(orthoListingQuery(prefix))
 }

@@ -183,6 +183,10 @@ export interface Run {
   lastBy?: "agent" | "person"
   status: "draft" | "running" | "completed" | "failed"
   steps: Record<string, RunStepState>
+  /** "Run across dates" steps queued for this run (see batchQueue.ts). Kept
+   *  on the run, in the server's store, so the app and the agent share them:
+   *  either one can add steps, and either one starts them when they are due. */
+  batchQueue?: unknown[]
   createdAt: IsoDate
   updatedAt: IsoDate
 }
@@ -471,6 +475,11 @@ export function useRunStoreReady(): boolean {
     () => ready,
     () => ready,
   )
+}
+
+/** Called whenever the store changes (for stores derived from it). */
+export function subscribeRunStore(l: () => void): () => void {
+  return subscribe(l)
 }
 
 function subscribe(l: () => void) {

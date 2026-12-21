@@ -9,6 +9,7 @@
 import { ChevronUp, Plus, SlidersHorizontal, X } from "lucide-react"
 import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -1584,6 +1585,25 @@ function ChartForm({
               </div>
             )}
         </>
+      )}
+
+      {/* Date spacing — charts through time keep the real distance unless asked */}
+      {(config.mode === "temporal" ||
+        (config.mode === "multi-source" && config.chartType !== "bar")) && (
+        <label
+          htmlFor="chart-even-dates"
+          className="flex cursor-pointer items-center gap-2"
+          title="Off: dates sit at their real distance in time. On: the same distance between every date."
+        >
+          <Checkbox
+            id="chart-even-dates"
+            checked={config.evenDates ?? false}
+            onCheckedChange={(v) =>
+              onChange({ ...config, evenDates: v === true })
+            }
+          />
+          <span className="text-xs">Space dates evenly</span>
+        </label>
       )}
 
       {/* Spatial fields */}

@@ -53,7 +53,15 @@ import {
 } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
 import { apiUrl } from "@/features/files/lib/download"
-import { InferenceResults } from "@/features/process/components/InferenceResults"
+import {
+  InferenceResults,
+  useInferenceGroups,
+} from "@/features/process/components/InferenceResults"
+import {
+  InferenceTaskView,
+  parseTaskKey,
+  type Task,
+} from "@/features/process/components/InferenceTaskView"
 import { LabelingWorkspace } from "@/features/process/components/LabelingWorkspace"
 import {
   classColour,
@@ -62,6 +70,7 @@ import {
   readOverlayLook,
   useAuthedBlobUrl,
 } from "@/features/process/components/predictionView"
+import { useTrainedThresholds } from "@/features/process/components/SuggestedThreshold"
 import { ZoomableOverlay } from "@/features/process/components/ZoomableOverlay"
 import { loadActiveBoundaries } from "@/features/process/lib/activeBoundaries"
 import { groundFramesPlots } from "@/features/process/lib/groundFrames"
@@ -81,6 +90,7 @@ import {
   summaryCsv,
   summaryRows,
 } from "@/features/process/lib/inferenceSummary"
+import { useKnownModels } from "@/features/process/lib/knownModels"
 import type { AerialScope } from "@/features/process/lib/paths"
 import {
   plotFramesPrefix,
@@ -89,6 +99,12 @@ import {
   rawImagesPrefix,
   rawScopePrefix,
 } from "@/features/process/lib/paths"
+import {
+  designColumns,
+  type Subset,
+  subsetImages,
+  subsetLabel,
+} from "@/features/process/lib/plotSubset"
 import { executeStep } from "@/features/process/lib/runApi"
 import {
   useDeleteRunResults,
@@ -99,8 +115,10 @@ import {
   type Run,
   updatePipeline,
 } from "@/features/process/lib/runStore"
+import { thresholdFor } from "@/features/training/lib/modelCheck"
 import useCustomToast from "@/hooks/useCustomToast"
 import { isLoggedIn } from "@/lib/auth"
+import { PlotSubsetPicker } from "./PlotSubsetPicker"
 
 const DEFAULT_BUCKET = "gemini"
 
@@ -230,6 +248,16 @@ interface InferenceToolProps {
   scope: AerialScope
   onSaved?: () => void
   onCancel?: () => void
+  /** Open this task straight away (from the run page's Inference step). */
+  initialTask?: string
+  /** Open "Run a model" straight away. */
+  openRun?: boolean
+  /** Pick this model (its key) in "Run a model"; added to the pipeline
+   *  first when it is a model set up elsewhere (Training tab). */
+  initialModel?: string
+  /** Labeling: open this set, and start with its questions or missed check. */
+  initialSet?: string
+  startWith?: "verify" | "missed" | "validate" | "review"
 }
 
 export function InferenceTool({
@@ -237,7 +265,12 @@ export function InferenceTool({
   run,
   scope,
   // The page's back arrow leaves the tool; no "Done" at the bottom.
-  onCancel: _onCancel,
+  onCancel,
+  initialTask,
+  openRun = false,
+  initialModel,
+  initialSet,
+  startWith,
 }: InferenceToolProps) {
   const queryClient = useQueryClient()
   const { showErrorToast, showSuccessToast } = useCustomToast()
@@ -257,8 +290,45 @@ export function InferenceTool({
 
   const navigate = useNavigate()
   const [labeling, setLabeling] = useState(false)
+  // A result or labeling task opened in its own view (InferenceTaskView).
+  const [task, setTask] = useState<Task | null>(() =>
+    initialTask ? parseTaskKey(initialTask) : null,
+  )
+  const { groups: jobGroups } = useInferenceGroups(run)
   const [activeModelIdx, setActiveModelIdx] = useState(0)
   const activeModel = models[activeModelIdx]
+  // A model chosen elsewhere (Training): on the pipeline already, pick it;
+  // else add it from the models known anywhere, then pick it.
+  const known = useKnownModels()
+  const [picked, setPicked] = useState(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per chosen model
+  useEffect(() => {
+    if (!initialModel || picked) return
+    const i = models.findIndex((m) => modelKey(m) === initialModel)
+    if (i >= 0) {
+      setActiveModelIdx(i)
+      setPicked(true)
+      return
+    }
+    const k = known.find((x) => modelKey(x.model) === initialModel)
+    if (k)
+      updatePipeline(pipeline.id, {
+        params: {
+          ...pipeline.params,
+          roboflow_models: [
+            ...((pipeline.params.roboflow_models as unknown[]) ?? []),
+            k.model,
+          ],
+        },
+      })
+  }, [initialModel, models, known])
+  // The threshold training chose for this model (its validation labels), if any.
+  const trainedThresholds = useTrainedThresholds(
+    activeModel?.source === "local_weights" ? activeModel.weights_path : null,
+  )
+  // This date's own threshold (model check on its validated plots), else the
+  // model's: then this date's counts are provisional.
+  const countWith = thresholdFor(trainedThresholds.data, scope.date)
   // Zero-shot labels for the next run only, pre-filled from the pipeline's
   // saved prompt — lets a researcher try prompts without editing the pipeline.
   const [promptOverrides, setPromptOverrides] = useState<
@@ -330,7 +400,9 @@ export function InferenceTool({
   const activePrefix = sources[sourceIdx].prefix
   // "single" infers the previewed image; "all" hands the whole prefix to
   // one job that loops server-side and keys results by plot number.
-  const [mode, setMode] = useState<"single" | "all">("single")
+  const [mode, setMode] = useState<"single" | "all" | "some">("single")
+  // "some": a treatment (any field design column) or listed plot numbers.
+  const [subset, setSubset] = useState<Subset>({ kind: "plots", text: "" })
 
   const imagesQuery = useQuery<FileMetadata[], Error>({
     queryKey: ["files", "list", activePrefix, "inference"],
@@ -378,6 +450,9 @@ export function InferenceTool({
       if (mode === "all" && images.length === 0) {
         throw new Error("No images at this source to run inference on")
       }
+      if (mode === "some" && chosen.length === 0) {
+        throw new Error("No plots chosen: pick a treatment or list plots")
+      }
       const experimentId = run.uploadScope?.experimentId
       if (!experimentId) {
         throw new Error(
@@ -386,7 +461,11 @@ export function InferenceTool({
       }
       const imagePath = activeImage?.object_name ?? ""
       const stem =
-        mode === "all" ? "all-plots" : activeImageName.replace(/\.[^.]+$/, "")
+        mode === "all"
+          ? "all-plots"
+          : mode === "some"
+            ? `some-plots-${chosen.length}`
+            : activeImageName.replace(/\.[^.]+$/, "")
       const outputPath = `${plotImagesPrefix(scope)}inference/${stem}-${activeModelIdx}-${Date.now()}.json`
       // Batch over per-plot images (cut from the orthomosaic, or from the
       // raw frames): send the active boundary version so the worker can
@@ -394,7 +473,7 @@ export function InferenceTool({
       // numbers of those boundaries. Raw drone frames have no plot
       // identity, so nothing is ingested for them.
       let boundaries: GeoJSON.FeatureCollection | undefined
-      if (mode === "all" && sources[sourceIdx].plots) {
+      if (mode !== "single" && sources[sourceIdx].plots) {
         boundaries = await loadActiveBoundaries(processedPrefix(scope))
         // Ground frames named from a field design (no GPS, no boundaries):
         // the plots' properties come from the frames' manifest.
@@ -410,7 +489,15 @@ export function InferenceTool({
         scope,
         experimentId,
         inference: {
-          ...(mode === "all" ? { imagesPrefix: activePrefix } : { imagePath }),
+          ...(mode === "all"
+            ? { imagesPrefix: activePrefix }
+            : mode === "some"
+              ? {
+                  imagesPrefix: activePrefix,
+                  imageNames: chosen,
+                  subsetLabel: subsetLabel(subset),
+                }
+              : { imagePath }),
           ...(boundaries ? { boundaries } : {}),
           countLabel: modelDisplayName(activeModel),
           model: modelJobParams(activeModel, {
@@ -418,6 +505,9 @@ export function InferenceTool({
             prompt: activePrompt,
           }),
           outputPredictionsPath: outputPath,
+          // Count at this date's threshold (set on its validated plots), else
+          // the one chosen when the model was trained, else the worker's default.
+          ...(countWith ? { confidenceThreshold: countWith.threshold } : {}),
         },
       })
       return result.jobId
@@ -524,7 +614,7 @@ export function InferenceTool({
   // it opens straight away.
   const [look, setLook] = useState(readOverlayLook)
   const [runPanel, setRunPanel] = useState(
-    () => !(run.steps.inference?.jobIds?.length ?? 0),
+    () => openRun || !(run.steps.inference?.jobIds?.length ?? 0),
   )
 
   const openModelSetup = () =>
@@ -541,8 +631,31 @@ export function InferenceTool({
   const plotImageNames = sources[sourceIdx].plots
     ? images.map((f) => f.object_name ?? "").filter(Boolean)
     : []
+  // The field design's columns (from the plot boundaries) to choose by.
+  const designQuery = useQuery({
+    queryKey: ["inference-subset-design", processedPrefix(scope)],
+    enabled: mode === "some",
+    staleTime: 60_000,
+    queryFn: async () => {
+      const b = await loadActiveBoundaries(processedPrefix(scope))
+      return (b?.features ?? []).map(
+        (f) => (f.properties ?? {}) as Record<string, unknown>,
+      )
+    },
+  })
+  const subsetColumns = useMemo(
+    () => designColumns(designQuery.data ?? []),
+    [designQuery.data],
+  )
+  const chosen = useMemo(
+    () =>
+      mode === "some"
+        ? subsetImages(plotImageNames, designQuery.data ?? [], subset)
+        : [],
+    [mode, plotImageNames, designQuery.data, subset],
+  )
 
-  // Running a model, labelling, model setup: on the results' title line.
+  // Running a model, labeling, model setup: on the results' title line.
   const resultActions = (
     <>
       <button
@@ -564,17 +677,17 @@ export function InferenceTool({
       </Button>
     </>
   )
-  // Without results yet (the bare actions row): labelling starts blank.
+  // Without results yet (the bare actions row): labeling starts blank.
   const labelBlankButton = (
     <Button
       size="sm"
       variant="outline"
       className="h-7"
       disabled={plotImageNames.length === 0}
-      title="Label objects on the plot images (by hand, by example or by description) and train a model from them"
-      onClick={() => setLabeling(true)}
+      title="Draw every box yourself (by hand, by example or by description). Quicker: run a model and say yes or no to what it finds."
+      onClick={() => setTask({ mode: "blank" })}
     >
-      Label &amp; train
+      Draw labels by hand
     </Button>
   )
   const results = (
@@ -584,10 +697,384 @@ export function InferenceTool({
       onAddModel={addModel}
       actions={resultActions}
       onLabelBlank={
-        plotImageNames.length > 0 ? () => setLabeling(true) : undefined
+        plotImageNames.length > 0 ? () => setTask({ mode: "blank" }) : undefined
       }
+      onOpen={(jobId, mode) => setTask({ mode, jobId })}
     />
   )
+  const useTrained = (m: InferenceModel) =>
+    updatePipeline(pipeline.id, {
+      params: {
+        ...pipeline.params,
+        roboflow_models: [
+          ...((pipeline.params.roboflow_models as unknown[]) ?? []),
+          m,
+        ],
+      },
+    })
+
+  const runSheet = (
+    <Sheet open={runPanel} onOpenChange={setRunPanel}>
+      <SheetContent
+        side="right"
+        className="w-[min(94vw,60rem)] overflow-y-auto sm:max-w-none"
+        data-testid="inference-run-panel"
+      >
+        <SheetHeader className="pb-0">
+          <SheetTitle>Run a model</SheetTitle>
+          <SheetDescription>
+            Try a model on the image shown, or on every image of this date. For
+            every date at once, use "Run across dates" on the run list.
+          </SheetDescription>
+        </SheetHeader>
+        <div className="space-y-3 px-4 pb-6">
+          {/* The choices on the left, the image they apply to on the right. */}
+          <Card className="border-0 py-0 shadow-none">
+            <CardContent className="grid gap-4 px-0 md:grid-cols-[minmax(15rem,20rem)_1fr]">
+              <div className="space-y-3">
+                <div>
+                  <Label className="mb-1.5 text-xs" htmlFor="inference-model">
+                    Model
+                  </Label>
+                  <Select
+                    value={String(activeModelIdx)}
+                    onValueChange={(v) => setActiveModelIdx(Number(v))}
+                  >
+                    <SelectTrigger
+                      id="inference-model"
+                      data-testid="inference-model"
+                      className="w-full"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {models.map((m, i) => (
+                        <SelectItem key={i} value={String(i)}>
+                          {modelDisplayName(m)} · {sourceLabel(m.source)},{" "}
+                          {TASK_LABELS[m.task_type].toLowerCase()}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p
+                    className="text-muted-foreground mt-1 text-xs"
+                    data-testid="inference-endpoint"
+                  >
+                    {endpointDescription(activeModel, localServerUrl)}
+                  </p>
+                  {countWith && (
+                    <p
+                      className={`mt-1 text-xs ${countWith.perDate ? "text-muted-foreground" : "text-amber-600"}`}
+                      data-testid="inference-count-threshold"
+                    >
+                      {countWith.perDate
+                        ? `Counts at ${countWith.threshold.toFixed(2)}, this date's own threshold (from its validated plots).`
+                        : `Counts at ${countWith.threshold.toFixed(2)}, the model's threshold: provisional for this date until it has its own (Training tab, model check).`}
+                    </p>
+                  )}
+                </div>
+                {activeModel?.source === "huggingface" &&
+                  activeModel.hf_zero_shot && (
+                    <div className="space-y-1">
+                      <Label className="text-xs" htmlFor="inference-prompt">
+                        What to find (this run only)
+                      </Label>
+                      <Textarea
+                        id="inference-prompt"
+                        data-testid="inference-prompt"
+                        rows={2}
+                        className="font-mono text-xs"
+                        value={activePrompt}
+                        placeholder="pod: one green cowpea pod, not a leaf"
+                        onChange={(e) =>
+                          setPromptOverrides((o) => ({
+                            ...o,
+                            [activeModelIdx]: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                  )}
+                <div>
+                  <Label className="mb-1.5 text-xs" htmlFor="inference-source">
+                    Image source
+                  </Label>
+                  <Select
+                    value={String(sourceIdx)}
+                    onValueChange={(v) => setSourceIdx(Number(v))}
+                  >
+                    <SelectTrigger
+                      id="inference-source"
+                      data-testid="inference-source"
+                      className="w-full"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {sources.map((s, i) => (
+                        <SelectItem key={i} value={String(i)}>
+                          {s.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <code
+                    className="text-muted-foreground mt-1 block truncate text-[11px]"
+                    title={activePrefix}
+                  >
+                    {activePrefix}
+                  </code>
+                </div>
+                <div>
+                  <Label className="mb-1.5 text-xs" htmlFor="inference-mode">
+                    Run on
+                  </Label>
+                  <Select
+                    value={mode}
+                    onValueChange={(v) =>
+                      setMode(v as "single" | "all" | "some")
+                    }
+                  >
+                    <SelectTrigger
+                      id="inference-mode"
+                      data-testid="inference-mode"
+                      className="w-full"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="single">The image shown</SelectItem>
+                      <SelectItem value="all">
+                        Every image at this source
+                      </SelectItem>
+                      {sources[sourceIdx].plots && (
+                        <SelectItem value="some">
+                          Some plots (a treatment, or plot numbers)
+                        </SelectItem>
+                      )}
+                    </SelectContent>
+                  </Select>
+                  {mode === "some" && (
+                    <PlotSubsetPicker
+                      subset={subset}
+                      onChange={setSubset}
+                      columns={subsetColumns}
+                      chosen={chosen.length}
+                      of={plotImageNames.length}
+                    />
+                  )}
+                  {mode === "all" && (
+                    <p
+                      className="text-muted-foreground mt-1 text-xs"
+                      data-testid="inference-mode-all-note"
+                    >
+                      {images.length} image{images.length === 1 ? "" : "s"} in
+                      one job, counted per plot.
+                      {sourceIdx === 0
+                        ? " Counts are saved as traits, so they appear in Analyze."
+                        : sources[sourceIdx].plots
+                          ? " Counts from the raw frames are kept with the results; traits come from the orthomosaic's plot images."
+                          : " Raw frames have no plot identity, so counts aren't saved as traits."}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    data-testid="inference-submit"
+                    onClick={() => submit.mutate()}
+                    disabled={!activeImage || submit.isPending}
+                  >
+                    {submit.isPending ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    {mode === "all"
+                      ? "Run on every image"
+                      : mode === "some"
+                        ? `Run on ${chosen.length} plot${chosen.length === 1 ? "" : "s"}`
+                        : "Run on this image"}
+                  </Button>
+                  {submittedJobId && (
+                    <span className="text-muted-foreground text-xs">
+                      Job {submittedJobId.slice(0, 8)} ·{" "}
+                      {jobQuery.data?.status ?? "submitting…"}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="min-w-0 space-y-2">
+                {imagesQuery.isLoading ? (
+                  <div className="flex items-center justify-center py-8">
+                    <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
+                  </div>
+                ) : images.length === 0 ? (
+                  <p className="text-muted-foreground text-sm">
+                    No images at this source.
+                  </p>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={imageIdx === 0}
+                        onClick={() => setImageIdx((i) => Math.max(0, i - 1))}
+                        aria-label="Previous image"
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </Button>
+                      <span className="text-muted-foreground truncate text-xs">
+                        {activeImageName} · {imageIdx + 1} of {images.length}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={imageIdx >= images.length - 1}
+                        onClick={() =>
+                          setImageIdx((i) => Math.min(images.length - 1, i + 1))
+                        }
+                        aria-label="Next image"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </Button>
+                    </div>
+                    <div
+                      className="bg-muted relative overflow-hidden rounded border"
+                      data-testid="inference-image-viewer"
+                    >
+                      {activeImageBlob ? (
+                        <ZoomableOverlay
+                          autoRotate
+                          src={activeImageBlob}
+                          alt={activeImageName}
+                          predictions={filteredPredictions}
+                          className="h-[min(70svh,44rem)]"
+                          showBoxes={look.showBoxes}
+                          showLabels={look.showLabels}
+                          opacity={look.opacity}
+                        />
+                      ) : (
+                        <div className="flex h-[40vh] items-center justify-center">
+                          <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
+                        </div>
+                      )}
+                    </div>
+                    {filteredPredictions.length > 0 && (
+                      <OverlayControls look={look} onChange={setLook} />
+                    )}
+                  </>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {jobQuery.data?.status === "FAILED" && (
+            <p
+              className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-red-800 text-sm"
+              data-testid="inference-job-failed"
+            >
+              Inference failed:{" "}
+              {String(
+                (jobQuery.data as { error_message?: string | null })
+                  .error_message ?? "unknown error",
+              )}
+            </p>
+          )}
+
+          {jobQuery.data?.status === "COMPLETED" &&
+            isBatchInferenceResult(jobQuery.data.result) && (
+              <BatchInferenceSummary
+                result={jobQuery.data.result}
+                fileStem={`inference-${submittedJobId?.slice(0, 8) ?? "run"}`}
+                experiment={run.uploadScope?.experiment}
+              />
+            )}
+
+          {predictions && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Results</CardTitle>
+                <CardDescription>
+                  {predictions.length} raw detection
+                  {predictions.length === 1 ? "" : "s"}; showing{" "}
+                  {filteredPredictions.length} above threshold.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-sm" htmlFor="inference-threshold">
+                      Confidence threshold
+                    </Label>
+                    <span className="text-muted-foreground font-mono text-sm">
+                      {confThreshold.toFixed(2)}
+                    </span>
+                  </div>
+                  <Input
+                    id="inference-threshold"
+                    data-testid="inference-threshold"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={confThreshold}
+                    onChange={(e) =>
+                      setConfThreshold(parseFloat(e.target.value))
+                    }
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  {Object.entries(
+                    filteredPredictions.reduce<Record<string, number>>(
+                      (acc, p) => {
+                        acc[p.class] = (acc[p.class] ?? 0) + 1
+                        return acc
+                      },
+                      {},
+                    ),
+                  ).map(([cls, n]) => (
+                    <span
+                      key={cls}
+                      className="inline-flex items-center gap-1 rounded border px-2 py-0.5"
+                      style={{ borderColor: classColour(cls) }}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ background: classColour(cls) }}
+                      />
+                      {cls}: {n}
+                    </span>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+
+  if (task) {
+    return (
+      <>
+        <InferenceTaskView
+          groups={jobGroups}
+          task={task}
+          onTask={setTask}
+          onBack={() => (onCancel ? onCancel() : setTask(null))}
+          onRunModel={() => setRunPanel(true)}
+          plotImages={plotImageNames}
+          experimentId={run.uploadScope?.experimentId}
+          onUseTrained={useTrained}
+          initialSet={initialSet}
+          startWith={startWith}
+        />
+        {runSheet}
+      </>
+    )
+  }
 
   if (labeling && plotImageNames.length > 0) {
     return (
@@ -620,7 +1107,7 @@ export function InferenceTool({
             <CardDescription>
               {run.steps.inference?.jobIds?.length
                 ? "Models were run on this run (below) but are not in this pipeline's list. Add one with its button to run it again, or set up another."
-                : "Add a model to run on the plot images (Roboflow, Hugging Face, your own weights, or another provider), or start by labelling plot images yourself to build a training set."}
+                : "Add a model to run on the plot images (Roboflow, Hugging Face, your own weights, or another provider), or start by labeling plot images yourself to build a training set."}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-2">
@@ -628,7 +1115,7 @@ export function InferenceTool({
             <Button
               variant="outline"
               disabled={plotImageNames.length === 0}
-              onClick={() => setLabeling(true)}
+              onClick={() => setTask({ mode: "blank" })}
             >
               Label plot images
             </Button>
@@ -654,322 +1141,7 @@ export function InferenceTool({
         </div>
       )}
       {results}
-      <Sheet open={runPanel} onOpenChange={setRunPanel}>
-        <SheetContent
-          side="right"
-          className="w-[min(94vw,60rem)] overflow-y-auto sm:max-w-none"
-          data-testid="inference-run-panel"
-        >
-          <SheetHeader className="pb-0">
-            <SheetTitle>Run a model</SheetTitle>
-            <SheetDescription>
-              Try a model on the image shown, or on every image of this date.
-              For every date at once, use "Run across dates" on the run list.
-            </SheetDescription>
-          </SheetHeader>
-          <div className="space-y-3 px-4 pb-6">
-            {/* The choices on the left, the image they apply to on the right. */}
-            <Card className="border-0 py-0 shadow-none">
-              <CardContent className="grid gap-4 px-0 md:grid-cols-[minmax(15rem,20rem)_1fr]">
-                <div className="space-y-3">
-                  <div>
-                    <Label className="mb-1.5 text-xs" htmlFor="inference-model">
-                      Model
-                    </Label>
-                    <Select
-                      value={String(activeModelIdx)}
-                      onValueChange={(v) => setActiveModelIdx(Number(v))}
-                    >
-                      <SelectTrigger
-                        id="inference-model"
-                        data-testid="inference-model"
-                        className="w-full"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {models.map((m, i) => (
-                          <SelectItem key={i} value={String(i)}>
-                            {modelDisplayName(m)} · {sourceLabel(m.source)},{" "}
-                            {TASK_LABELS[m.task_type].toLowerCase()}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <p
-                      className="text-muted-foreground mt-1 text-xs"
-                      data-testid="inference-endpoint"
-                    >
-                      {endpointDescription(activeModel, localServerUrl)}
-                    </p>
-                  </div>
-                  {activeModel?.source === "huggingface" &&
-                    activeModel.hf_zero_shot && (
-                      <div className="space-y-1">
-                        <Label className="text-xs" htmlFor="inference-prompt">
-                          What to find (this run only)
-                        </Label>
-                        <Textarea
-                          id="inference-prompt"
-                          data-testid="inference-prompt"
-                          rows={2}
-                          className="font-mono text-xs"
-                          value={activePrompt}
-                          placeholder="pod: one green cowpea pod, not a leaf"
-                          onChange={(e) =>
-                            setPromptOverrides((o) => ({
-                              ...o,
-                              [activeModelIdx]: e.target.value,
-                            }))
-                          }
-                        />
-                      </div>
-                    )}
-                  <div>
-                    <Label
-                      className="mb-1.5 text-xs"
-                      htmlFor="inference-source"
-                    >
-                      Image source
-                    </Label>
-                    <Select
-                      value={String(sourceIdx)}
-                      onValueChange={(v) => setSourceIdx(Number(v))}
-                    >
-                      <SelectTrigger
-                        id="inference-source"
-                        data-testid="inference-source"
-                        className="w-full"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {sources.map((s, i) => (
-                          <SelectItem key={i} value={String(i)}>
-                            {s.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <code
-                      className="text-muted-foreground mt-1 block truncate text-[11px]"
-                      title={activePrefix}
-                    >
-                      {activePrefix}
-                    </code>
-                  </div>
-                  <div>
-                    <Label className="mb-1.5 text-xs" htmlFor="inference-mode">
-                      Run on
-                    </Label>
-                    <Select
-                      value={mode}
-                      onValueChange={(v) => setMode(v as "single" | "all")}
-                    >
-                      <SelectTrigger
-                        id="inference-mode"
-                        data-testid="inference-mode"
-                        className="w-full"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="single">The image shown</SelectItem>
-                        <SelectItem value="all">
-                          Every image at this source
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {mode === "all" && (
-                      <p
-                        className="text-muted-foreground mt-1 text-xs"
-                        data-testid="inference-mode-all-note"
-                      >
-                        {images.length} image{images.length === 1 ? "" : "s"} in
-                        one job, counted per plot.
-                        {sourceIdx === 0
-                          ? " Counts are saved as traits, so they appear in Analyze."
-                          : sources[sourceIdx].plots
-                            ? " Counts from the raw frames are kept with the results; traits come from the orthomosaic's plot images."
-                            : " Raw frames have no plot identity, so counts aren't saved as traits."}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button
-                      data-testid="inference-submit"
-                      onClick={() => submit.mutate()}
-                      disabled={!activeImage || submit.isPending}
-                    >
-                      {submit.isPending ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Play className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      {mode === "all"
-                        ? "Run on every image"
-                        : "Run on this image"}
-                    </Button>
-                    {submittedJobId && (
-                      <span className="text-muted-foreground text-xs">
-                        Job {submittedJobId.slice(0, 8)} ·{" "}
-                        {jobQuery.data?.status ?? "submitting…"}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="min-w-0 space-y-2">
-                  {imagesQuery.isLoading ? (
-                    <div className="flex items-center justify-center py-8">
-                      <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
-                    </div>
-                  ) : images.length === 0 ? (
-                    <p className="text-muted-foreground text-sm">
-                      No images at this source.
-                    </p>
-                  ) : (
-                    <>
-                      <div className="flex items-center justify-between gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={imageIdx === 0}
-                          onClick={() => setImageIdx((i) => Math.max(0, i - 1))}
-                          aria-label="Previous image"
-                        >
-                          <ChevronLeft className="h-4 w-4" />
-                        </Button>
-                        <span className="text-muted-foreground truncate text-xs">
-                          {activeImageName} · {imageIdx + 1} of {images.length}
-                        </span>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={imageIdx >= images.length - 1}
-                          onClick={() =>
-                            setImageIdx((i) =>
-                              Math.min(images.length - 1, i + 1),
-                            )
-                          }
-                          aria-label="Next image"
-                        >
-                          <ChevronRight className="h-4 w-4" />
-                        </Button>
-                      </div>
-                      <div
-                        className="bg-muted relative overflow-hidden rounded border"
-                        data-testid="inference-image-viewer"
-                      >
-                        {activeImageBlob ? (
-                          <ZoomableOverlay
-                            src={activeImageBlob}
-                            alt={activeImageName}
-                            predictions={filteredPredictions}
-                            className="h-[min(70svh,44rem)]"
-                            showBoxes={look.showBoxes}
-                            showLabels={look.showLabels}
-                            opacity={look.opacity}
-                          />
-                        ) : (
-                          <div className="flex h-[40vh] items-center justify-center">
-                            <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
-                          </div>
-                        )}
-                      </div>
-                      {filteredPredictions.length > 0 && (
-                        <OverlayControls look={look} onChange={setLook} />
-                      )}
-                    </>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-
-            {jobQuery.data?.status === "FAILED" && (
-              <p
-                className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-red-800 text-sm"
-                data-testid="inference-job-failed"
-              >
-                Inference failed:{" "}
-                {String(
-                  (jobQuery.data as { error_message?: string | null })
-                    .error_message ?? "unknown error",
-                )}
-              </p>
-            )}
-
-            {jobQuery.data?.status === "COMPLETED" &&
-              isBatchInferenceResult(jobQuery.data.result) && (
-                <BatchInferenceSummary
-                  result={jobQuery.data.result}
-                  fileStem={`inference-${submittedJobId?.slice(0, 8) ?? "run"}`}
-                  experiment={run.uploadScope?.experiment}
-                />
-              )}
-
-            {predictions && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Results</CardTitle>
-                  <CardDescription>
-                    {predictions.length} raw detection
-                    {predictions.length === 1 ? "" : "s"}; showing{" "}
-                    {filteredPredictions.length} above threshold.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <Label className="text-sm" htmlFor="inference-threshold">
-                        Confidence threshold
-                      </Label>
-                      <span className="text-muted-foreground font-mono text-sm">
-                        {confThreshold.toFixed(2)}
-                      </span>
-                    </div>
-                    <Input
-                      id="inference-threshold"
-                      data-testid="inference-threshold"
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={confThreshold}
-                      onChange={(e) =>
-                        setConfThreshold(parseFloat(e.target.value))
-                      }
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    {Object.entries(
-                      filteredPredictions.reduce<Record<string, number>>(
-                        (acc, p) => {
-                          acc[p.class] = (acc[p.class] ?? 0) + 1
-                          return acc
-                        },
-                        {},
-                      ),
-                    ).map(([cls, n]) => (
-                      <span
-                        key={cls}
-                        className="inline-flex items-center gap-1 rounded border px-2 py-0.5"
-                        style={{ borderColor: classColour(cls) }}
-                      >
-                        <span
-                          className="h-2 w-2 rounded-full"
-                          style={{ background: classColour(cls) }}
-                        />
-                        {cls}: {n}
-                      </span>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-          </div>
-        </SheetContent>
-      </Sheet>
+      {runSheet}
     </div>
   )
 }

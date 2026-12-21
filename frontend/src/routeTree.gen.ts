@@ -20,6 +20,7 @@ import { Route as LayoutSettingsRouteImport } from './routes/_layout/settings'
 import { Route as LayoutDashboardRouteImport } from './routes/_layout/dashboard'
 import { Route as LayoutConsoleRouteImport } from './routes/_layout/console'
 import { Route as LayoutAdminRouteImport } from './routes/_layout/admin'
+import { Route as LayoutTrainingIndexRouteImport } from './routes/_layout/training/index'
 import { Route as LayoutProcessIndexRouteImport } from './routes/_layout/process/index'
 import { Route as LayoutGenotypingIndexRouteImport } from './routes/_layout/genotyping/index'
 import { Route as LayoutFilesIndexRouteImport } from './routes/_layout/files/index'
@@ -99,6 +100,11 @@ const LayoutConsoleRoute = LayoutConsoleRouteImport.update({
 const LayoutAdminRoute = LayoutAdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => LayoutRoute,
+} as any)
+const LayoutTrainingIndexRoute = LayoutTrainingIndexRouteImport.update({
+  id: '/training/',
+  path: '/training/',
   getParentRoute: () => LayoutRoute,
 } as any)
 const LayoutProcessIndexRoute = LayoutProcessIndexRouteImport.update({
@@ -270,6 +276,7 @@ export interface FileRoutesByFullPath {
   '/files': typeof LayoutFilesIndexRoute
   '/genotyping': typeof LayoutGenotypingIndexRoute
   '/process': typeof LayoutProcessIndexRoute
+  '/training': typeof LayoutTrainingIndexRoute
   '/process/$workspaceId/pipeline': typeof LayoutProcessWorkspaceIdPipelineRoute
   '/process/$workspaceId/tool': typeof LayoutProcessWorkspaceIdToolRoute
   '/process/jobs/$jobId': typeof LayoutProcessJobsJobIdRoute
@@ -306,6 +313,7 @@ export interface FileRoutesByTo {
   '/files': typeof LayoutFilesIndexRoute
   '/genotyping': typeof LayoutGenotypingIndexRoute
   '/process': typeof LayoutProcessIndexRoute
+  '/training': typeof LayoutTrainingIndexRoute
   '/process/$workspaceId/pipeline': typeof LayoutProcessWorkspaceIdPipelineRoute
   '/process/$workspaceId/tool': typeof LayoutProcessWorkspaceIdToolRoute
   '/process/jobs/$jobId': typeof LayoutProcessJobsJobIdRoute
@@ -346,6 +354,7 @@ export interface FileRoutesById {
   '/_layout/files/': typeof LayoutFilesIndexRoute
   '/_layout/genotyping/': typeof LayoutGenotypingIndexRoute
   '/_layout/process/': typeof LayoutProcessIndexRoute
+  '/_layout/training/': typeof LayoutTrainingIndexRoute
   '/_layout/process/$workspaceId/pipeline': typeof LayoutProcessWorkspaceIdPipelineRoute
   '/_layout/process/$workspaceId/tool': typeof LayoutProcessWorkspaceIdToolRoute
   '/_layout/process/jobs/$jobId': typeof LayoutProcessJobsJobIdRoute
@@ -386,6 +395,7 @@ export interface FileRouteTypes {
     | '/files'
     | '/genotyping'
     | '/process'
+    | '/training'
     | '/process/$workspaceId/pipeline'
     | '/process/$workspaceId/tool'
     | '/process/jobs/$jobId'
@@ -422,6 +432,7 @@ export interface FileRouteTypes {
     | '/files'
     | '/genotyping'
     | '/process'
+    | '/training'
     | '/process/$workspaceId/pipeline'
     | '/process/$workspaceId/tool'
     | '/process/jobs/$jobId'
@@ -461,6 +472,7 @@ export interface FileRouteTypes {
     | '/_layout/files/'
     | '/_layout/genotyping/'
     | '/_layout/process/'
+    | '/_layout/training/'
     | '/_layout/process/$workspaceId/pipeline'
     | '/_layout/process/$workspaceId/tool'
     | '/_layout/process/jobs/$jobId'
@@ -555,6 +567,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin'
       preLoaderRoute: typeof LayoutAdminRouteImport
+      parentRoute: typeof LayoutRoute
+    }
+    '/_layout/training/': {
+      id: '/_layout/training/'
+      path: '/training'
+      fullPath: '/training'
+      preLoaderRoute: typeof LayoutTrainingIndexRouteImport
       parentRoute: typeof LayoutRoute
     }
     '/_layout/process/': {
@@ -814,6 +833,7 @@ interface LayoutRouteChildren {
   LayoutFilesIndexRoute: typeof LayoutFilesIndexRoute
   LayoutGenotypingIndexRoute: typeof LayoutGenotypingIndexRoute
   LayoutProcessIndexRoute: typeof LayoutProcessIndexRoute
+  LayoutTrainingIndexRoute: typeof LayoutTrainingIndexRoute
   LayoutProcessJobsJobIdRoute: typeof LayoutProcessJobsJobIdRoute
   LayoutGenotypingStudyIdGwasJobIdRoute: typeof LayoutGenotypingStudyIdGwasJobIdRoute
 }
@@ -830,6 +850,7 @@ const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutFilesIndexRoute: LayoutFilesIndexRoute,
   LayoutGenotypingIndexRoute: LayoutGenotypingIndexRoute,
   LayoutProcessIndexRoute: LayoutProcessIndexRoute,
+  LayoutTrainingIndexRoute: LayoutTrainingIndexRoute,
   LayoutProcessJobsJobIdRoute: LayoutProcessJobsJobIdRoute,
   LayoutGenotypingStudyIdGwasJobIdRoute: LayoutGenotypingStudyIdGwasJobIdRoute,
 }

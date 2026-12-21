@@ -9,7 +9,9 @@ description: Run a detection, segmentation or classification model (Roboflow, Hu
 
 1. `run_inference` with `run` (words naming the pipeline run: its site and date as the person said them) and `model` in short form: `huggingface:<model id>`, `roboflow:<model id>` or `weights:<path>`. Do not build storage paths yourself: `run` finds the plot images and chooses where the predictions go.
 2. Its result has a `next` list: make those two calls in order (`wait_jobs`, then `inference_stats`).
-3. Report the numbers `inference_stats` gives: images, detections, how many images had none.
+3. Report the numbers `inference_stats` gives: images, detections, how many images had none. If `run_inference` returned a `report_card`, say its `tell_the_person` sentence with the numbers: a count on a date where the model disagrees with the held-out plots is not a reliable count.
+4. Counting across an experiment's flights ("all dates", "the late flights"): `model_health` with the experiment first. Where it lists `disagrees_on` dates, tell the person and offer `classifier_loop` before running the model on those dates.
+5. The person says they answered the loop's yes / no pages: `classifier_loop` with `action: start`, `refit: true` (and `fresh` as `model_health` shows for that object's `classifier_loop`), then report its `per_date` (counts where calibrated, a relative index elsewhere) and `checks_by_date`. Running the model again or reading old predictions does not use their answers.
 Few or no detections is a result: say so plainly; do not lower the threshold until something appears.
 Asked about predictions that already exist ("did it work?", a `.json` under `predictions/`): one call, `inference_stats` with `predictions_path`; do not run the model again.
 
@@ -59,6 +61,11 @@ Never print or repeat an API key or token back to the person.
   5, 50–59, 500–599.
 - `count_label` names the result (use a different one per model);
   `iou_threshold` merges overlapping boxes.
+- A trained model (`weights:`) without `confidence_threshold` counts at its
+  own threshold for that date when the Training tab's model check set one
+  (from the date's validated plots), else at the model's threshold. Say which
+  when reporting counts: a date without its own threshold is provisional, and
+  dense dates then tend to come out low and sparse ones high.
 
 ## Look at the numbers
 
@@ -104,7 +111,7 @@ with an import or unknown-source error — report that rather than retrying.
 ## Label and train a model of your own
 
 When no model counts the object well (check with a few `label_view`
-pictures first), build a labelled set and train one. It is the same set the
+pictures first), build a labeled set and train one. It is the same set the
 app's Label & train tool shows, so the person can review or continue it there.
 
 1. `label_propose` with `run`, a set `name` (one per object, e.g. `flowers`)
@@ -122,17 +129,87 @@ app's Label & train tool shows, so the person can review or continue it there.
    should work across the season; each run keeps its own set.
 4. `train_model` with `runs` (all the runs whose sets to use), `name` (also the
    trait name), `base` (`yolo11s`, or `weights:<path>` of an earlier model of the
-   same object to fine-tune it). Then `wait_jobs` and `train_result`: precision,
-   recall and mAP50 on held-out images.
+   same object to fine-tune it: a new version of it). `light_robust` (default 2)
+   also trains on darker, brighter, glare and shadow copies; `val_dates` holds
+   one or two dates out (a sunny and a dull one) to score the model on days it
+   has not seen. Then `wait_jobs` and `train_result`: precision, recall and
+   mAP50, overall and per date (`metrics_by_date`).
+5. Quicker, when a detector already finds the object roughly (a model trained
+   elsewhere on the same kind of object, or an earlier version): `train_model`
+   with `kind=classifier` and `proposer=weights:<that detector>`. It trains in
+   minutes without a GPU, from the fully validated (complete) plots only, and
+   sets a counting threshold per date. On cowpea flowers it counted as well as
+   a detector trained on every labeled plot after ~300 labeling decisions.
+   It cannot count objects the proposer never boxes: `train_result` gives
+   `proposer_recall`; below ~0.7, say the counts are a lower bound and suit
+   comparing plots and genotypes rather than absolute counts. Run it with
+   `run_inference` like any weights.
+
+### Faster: pseudo-labels and quick verification
+
+When a model already finds most objects, its own detections can be the
+labels. `label_pseudo` with `run`, `name`, `from_job` (that model's inference
+job on the run) and `count` (frames picked across the run's brightness):
+detections at or above `keep_at` (0.6) become labels, those down to `ask_at`
+(0.25) become yes / no questions. The person answers them in the app (Label
+& train → Quick verify, Y / N per object); tell them how many there are. Do
+this on several dates, dull and sunny, then `train_model` from the current
+model's weights. Unchecked pseudo-labels repeat the model's mistakes: keep
+`keep_at` high, and compare the new version with the old on a pair of days
+with different light (counts per plot should agree) before replacing it.
 5. Run it with `run_inference` (`model` = `weights:<weights_path>`), check with
    `inference_stats` and a few `label_view`-style looks, and compare with the
    old model (`compare_predictions`) before running every date.
 
 `label_set` shows how far a set is (images done, objects per class).
 
+### Sets, models and scores across experiments
+
+The app's Training tab shows every labeled set and model; these tools see the same:
+
+- `label_sets` lists every set: its dates, objects, where the labels came from (drawn,
+  confirmed, kept without asking, waiting) and its role. An `unchecked_share` above 0.6
+  means the model mostly learns its own detections: have the person check more proposals
+  before training again.
+- `label_set_role role=test` holds a set out for testing (drawn by hand or fully checked
+  sets are best). Test sets are never trained on: `train_model` refuses them.
+- `model_list` lists every model (shared by all experiments) with what its numbers were
+  measured on and the default per object.
+- `model_score model=… test_set=…` scores a model on a test set's images: count error,
+  bias, correlation and the images it found nothing on, saved where the app shows it.
+  Compare models only on the same test set; their own validation numbers are not
+  comparable. A model that finds nothing on many test images, or a new version worse
+  than its parent there, needs checked labels from images like those (another date, the
+  other light) before the next version.
+
+### Can the model be trusted? The report card and the classifier loop
+
+Before counting with a model over a season, read its report card, and say what it shows
+before acting on it:
+
+- `model_health experiment=…` gives, per object of the experiment's validation plan
+  (Training → Validate), the share of the person's objects on validated plots the model
+  found, the share of its boxes that are false, and the route: `as-is` (count with it),
+  `classifier` (add a crop classifier) or `other-model` (it finds under 10 %). It names
+  the dates to validate next when fewer than three are checked, and the held-out (test)
+  plots per date that a ranking is checked against.
+- Route `classifier`, or a date where the counts disagree with the held-out plots: offer
+  the classifier loop. `classifier_loop action=prepare` caches every plot image's boxes
+  once (minutes on a GPU worker); `action=start` puts the first page of 25 unsure tiles
+  in the app. The person answers the tiles (yes / no) in Training → Validate →
+  Classifier loop; it refits after each page. About 15 answers per date, 100 at least,
+  is the suggested goal; a page takes under a minute.
+- `classifier_loop action=status` reports answers, minutes, and whether the ranking has
+  settled and each date passes its held-out check. A steady ranking is not proof of
+  accuracy: a date without held-out plots (3 or more, `label_set_role role=test`) is
+  unchecked; say so, and suggest validating a few plots there.
+- The loop's index is relative (summed probabilities per plot): compare plots within a
+  date, not across dates, unless held-out plots calibrate each date.
+
 ## A measurement without a model
 
-`canopy_cover` with a `…/PlotImages/` prefix measures green cover (0-1) of
-every plot image from colour and stores it as a per-plot trait. It needs no
-model and no worker. When a detector finds little (objects only a few pixels
+`vegetation_fraction` with `run` measures the green share (0-1) of every
+plot and stores it as the trait `Vegetation_Fraction` (from the orthomosaic
+through `extract_traits` when the run has one, else from each plot image).
+It needs no model. When a detector finds little (objects only a few pixels
 wide), this is the honest fallback: report it as cover, not as a count.

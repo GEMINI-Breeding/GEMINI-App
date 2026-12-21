@@ -34,8 +34,14 @@ from typing import Any, Optional
 # ── names ───────────────────────────────────────────────────────────────────
 
 
+def _label(h: Any) -> str:
+    """A header as written, without a byte-order mark or a trailing colon
+    ("Plot:", "100 sw (g):" on hand-made lab sheets)."""
+    return str(h or "").replace("\ufeff", "").strip().rstrip(":").strip()
+
+
 def _norm(h: Any) -> str:
-    return re.sub(r"[\s._#/()-]+", " ", str(h or "").strip().lower()).strip()
+    return re.sub(r"[\s._#/()-]+", " ", _label(h).lower()).strip()
 
 
 # In order of preference within each kind.
@@ -113,7 +119,8 @@ def _sheets(path: Path, sheet: Optional[str]) -> list[dict]:
             dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
         except csv.Error:                       # long rows of mostly empty cells: commas
             dialect = csv.excel
-        rows = [[c.strip() for c in r] for r in csv.reader(text.splitlines(), dialect)]
+        # A byte-order mark can sit inside a row too (files joined by hand).
+        rows = [[c.replace("\ufeff", "").strip() for c in r] for r in csv.reader(text.splitlines(), dialect)]
         return [{"name": path.stem, "rows": rows, "merged": []}]
     try:
         import openpyxl
@@ -128,7 +135,7 @@ def _sheets(path: Path, sheet: Optional[str]) -> list[dict]:
     for ws in wb.worksheets:
         if sheet and ws.title != sheet:
             continue
-        rows = [["" if c is None else str(c).strip() for c in r]
+        rows = [["" if c is None else str(c).replace("\ufeff", "").strip() for c in r]
                 for r in ws.iter_rows(max_row=min(ws.max_row, 5000), values_only=True)]
         while rows and not any(rows[-1]):
             rows.pop()
@@ -166,13 +173,25 @@ def _header_map(header: list[str]) -> dict[str, list[int]]:
     return {k: v for k, v in found.items() if v}
 
 
+def _measured(rows: list[list[str]], ip: int) -> bool:
+    """Rows of plot numbers with numbers beside them (at least 3)."""
+    n = 0
+    for r in rows:
+        if ip < len(r) and _plot_label(r[ip]) is not None and any(
+                _num(v) is not None for j, v in enumerate(r) if j != ip):
+            n += 1
+    return n >= 3
+
+
 def _long_table(sheet: dict) -> Optional[dict]:
     rows = sheet["rows"]
     for h in range(min(40, len(rows))):
         cols = _header_map(rows[h])
         has_pos = ("tier" in cols and "bed" in cols) or "rowbed" in cols
         if not ("plot" in cols and (has_pos or "genotype" in cols or "crop" in cols)) and not has_pos:
-            continue
+            # A lab sheet: plot numbers and measurements, nothing else.
+            if "plot" not in cols or not _measured(rows[h + 1:h + 21], cols["plot"][0]):
+                continue
         body, blanks = [], 0
         for r in rows[h + 1:]:
             if not any(r):
@@ -214,10 +233,13 @@ def _long_table(sheet: dict) -> Optional[dict]:
             plot = _plot_label(r[ip]) if ip is not None else None
             if plot is None and (tier is None or bed is None):
                 continue
-            plots.append({"columns": {rows[h][i]: r[i] for i in range(len(rows[h])) if rows[h][i] and r[i]},
+            plots.append({"columns": {_label(rows[h][i]): r[i] for i in range(len(rows[h]))
+                                      if _label(rows[h][i]) and r[i]},
                           "plot": plot, "tier": tier, "bed": bed, "bed_span": span or 1,
                           "genotype": r[ig] if ig is not None else "", "crop_label": r[ic] if ic is not None else "",
-                          "crop_hint": r[ih] if ih is not None else "",
+                          # No crop column: the sheet's or file's name ("Cowpea",
+                          # "…_Sorghum.csv") may name it.
+                          "crop_hint": r[ih] if ih is not None else re.sub(r"[_.-]+", " ", sheet["name"]),
                           "block": r[iblock] if iblock is not None else "", "rep": r[irep] if irep is not None else "",
                           **_environment(r[iyear] if iyear is not None else "", r[iloc] if iloc is not None else "")})
         if plots:

@@ -277,9 +277,12 @@ def _write_trait(scope: dict, trait: str, units: str, values: dict, label: str) 
             "inserted": (res or {}).get("inserted_count", len(records))}
 
 
-def canopy_cover(args: dict) -> dict:
-    """Green cover (fraction of the image that is plant) for every plot image
-    under a prefix; optionally stored as a trait."""
+def vegetation_fraction(args: dict) -> dict:
+    """Vegetation fraction (the trait Vegetation_Fraction, 0-1) per plot.
+    Drone runs with an orthomosaic: the Extract traits step (EXTRACT_TRAITS),
+    which measures it from the orthomosaic. Plot photos and rover plots: the
+    same measure on every plot image (excess green > 0.1, small gaps closed,
+    over the image's valid pixels)."""
     if not args.get("images_prefix"):
         # Named by its run: the plot images of that run (orthomosaic plot images,
         # or the straightened plot frames when the plots were cut from the photos).
@@ -287,9 +290,19 @@ def canopy_cover(args: dict) -> dict:
         from .process_runs import SCOPE_KEYS
 
         if not args.get("run"):
-            raise ValueError("canopy_cover needs `run` (words naming the run) or `images_prefix`")
+            raise ValueError("vegetation_fraction needs `run` (words naming the run) or `images_prefix`")
         up = pick_run(str(args["run"])).get("uploadScope") or {}
-        args = {**args, "images_prefix": plot_images_prefix("Processed/" + "/".join(str(up[k]) for k in SCOPE_KEYS) + "/")}
+        directory = "Processed/" + "/".join(str(up[k]) for k in SCOPE_KEYS) + "/"
+        from . import multiortho
+
+        if multiortho.orthos_in(client(), directory):
+            # The run has an orthomosaic: the pipeline's own measurement.
+            from .field_tools import extract_traits
+
+            res = extract_traits({"path": directory})
+            return {"result": {"via": "extract_traits (EXTRACT_TRAITS on the orthomosaic)",
+                               **(res.get("result", res) if isinstance(res, dict) else {"jobs": res})}}
+        args = {**args, "images_prefix": plot_images_prefix(directory)}
     from concurrent.futures import ThreadPoolExecutor
     import io
 
@@ -316,11 +329,17 @@ def canopy_cover(args: dict) -> dict:
         m = _re.search(r"plot_(\d+)[_.]", name.rsplit("/", 1)[-1])
         if not m:
             return None
-        img = Image.open(io.BytesIO(c.thumbnail(name, 400))).convert("RGBA")
+        from PIL import ImageFilter
+
+        img = Image.open(io.BytesIO(c.thumbnail(name, 1024))).convert("RGBA")
         a = np.asarray(img, dtype=np.float32) / 255.0
         valid = (a[..., 3] > 0) & (a[..., :3].sum(axis=2) > 0.05)
+        # Excess green on normalized channels above 0.1, then a 5x5 closing
+        # (dilate, erode) as EXTRACT_TRAITS does on the orthomosaic.
         exg = (2 * a[..., 1] - a[..., 0] - a[..., 2]) / (a[..., :3].sum(axis=2) + 1e-6)
-        green = (exg > 0.08) & valid
+        mask = Image.fromarray(((exg > 0.1) * 255).astype(np.uint8))
+        mask = mask.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(5))
+        green = (np.asarray(mask) > 0) & valid
         return m.group(1), round(float(green.sum()) / max(1, int(valid.sum())), 4)
 
     with ThreadPoolExecutor(8) as pool:
@@ -333,23 +352,23 @@ def canopy_cover(args: dict) -> dict:
         out["values"] = values
     if args.get("save_as_trait", True) and scope:
         try:
-            out["stored"] = _write_trait(scope, str(args.get("trait_name") or "canopy cover"), "fraction", values,
-                                         "canopy cover")
+            out["stored"] = _write_trait(scope, "Vegetation_Fraction", "", values, "vegetation fraction")
         except Exception as e:
             # The measurement is made; only keeping it in the app failed. Say so, and give the numbers.
             out["stored"] = False
             out["not_stored_because"] = str(e)[-300:]
-            out["tell_the_person"] = (f"Mean green canopy cover is {out['mean']} over {out['plots']} plots (from "
+            out["tell_the_person"] = (f"Mean vegetation fraction is {out['mean']} over {out['plots']} plots (from "
                                       f"{out['min']} to {out['max']}). The values could not be saved in the app as a "
                                       "trait, so they are not in Analyze or on the map.")
     return {"result": out}
 
 
-_tool(canopy_cover, "Canopy cover (0-1): the fraction of each plot image that is green vegetation (excess green "
-      "> 0.08), for every plot image under a PlotImages prefix; stored as the trait 'canopy cover'. For plot "
-      "photos and rover plots. Drone runs: use extract_traits instead (vegetation fraction and plant height).",
-      {"run": {**_str, "description": "words naming the run whose plot images to measure"},
+_tool(vegetation_fraction, "Vegetation fraction (the trait Vegetation_Fraction, 0-1): the share of each plot that "
+      "is green vegetation. A run with an orthomosaic: runs extract_traits (EXTRACT_TRAITS, also plant height). "
+      "Plot photos and rover plots: the same measure on each plot image (excess green > 0.1), stored as "
+      "Vegetation_Fraction.",
+      {"run": {**_str, "description": "words naming the run whose plots to measure"},
        "images_prefix": {**_str, "description": "a PlotImages folder, instead of run"},
-       "trait_name": _str, "save_as_trait": {"type": "boolean"}, "limit": _int,
+       "save_as_trait": {"type": "boolean"}, "limit": _int,
        "values": {"type": "boolean", "description": "also return the value of every plot"}},
       [], track=False, group="inference")

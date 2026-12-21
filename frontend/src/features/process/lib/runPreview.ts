@@ -69,7 +69,7 @@ async function firstImage(
   }
 }
 
-function scopeOf(run: Run): AerialScope | null {
+export function scopeOf(run: Run): AerialScope | null {
   const u = run.uploadScope
   if (!u?.year || !u.experiment || !u.date || !u.platform || !u.sensor)
     return null
@@ -86,7 +86,7 @@ function scopeOf(run: Run): AerialScope | null {
 
 /** An orthomosaic of the run (its tiled "-Pyramid" copy when there is one), for a
  *  preview from the tile server: the runs whose only data is an orthomosaic. */
-async function orthoOf(scope: AerialScope): Promise<string | null> {
+export async function orthoOf(scope: AerialScope): Promise<string | null> {
   for (const prefix of [
     processedPrefix(scope),
     `${rawScopePrefix(scope)}Orthomosaic/`,

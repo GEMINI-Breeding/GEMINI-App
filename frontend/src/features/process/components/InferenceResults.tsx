@@ -2,8 +2,9 @@
  * InferenceResults — every inference job recorded on a run, from this screen
  * or from the agent, grouped by the model that ran it.
  *
- * For each model: how many plots it counted and the average count of its
- * latest finished job, earlier jobs below it, and a button that opens a job's
+ * For each model: a few plots of its latest finished job as close-ups with
+ * the detections drawn (InferencePreview), how many plots it counted and the
+ * average count, earlier jobs below it, and a button that opens a job's
  * results right under it (InferenceJobView). A model the pipeline does not list yet (one
  * the agent chose) can be added to it in one click, so it can be run again
  * by hand.
@@ -31,6 +32,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InferenceJobView } from "@/features/process/components/InferenceJobView"
+import { InferencePreview } from "@/features/process/components/InferencePreview"
 import {
   type InferenceModel,
   modelDisplayName,
@@ -72,7 +74,7 @@ function counted(j: JobOutput): string {
     ? `recounted at ≥ ${(p.confidence_threshold ?? 0).toFixed(2)} · `
     : ""
   const task = (j.parameters as { task_type?: string } | null)?.task_type
-  if (task === "classification") return `${rows.length} plots labelled`
+  if (task === "classification") return `${rows.length} plots labeled`
   const mean = rows.reduce((a, x) => a + (x.count ?? 0), 0) / rows.length
   return `${again}${rows.length} plots, mean ${mean.toFixed(1)} per plot`
 }
@@ -84,27 +86,12 @@ const STATUS: Record<string, string> = {
   PENDING: "bg-gray-500/10 text-gray-700",
 }
 
-export function InferenceResults({
-  run,
-  configured,
-  onAddModel,
-  actions,
-  onLabelBlank,
-}: {
-  run: Run
-  /** The pipeline's models; others found in jobs get "Add to pipeline". */
-  configured: InferenceModel[]
-  onAddModel: (m: InferenceModel) => void
-  /** Controls on the card's title line (run a model, set up models). */
-  actions?: ReactNode
-  /** "Label & train" from a blank start (no model's detections). Without it,
-   *  the card shows no Label & train control. */
-  onLabelBlank?: () => void
-}) {
-  const [open, setOpen] = useState<string | null>(null)
-  // The job whose detections a labelling session starts from (opens its
-  // results straight in labelling mode).
-  const [labelFrom, setLabelFrom] = useState<string | null>(null)
+/** Every inference job recorded on a run, grouped by model (newest first). */
+export function useInferenceGroups(run: Run): {
+  ids: string[]
+  loaded: JobOutput[]
+  groups: Group[]
+} {
   const ids = run.steps.inference?.jobIds ?? []
   const jobs = useQueries({
     queries: ids.map((jobId) => ({
@@ -118,9 +105,6 @@ export function InferenceResults({
     .map((q) => q.data)
     .filter((j): j is JobOutput => Boolean(j))
     .sort((a, b) => when(b).localeCompare(when(a)))
-
-  if (ids.length === 0) return null
-
   const groups: Group[] = []
   for (const j of loaded) {
     const m = modelFromJobParams(
@@ -137,9 +121,46 @@ export function InferenceResults({
         jobs: [j],
       })
   }
+  return { ids, loaded, groups }
+}
 
-  // Detection results over many plots: each can seed a labelling session
-  // (correcting a model is quicker than labelling from nothing).
+/** A finished run of a model over the plot images (it has results to open). */
+export function isOpenable(j: JobOutput): boolean {
+  return (
+    j.status === "COMPLETED" &&
+    isBatchInferenceResult((j as { result?: unknown }).result)
+  )
+}
+
+export function InferenceResults({
+  run,
+  configured,
+  onAddModel,
+  actions,
+  onLabelBlank,
+  onOpen,
+}: {
+  run: Run
+  /** The pipeline's models; others found in jobs get "Add to pipeline". */
+  configured: InferenceModel[]
+  onAddModel: (m: InferenceModel) => void
+  /** Controls on the card's title line (run a model, set up models). */
+  actions?: ReactNode
+  /** "Label & train" from a blank start (no model's detections). Without it,
+   *  the card shows no Label & train control. */
+  onLabelBlank?: () => void
+  /** Open a job's results (or labeling from its detections) in their own
+   *  view; without it they open under the job's line. */
+  onOpen?: (jobId: string, mode: "view" | "label") => void
+}) {
+  const [open, setOpen] = useState<string | null>(null)
+  // The job whose detections a labeling session starts from (opens its
+  // results straight in labeling mode).
+  const [labelFrom, setLabelFrom] = useState<string | null>(null)
+  const { ids, groups, loaded } = useInferenceGroups(run)
+  if (ids.length === 0) return null
+  // Detection results over many plots: each can seed a labeling session
+  // (correcting a model is quicker than labeling from nothing).
   const seeds = groups.flatMap((g) =>
     g.jobs
       .filter((j) => {
@@ -184,6 +205,7 @@ export function InferenceResults({
             key={String(job.id)}
             className="text-xs"
             onSelect={() => {
+              if (onOpen) return onOpen(String(job.id), "label")
               setLabelFrom(String(job.id))
               setOpen(String(job.id))
             }}
@@ -228,6 +250,12 @@ export function InferenceResults({
           const listed = g.model
             ? configured.some((c) => sameModel(c, g.model as InferenceModel))
             : true
+          // A look at the model's latest finished run over the plots.
+          const latest = g.jobs.find(
+            (j) =>
+              j.status === "COMPLETED" &&
+              isBatchInferenceResult((j as { result?: unknown }).result),
+          )
           return (
             <div
               key={`${g.name}-${g.model ? modelKey(g.model) : ""}`}
@@ -254,6 +282,16 @@ export function InferenceResults({
                   </Button>
                 )}
               </div>
+              {latest && open !== String(latest.id) && (
+                <InferencePreview
+                  job={latest}
+                  onOpen={() => {
+                    if (onOpen) return onOpen(String(latest.id), "view")
+                    setLabelFrom(null)
+                    setOpen(String(latest.id))
+                  }}
+                />
+              )}
               <ul className="mt-2 space-y-1">
                 {g.jobs.map((j) => (
                   <li key={j.id}>
@@ -286,6 +324,7 @@ export function InferenceResults({
                           className="h-6 px-2"
                           data-testid="inference-show-job"
                           onClick={() => {
+                            if (onOpen) return onOpen(String(j.id), "view")
                             setLabelFrom(null)
                             setOpen((o) =>
                               o === String(j.id) ? null : String(j.id),

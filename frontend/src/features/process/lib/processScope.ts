@@ -112,6 +112,8 @@ const setSiteId = (id: Id | null) => setScope({ ...current, siteId: id })
 const setPopulationId = (id: Id | null) =>
   setScope({ ...current, populationId: id })
 const reset = () => setScope(empty)
+/** Set every level at once (moving between experiments merged in the app). */
+export const setWholeScope = (next: ProcessScope) => setScope(next)
 
 export function useProcessScope(): ProcessScopeValue {
   const scope = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)

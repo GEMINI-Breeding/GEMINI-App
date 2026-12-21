@@ -49,7 +49,7 @@ export function comparable(
   records: TraitRecord[],
   f: ScopeSets,
   date: string | null,
-): { dates: string[]; traits: Set<string> } {
+): { dates: string[]; traits: Set<string>; populations: string[] } {
   const any = (set: Set<string>, v: string) => set.size === 0 || set.has(v)
   const scoped = records.filter(
     (r) =>
@@ -65,7 +65,10 @@ export function comparable(
   for (const r of scoped)
     if (!date || r.date.slice(0, 10) === date)
       for (const t of r.trait_columns) traits.add(t)
-  return { dates, traits }
+  const populations = [
+    ...new Set(scoped.map((r) => r.population).filter((p): p is string => !!p)),
+  ].sort()
+  return { dates, traits, populations }
 }
 
 /** Dates with trait records or an orthomosaic in the scope, newest first. */
@@ -87,6 +90,17 @@ export function mapDates(
   return [...by.entries()]
     .map(([date, v]) => ({ date, ...v }))
     .sort((a, b) => b.date.localeCompare(a.date))
+}
+
+/** The traits recorded anywhere in the scope (any date). */
+export function traitsInScope(
+  records: TraitRecord[],
+  scope: MapScope,
+): Set<string> {
+  const out = new Set<string>()
+  for (const r of records)
+    if (inScope(r, scope)) for (const t of r.trait_columns) out.add(t)
+  return out
 }
 
 /** The traits measured on `date` in the scope. */

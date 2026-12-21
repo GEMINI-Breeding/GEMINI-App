@@ -73,12 +73,14 @@ import {
 } from "@/features/process/lib/droneMarking"
 import {
   type FrameLayout,
+  frameCountOutliers,
   isComplete,
   laneName,
   lanePlotId,
   type PlotMarkingSnapshot,
   type PlotSelection,
   plotMarkingsDirectory,
+  plotOfFrames,
   SINGLE_LANE,
   type TrackPoint,
   translateMarkings,
@@ -263,21 +265,47 @@ function useFrameUrl(
 
 // ── GPS map ─────────────────────────────────────────────────────────────────
 
+/** Frame dots: in the selected plot, in another marked plot, in none. */
+const DOT_ACTIVE = "#2563eb"
+const DOT_PLOTS = ["#16a34a", "#65a30d"]
+const DOT_NONE = "#94a3b8"
+
 function GpsTrackMap({
   points,
   current,
   plots,
+  active,
+  boundaries,
+  onPick,
 }: {
   points: TrackPoint[]
   current: string | null
   plots: PlotSelection[]
+  /** Index of the selected plot. */
+  active: number
+  /** Plot boundaries the plots were marked from, drawn under the dots. */
+  boundaries: GeoJSON.FeatureCollection | null
+  /** A frame's dot was clicked. */
+  onPick: (image: string) => void
 }) {
   const el = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
   const layers = useRef<L.LayerGroup | null>(null)
+  // Thousands of frames: dots go on one canvas, not one SVG element each.
+  const canvas = useRef<L.Canvas | null>(null)
+  const pick = useRef(onPick)
+  pick.current = onPick
   const located = useMemo(
     () => points.filter((p) => p.lat != null && p.lon != null),
     [points],
+  )
+  const owner = useMemo(
+    () =>
+      plotOfFrames(
+        located.map((p) => p.image),
+        plots,
+      ),
+    [located, plots],
   )
 
   useEffect(() => {
@@ -288,6 +316,7 @@ function GpsTrackMap({
     })
     L.tileLayer(SATELLITE, { maxZoom: 22, maxNativeZoom: 19 }).addTo(m)
     layers.current = L.layerGroup().addTo(m)
+    canvas.current = L.canvas({ padding: 0.5 })
     map.current = m
     return () => {
       m.remove()
@@ -312,20 +341,33 @@ function GpsTrackMap({
       p.lat as number,
       p.lon as number,
     ]
-    L.polyline(located.map(ll), { color: "#94a3b8", weight: 2 }).addTo(g)
-    const index = new Map(located.map((p, i) => [p.image, i]))
-    for (const plot of plots) {
-      const a = plot.start_image ? index.get(plot.start_image) : undefined
-      const b = plot.end_image ? index.get(plot.end_image) : undefined
-      if (a == null || b == null) continue
-      const [s, e] = a <= b ? [a, b] : [b, a]
-      L.polyline(located.slice(s, e + 1).map(ll), {
-        color: "#16a34a",
-        weight: 5,
+    if (boundaries)
+      L.geoJSON(boundaries, {
+        style: { color: "#f8fafc", weight: 1, fillOpacity: 0.04 },
+        onEachFeature: (f, layer) => {
+          const q = f.properties ?? {}
+          const label = q.plot ?? q.Plot ?? q.plot_number ?? ""
+          if (label !== "") layer.bindTooltip(`Boundary ${label}`)
+        },
+      }).addTo(g)
+    L.polyline(located.map(ll), { color: "#94a3b8", weight: 1 }).addTo(g)
+    located.forEach((p, i) => {
+      const k = owner[i]
+      const colour =
+        k < 0 ? DOT_NONE : k === active ? DOT_ACTIVE : DOT_PLOTS[k % 2]
+      L.circleMarker(ll(p), {
+        renderer: canvas.current ?? undefined,
+        radius: k === active ? 3.5 : 2.5,
+        stroke: false,
+        fillColor: colour,
+        fillOpacity: k < 0 ? 0.6 : 0.95,
       })
-        .bindTooltip(`Plot ${plot.plot_id}`)
+        .bindTooltip(
+          `${p.image}${k >= 0 ? ` · plot ${plots[k]?.plot_id}` : " · in no plot"}`,
+        )
+        .on("click", () => pick.current(p.image))
         .addTo(g)
-    }
+    })
     const cur = located.find((p) => p.image === current)
     if (cur)
       L.circleMarker(ll(cur), {
@@ -334,14 +376,40 @@ function GpsTrackMap({
         weight: 2,
         fillColor: "#facc15",
         fillOpacity: 1,
+        interactive: false,
       }).addTo(g)
-  }, [located, plots, current])
+  }, [located, owner, plots, active, boundaries, current])
 
   // The container is always rendered so the map exists before the track
   // arrives; an empty track just gets a notice on top.
   return (
     <div className="relative h-full min-h-[420px] w-full">
       <div ref={el} className="absolute inset-0" data-testid="pm-gps-map" />
+      {located.length > 0 && (
+        <div className="bg-background/85 absolute bottom-2 left-2 z-[500] space-y-0.5 rounded px-2 py-1 text-[11px]">
+          <div className="flex items-center gap-1.5">
+            <span
+              className="inline-block h-2 w-2 rounded-full"
+              style={{ background: DOT_ACTIVE }}
+            />
+            this plot's frames
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span
+              className="inline-block h-2 w-2 rounded-full"
+              style={{ background: DOT_PLOTS[0] }}
+            />
+            other plots
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span
+              className="inline-block h-2 w-2 rounded-full"
+              style={{ background: DOT_NONE }}
+            />
+            in no plot · click a dot to open its frame
+          </div>
+        </div>
+      )}
       {located.length === 0 && (
         <div className="bg-background/90 text-muted-foreground absolute inset-0 z-[500] flex flex-col items-center justify-center gap-2 p-4 text-center text-sm">
           <MapIcon className="h-8 w-8 opacity-40" />
@@ -372,11 +440,14 @@ function PlotStrip({
   plots,
   current,
   imageSet,
+  outliers,
   onPick,
 }: {
   plots: PlotSelection[]
   current: number
   imageSet: Set<string>
+  /** Plots with far fewer or more frames than the median plot. */
+  outliers: Map<number, "short" | "long">
   onPick: (i: number) => void
 }) {
   return (
@@ -387,7 +458,9 @@ function PlotStrip({
       data-testid="pm-strip"
     >
       {plots.map((p, i) => {
+        const odd = outliers.get(i)
         const warn =
+          Boolean(odd) ||
           p.translated ||
           (isComplete(p) &&
             (!imageSet.has(p.start_image as string) ||
@@ -411,7 +484,7 @@ function PlotStrip({
             className={`min-w-0 flex-1 rounded-[1px] transition-all hover:opacity-80 ${colour} ${ring} ${
               i === current ? "h-3 ring-2 ring-primary" : "h-1.5"
             }`}
-            title={`Plot ${p.plot_id}${isComplete(p) ? "" : " · not marked"}${warn ? " · needs a look" : ""}${p.review === "ok" ? " · checked" : p.review === "corrected" ? " · corrected" : ""}`}
+            title={`Plot ${p.plot_id}${isComplete(p) ? "" : " · not marked"}${odd === "short" ? " · few frames for a plot" : odd === "long" ? " · many frames for a plot" : ""}${warn ? " · needs a look" : ""}${p.review === "ok" ? " · checked" : p.review === "corrected" ? " · corrected" : ""}`}
             aria-label={`Plot ${p.plot_id}`}
           />
         )
@@ -612,6 +685,45 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
     const i = name ? images.indexOf(name) : -1
     if (i >= 0) setCurrentIdx(i)
   }
+
+  const outliers = useMemo(
+    () => frameCountOutliers(images, plots),
+    [images, plots],
+  )
+  // The boundaries the plots were marked from, drawn on the GPS map.
+  const sourceBoundaries = useQuery({
+    queryKey: [
+      "plot-geometry",
+      "version",
+      droneSource?.directory,
+      droneSource?.version,
+    ],
+    enabled: Boolean(droneSource) && showGps,
+    staleTime: 10 * 60_000,
+    queryFn: async () => {
+      const res =
+        (await PlotGeometryService.apiPlotGeometryVersionsLoadLoadVersion({
+          requestBody: {
+            directory: droneSource?.directory as string,
+            version: droneSource?.version as number,
+          },
+        })) as unknown as {
+          state_snapshot?: { boundaries?: GeoJSON.FeatureCollection }
+        }
+      return res.state_snapshot?.boundaries ?? null
+    },
+  })
+  /** A frame's dot on the GPS map: show that frame, and select its plot. */
+  const pickFrame = useCallback(
+    (name: string) => {
+      const i = images.indexOf(name)
+      if (i < 0) return
+      setCurrentIdx(i)
+      const k = plotOfFrames(images, plots)[i]
+      if (k >= 0) setPlotPage(k)
+    },
+    [images, plots],
+  )
 
   const incomplete = plots.filter((p) => !isComplete(p))
   const canSave = plots.length > 0 && incomplete.length === 0 && Boolean(track)
@@ -991,6 +1103,9 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
                 points={shownPoints}
                 current={currentImage}
                 plots={plots}
+                active={plotPage}
+                boundaries={sourceBoundaries.data ?? null}
+                onPick={pickFrame}
               />
             </div>
           )}
@@ -1265,8 +1380,19 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
                 plots={plots}
                 current={plotPage}
                 imageSet={imageSet}
+                outliers={outliers}
                 onPick={goToPlot}
               />
+              {outliers.size > 0 && (
+                <p
+                  className="text-[11px] text-amber-700"
+                  data-testid="pm-frame-outliers"
+                >
+                  {outliers.size} plot{outliers.size === 1 ? " has" : "s have"}{" "}
+                  far fewer or more frames than most plots (amber): check their
+                  start and end.
+                </p>
+              )}
               <p
                 className="text-muted-foreground text-xs"
                 data-testid="pm-done-count"
