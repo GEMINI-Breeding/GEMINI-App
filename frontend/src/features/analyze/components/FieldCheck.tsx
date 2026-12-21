@@ -1,0 +1,564 @@
+/**
+ * FieldCheck — an image trait against measurements taken in the field.
+ *
+ * Model counts and image traits are checked in Training against what the
+ * person labeled in the images; this asks the next question: does the
+ * trait follow what is actually on the plots? The person picks a column of
+ * a reference dataset (Files → Reference data) and says whether it is the
+ * same quantity in the same units (flowers counted in the field) or a
+ * related one (days to flowering, yield). The server pairs plots (a dated
+ * reference with the nearest flight, an undated one with every flight) and
+ * reports agreement per date; for the same quantity also the error, the
+ * bias, whether the scale is right, and a straight-line calibration scored
+ * on dates (or plots) it was not fitted on.
+ *
+ * The trait's state (checked, or used knowingly without field data) is
+ * kept with the trait, and shown wherever the trait is chosen.
+ */
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Loader2 } from "lucide-react"
+import { useMemo, useState } from "react"
+import {
+  CartesianGrid,
+  ReferenceLine,
+  ResponsiveContainer,
+  Scatter,
+  ScatterChart,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts"
+import { TraitsService } from "@/client"
+import { Button } from "@/components/ui/button"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { idAsString } from "@/features/admin/lib/ids"
+import { chartTooltip } from "@/lib/chartTheme"
+import { traitLabel } from "@/lib/traitName"
+import { useReferenceDatasets } from "../hooks/useScopeReference"
+import {
+  type FieldCheckStatus,
+  fetchTraitCheck,
+  saveTraitCheckStatus,
+  type TraitCheckBlock,
+  type TraitCheckMode,
+  type TraitCheckResponse,
+} from "../lib/multivariate"
+
+const DATE_COLORS = [
+  "#2563eb",
+  "#dc2626",
+  "#16a34a",
+  "#9333ea",
+  "#ea580c",
+  "#0891b2",
+  "#ca8a04",
+  "#db2777",
+]
+
+const r2 = (v: number | null | undefined) => (v == null ? "—" : v.toFixed(2))
+const n3 = (v: number | null | undefined) =>
+  v == null ? "—" : Number(v.toPrecision(3)).toLocaleString()
+
+export interface FieldCheckState {
+  status: FieldCheckStatus
+  summary?: Record<string, unknown>
+  at?: string
+}
+
+/** Each trait's saved field-check state, by trait name. */
+export function useFieldChecks() {
+  return useQuery({
+    queryKey: ["dash-traits-all"],
+    staleTime: 5 * 60_000,
+    queryFn: () =>
+      TraitsService.apiTraitsAllGetAllTraits({ limit: 500, offset: 0 }),
+    select: (list) => {
+      const out = new Map<string, FieldCheckState>()
+      for (const t of (list ?? []) as {
+        trait_name?: string
+        trait_info?: unknown
+      }[]) {
+        let info = t.trait_info as Record<string, unknown> | string | null
+        if (typeof info === "string") {
+          try {
+            info = JSON.parse(info)
+          } catch {
+            info = null
+          }
+        }
+        const fc = (info as Record<string, unknown> | null)?.field_check as
+          | FieldCheckState
+          | undefined
+        if (t.trait_name && fc?.status) out.set(t.trait_name, fc)
+      }
+      return out
+    },
+  })
+}
+
+export const FIELD_CHECK_LABEL: Record<FieldCheckStatus, string> = {
+  checked: "checked against field data",
+  calibrated: "calibrated to field data",
+  acknowledged: "not checked against field data",
+}
+
+/** Words two names share (for putting the likely reference column first). */
+function overlap(a: string, b: string): number {
+  const words = (s: string) =>
+    new Set(
+      s
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length > 2 && !["count", "the", "per"].includes(w)),
+    )
+  const wa = words(a)
+  return [...words(b)].filter((w) => wa.has(w)).length
+}
+
+/** What the numbers say, in a sentence or two. */
+export function verdict(res: TraitCheckResponse): string {
+  const o = res.overall
+  if (res.status !== "ok" || !o) return ""
+  const rank =
+    o.spearman == null
+      ? "Too few plots to rank."
+      : `Ranks plots ${Math.abs(o.spearman) >= 0.7 ? "well" : Math.abs(o.spearman) >= 0.4 ? "moderately" : "poorly"} (Spearman ρ ${r2(o.spearman)} over ${o.n_plots} plot-dates` +
+        (o.genotype_spearman != null
+          ? `; ${r2(o.genotype_spearman)} on ${o.n_genotypes} genotype means).`
+          : ").")
+  if (res.mode !== "same" || o.slope == null || !o.mean_image) return rank
+  const ratio = (o.mean_reference ?? 0) / o.mean_image
+  const scale =
+    ratio > 1.15
+      ? `On average the field has ${ratio.toFixed(1)}× what the image trait gives`
+      : ratio < 0.87
+        ? `On average the image trait gives ${(1 / ratio).toFixed(1)}× what the field has`
+        : "On average the two agree in scale"
+  const held = res.calibration?.held_out
+  const cal = held
+    ? ` A straight-line calibration, scored on ${held.held_out_by === "date" ? "dates" : "plots"} it was not fitted on, is off by ${n3(held.mae)} on average (RMSE ${n3(held.rmse)}${held.r2 != null ? `, R² ${r2(held.r2)}` : ""}).`
+    : ""
+  return `${rank} ${scale} (mean ${n3(o.mean_image)} vs ${n3(o.mean_reference)}, error ${n3(o.rmse)}).${cal}`
+}
+
+export function FieldCheck({
+  traitName,
+  experimentNames,
+  seasonNames,
+  siteNames,
+  populations,
+}: {
+  traitName: string
+  experimentNames: string[]
+  seasonNames: string[]
+  siteNames: string[]
+  populations?: string[]
+}) {
+  const qc = useQueryClient()
+  const datasets = useReferenceDatasets()
+  const checks = useFieldChecks()
+  const state = checks.data?.get(traitName)
+
+  // Reference columns of datasets for this experiment and site (all of
+  // them when the scope is not narrowed), the likeliest match first.
+  const options = useMemo(() => {
+    const same = (a?: string | null, list?: string[]) =>
+      !list?.length ||
+      !a ||
+      list.some((b) => b.trim().toLowerCase() === a.trim().toLowerCase())
+    const out: {
+      key: string
+      datasetId: string
+      dataset: string
+      column: string
+      date: string | null
+      score: number
+    }[] = []
+    for (const d of datasets.data ?? []) {
+      if (!same(d.experiment, experimentNames) || !same(d.location, siteNames))
+        continue
+      for (const c of d.trait_columns ?? []) {
+        const id = idAsString(d.id)
+        out.push({
+          key: `${id}|${c}`,
+          datasetId: id,
+          dataset: d.name ?? "",
+          column: c,
+          date: d.dataset_date ?? null,
+          score: overlap(traitLabel(traitName), c),
+        })
+      }
+    }
+    return out.sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.dataset.localeCompare(b.dataset) ||
+        a.column.localeCompare(b.column),
+    )
+  }, [datasets.data, experimentNames, siteNames, traitName])
+
+  const [pick, setPick] = useState<string | null>(null)
+  const [mode, setMode] = useState<TraitCheckMode>("related")
+  const chosen = options.find((o) => o.key === pick) ?? null
+
+  const run = useMutation({
+    mutationFn: () =>
+      fetchTraitCheck({
+        trait_name: traitName,
+        reference_dataset_id: chosen?.datasetId ?? "",
+        reference_column: chosen?.column ?? "",
+        mode,
+        experiment_names: experimentNames.length ? experimentNames : undefined,
+        season_names: seasonNames.length ? seasonNames : undefined,
+        site_names: siteNames.length ? siteNames : undefined,
+        populations: populations?.length ? populations : undefined,
+      }),
+  })
+  const save = useMutation({
+    mutationFn: (status: FieldCheckStatus) =>
+      saveTraitCheckStatus({
+        trait_name: traitName,
+        status,
+        summary:
+          status === "acknowledged" || !run.data
+            ? undefined
+            : {
+                reference: run.data.reference,
+                mode: run.data.mode,
+                overall: run.data.overall,
+                calibration: run.data.calibration,
+              },
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["dash-traits-all"] }),
+  })
+
+  const res = run.data
+  return (
+    <div className="space-y-4" data-testid="field-check">
+      <div className="text-muted-foreground space-y-1 text-sm">
+        <p>
+          Training checks a model against what you labeled in the images. This
+          checks <strong>{traitLabel(traitName)}</strong> against what was
+          measured on the same plots in the field, so you know whether its
+          values can be read as field values or only as a ranking.
+        </p>
+        <p data-testid="field-check-state">
+          {state ? (
+            <>
+              Saved state: <strong>{FIELD_CHECK_LABEL[state.status]}</strong>
+              {state.at ? ` (${state.at.slice(0, 10)})` : ""}.
+            </>
+          ) : (
+            <>
+              Not checked against field data yet: its values are what the images
+              give, on the images' scale.
+            </>
+          )}
+        </p>
+      </div>
+
+      {options.length === 0 ? (
+        <div
+          className="rounded-md border p-3 text-sm"
+          data-testid="field-check-none"
+        >
+          <p>
+            No field measurements are loaded for this experiment and site.
+            Upload a table of measurements taken on these plots in{" "}
+            <strong>Files → Reference data</strong>: one row per plot, with the
+            plot number (or row and column) and a column per measurement. Give
+            it a date when the measurement was taken on one day (it is compared
+            with the nearest flight); leave the date out for a season
+            measurement such as yield or days to flowering (compared with every
+            flight).
+          </p>
+          <div className="mt-3 flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={save.isPending || state?.status === "acknowledged"}
+              onClick={() => save.mutate("acknowledged")}
+              data-testid="field-check-acknowledge"
+            >
+              Use without field data
+            </Button>
+            <span className="text-muted-foreground text-xs">
+              Records that this trait's values are image values, not calibrated
+              to the field.
+            </span>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1">
+            <span className="text-muted-foreground text-xs">
+              Field measurement
+            </span>
+            <Select value={pick ?? ""} onValueChange={setPick}>
+              <SelectTrigger className="w-80" data-testid="field-check-column">
+                <SelectValue placeholder="Pick a reference column" />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((o) => (
+                  <SelectItem key={o.key} value={o.key}>
+                    {o.column} · {o.dataset}
+                    {o.date ? ` · ${o.date}` : " · season"}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <span className="text-muted-foreground text-xs">It measures</span>
+            <Select
+              value={mode}
+              onValueChange={(v) => setMode(v as TraitCheckMode)}
+            >
+              <SelectTrigger className="w-64" data-testid="field-check-mode">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="same">
+                  The same thing, in the same units
+                </SelectItem>
+                <SelectItem value="related">
+                  Something related (correlation only)
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <Button
+            size="sm"
+            disabled={!chosen || run.isPending}
+            onClick={() => run.mutate()}
+            data-testid="field-check-run"
+          >
+            {run.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+            Compare
+          </Button>
+          {!state && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={save.isPending}
+              onClick={() => save.mutate("acknowledged")}
+              data-testid="field-check-acknowledge"
+            >
+              Use without checking
+            </Button>
+          )}
+        </div>
+      )}
+
+      {run.error && (
+        <p className="text-destructive text-sm">{String(run.error)}</p>
+      )}
+      {res && res.status !== "ok" && (
+        <p className="text-sm" data-testid="field-check-no-pairs">
+          No plot matched both: check that the reference uses the same plot
+          numbers (or rows and columns){" "}
+          {res.reference?.date
+            ? `and that a flight is within 3 days of ${res.reference.date}`
+            : ""}
+          .
+        </p>
+      )}
+      {res?.status === "ok" && res.overall && (
+        <Result
+          res={res}
+          traitName={traitName}
+          saving={save.isPending}
+          onSave={() => save.mutate("checked")}
+          saved={state?.status === "checked" || state?.status === "calibrated"}
+        />
+      )}
+    </div>
+  )
+}
+
+function Result({
+  res,
+  traitName,
+  saving,
+  saved,
+  onSave,
+}: {
+  res: TraitCheckResponse
+  traitName: string
+  saving: boolean
+  saved: boolean
+  onSave: () => void
+}) {
+  const same = res.mode === "same"
+  const dates = res.dates.map((d) => d.date)
+  const pairs = res.pairs ?? []
+  const lo = Math.min(...pairs.flatMap((p) => [p.x, p.y]))
+  const hi = Math.max(...pairs.flatMap((p) => [p.x, p.y]))
+  const cal = res.calibration
+  const cols: [string, (b: TraitCheckBlock) => string][] = [
+    ["Plots", (b) => String(b.n_plots)],
+    ["ρ plots", (b) => r2(b.spearman)],
+    ["ρ genotype means", (b) => r2(b.genotype_spearman)],
+    ...(same
+      ? ([
+          ["Mean image", (b) => n3(b.mean_image)],
+          ["Mean field", (b) => n3(b.mean_reference)],
+          ["Bias", (b) => n3(b.bias)],
+          ["RMSE", (b) => n3(b.rmse)],
+          ["Slope", (b) => n3(b.slope)],
+        ] as [string, (b: TraitCheckBlock) => string][])
+      : []),
+  ]
+  return (
+    <div className="space-y-3" data-testid="field-check-result">
+      <p className="text-sm">{verdict(res)}</p>
+      {res.days_apart != null && res.days_apart > 0 && (
+        <p className="text-muted-foreground text-xs">
+          The field measurement was taken {res.days_apart} day
+          {res.days_apart === 1 ? "" : "s"} from the flight it is compared with.
+        </p>
+      )}
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <ResponsiveContainer width="100%" height={300}>
+          <ScatterChart margin={{ top: 8, right: 16, bottom: 24, left: 8 }}>
+            <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
+            <XAxis
+              type="number"
+              dataKey="x"
+              name={traitLabel(traitName)}
+              fontSize={11}
+              domain={same ? [lo, hi] : ["auto", "auto"]}
+              label={{
+                value: `${traitLabel(traitName)} (image)`,
+                position: "insideBottom",
+                offset: -12,
+                fontSize: 11,
+              }}
+            />
+            <YAxis
+              type="number"
+              dataKey="y"
+              name={res.reference?.column}
+              fontSize={11}
+              domain={same ? [lo, hi] : ["auto", "auto"]}
+              label={{
+                value: `${res.reference?.column} (field)`,
+                angle: -90,
+                position: "insideLeft",
+                fontSize: 11,
+              }}
+            />
+            <Tooltip {...chartTooltip} cursor={{ strokeDasharray: "3 3" }} />
+            {same && (
+              <ReferenceLine
+                segment={[
+                  { x: lo, y: lo },
+                  { x: hi, y: hi },
+                ]}
+                stroke="#94a3b8"
+                strokeDasharray="4 3"
+                ifOverflow="extendDomain"
+              />
+            )}
+            {same && cal && (
+              <ReferenceLine
+                segment={[
+                  { x: lo, y: cal.intercept + cal.slope * lo },
+                  { x: hi, y: cal.intercept + cal.slope * hi },
+                ]}
+                stroke="#16a34a"
+                ifOverflow="hidden"
+              />
+            )}
+            {dates.map((d, i) => (
+              <Scatter
+                key={d}
+                name={d}
+                data={pairs.filter((p) => p.date === d)}
+                fill={DATE_COLORS[i % DATE_COLORS.length]}
+                fillOpacity={0.75}
+              />
+            ))}
+          </ScatterChart>
+        </ResponsiveContainer>
+        <div className="space-y-2 text-xs">
+          <div className="overflow-auto rounded-md border">
+            <table className="w-full tabular-nums">
+              <thead className="bg-muted/50">
+                <tr>
+                  <th className="px-2 py-1 text-left font-medium">Date</th>
+                  {cols.map(([h]) => (
+                    <th key={h} className="px-2 py-1 text-right font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {res.dates.map((d, i) => (
+                  <tr key={d.date} className="border-t">
+                    <td className="px-2 py-1">
+                      <span
+                        className="mr-1.5 inline-block h-2 w-2 rounded-full"
+                        style={{
+                          background: DATE_COLORS[i % DATE_COLORS.length],
+                        }}
+                      />
+                      {d.date}
+                    </td>
+                    {cols.map(([h, f]) => (
+                      <td key={h} className="px-2 py-1 text-right">
+                        {f(d)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+                {res.overall && res.dates.length > 1 && (
+                  <tr className="border-t font-medium">
+                    <td className="px-2 py-1">All</td>
+                    {cols.map(([h, f]) => (
+                      <td key={h} className="px-2 py-1 text-right">
+                        {f(res.overall as TraitCheckBlock)}
+                      </td>
+                    ))}
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          {same && cal && (
+            <p data-testid="field-check-calibration">
+              Calibration: field ≈ {n3(cal.intercept)} + {n3(cal.slope)} × image
+              (green line; gray: equal values).
+              {cal.held_out
+                ? ` On ${cal.held_out.held_out_by === "date" ? "dates" : "plots"} left out of the fit: mean error ${n3(cal.held_out.mae)}, RMSE ${n3(cal.held_out.rmse)}${cal.held_out.r2 != null ? `, R² ${r2(cal.held_out.r2)}` : ""}.`
+                : " Too few plots to score it on plots left out."}
+            </p>
+          )}
+          {!same && (
+            <p className="text-muted-foreground">
+              A related measurement shows whether the trait follows the field,
+              not whether its values are on the field's scale.
+            </p>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={saving || saved}
+            onClick={onSave}
+            data-testid="field-check-save"
+          >
+            {saved ? "Saved as checked" : "Save as checked"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}

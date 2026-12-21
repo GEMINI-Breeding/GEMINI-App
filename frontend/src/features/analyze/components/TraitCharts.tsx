@@ -36,6 +36,7 @@ import {
 import { recordDate } from "../lib/seasonTraits"
 import { fetchTraitRecords } from "../lib/traitRecords"
 import { AnovaTable } from "./AnovaTable"
+import { FieldCheck } from "./FieldCheck"
 import { GenotypeTrends } from "./GenotypeTrends"
 import { GgeBiplot } from "./GgeBiplot"
 import { HeritabilityPanel } from "./HeritabilityPanel"
@@ -98,6 +99,7 @@ export type ChartType =
   | "anova"
   | "heritability"
   | "gge"
+  | "field-check"
 type GroupBy = "none" | "experiment" | "season" | "site"
 
 /** Chart names as the chart picker shows them (also saved figures' names). */
@@ -113,6 +115,7 @@ const CHART_TITLES: Record<ChartType, string> = {
   anova: "ANOVA",
   heritability: "Heritability + BLUPs",
   gge: "GGE biplot",
+  "field-check": "Check against field data",
 }
 
 function extractUnique(
@@ -488,6 +491,9 @@ export function TraitCharts({
               <SelectItem value="anova">ANOVA</SelectItem>
               <SelectItem value="heritability">Heritability + BLUPs</SelectItem>
               <SelectItem value="gge">GGE biplot</SelectItem>
+              <SelectItem value="field-check">
+                Check against field data
+              </SelectItem>
             </SelectContent>
           </Select>
           {seasonWide && (
@@ -509,7 +515,8 @@ export function TraitCharts({
           chartType !== "spatial" &&
           chartType !== "anova" &&
           chartType !== "heritability" &&
-          chartType !== "gge" && (
+          chartType !== "gge" &&
+          chartType !== "field-check" && (
             <div className="space-y-1">
               <label
                 htmlFor="trait-charts-group-by"
@@ -685,6 +692,15 @@ export function TraitCharts({
             experimentNames={[...filterExperiment]}
             seasonNames={[...filterSeason]}
             siteNames={[...filterSite]}
+          />
+        )}
+        {chartType === "field-check" && (
+          <FieldCheck
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
           />
         )}
         {chartType === "gge" && (

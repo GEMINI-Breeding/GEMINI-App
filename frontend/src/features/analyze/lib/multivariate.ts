@@ -295,3 +295,88 @@ export interface ManovaResponse {
 export function fetchManova(req: MultivariateRequest): Promise<ManovaResponse> {
   return postJson<ManovaResponse>("/api/multivariate_analysis/manova", req)
 }
+
+// ---------------------------------------------------------------------------
+// An image trait against field measurements (backend trait_check.py)
+// ---------------------------------------------------------------------------
+
+export type TraitCheckMode = "same" | "related"
+
+export interface TraitCheckRequest {
+  trait_name: string
+  reference_dataset_id: string
+  reference_column: string
+  mode: TraitCheckMode
+  experiment_names?: string[]
+  season_names?: string[]
+  site_names?: string[]
+  populations?: string[]
+  max_days?: number
+}
+
+export interface TraitCheckBlock {
+  n_plots: number
+  spearman: number | null
+  pearson: number | null
+  n_genotypes: number
+  genotype_spearman: number | null
+  genotype_pearson: number | null
+  bias?: number
+  mae?: number
+  rmse?: number
+  mean_image?: number
+  mean_reference?: number
+  intercept?: number
+  slope?: number
+}
+
+export interface TraitCheckResponse {
+  status: "ok" | "no_pairs"
+  mode: TraitCheckMode
+  n_pairs: number
+  days_apart?: number | null
+  trait_name?: string
+  reference?: {
+    dataset_id: string
+    dataset: string
+    column: string
+    date: string | null
+  }
+  overall?: TraitCheckBlock
+  dates: ({ date: string } & TraitCheckBlock)[]
+  calibration?: {
+    intercept: number
+    slope: number
+    held_out: {
+      held_out_by: "date" | "plots"
+      n: number
+      bias: number
+      mae: number
+      rmse: number
+      r2: number | null
+    } | null
+  }
+  pairs?: {
+    date: string
+    plot: string
+    accession: string | null
+    x: number
+    y: number
+  }[]
+}
+
+export type FieldCheckStatus = "checked" | "calibrated" | "acknowledged"
+
+export function fetchTraitCheck(
+  req: TraitCheckRequest,
+): Promise<TraitCheckResponse> {
+  return postJson("/api/multivariate_analysis/trait_check", req)
+}
+
+export function saveTraitCheckStatus(body: {
+  trait_name: string
+  status: FieldCheckStatus
+  summary?: Record<string, unknown>
+}): Promise<{ trait_name: string; status: FieldCheckStatus; at: string }> {
+  return postJson("/api/multivariate_analysis/trait_check/status", body)
+}
