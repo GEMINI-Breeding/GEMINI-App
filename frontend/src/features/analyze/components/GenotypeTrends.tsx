@@ -9,7 +9,9 @@
  * previews it. It opens with the three highest genotypes picked.
  *
  * Dates sit at their real distance in time; "Space dates evenly" is the
- * person's choice.
+ * person's choice. Smoothing (off unless chosen) draws each line through a
+ * smoothed curve with the measured means left as faint dots, and the list's
+ * timing (peak, onset, end at half the peak) is read from what is drawn.
  */
 
 import { useMemo, useState } from "react"
@@ -26,10 +28,24 @@ import type { TraitRecordOutput } from "@/client"
 import { useTheme } from "@/components/theme-provider"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { chartTooltip } from "@/lib/chartTheme"
 import { type EndLabel, EndLabels } from "@/lib/EndLabels"
-import { timeAxis } from "@/lib/timeAxis"
+import { dateToMs, timeAxis } from "@/lib/timeAxis"
 import { recordAccession, recordDate } from "../lib/seasonTraits"
+import {
+  SMOOTH_METHODS,
+  type SmoothMethod,
+  smooth,
+  type Timing,
+  timing,
+} from "../lib/smoothing"
 
 const PICK_COLORS = [
   "#2563eb",
@@ -123,7 +139,7 @@ export function genotypeSeries(records: TraitRecordOutput[]): {
   return { dates, rows, median }
 }
 
-type SortKey = "mean" | "peak" | "peakDate" | "name"
+type SortKey = "mean" | "peak" | "peakDate" | "onset" | "name"
 
 const fmtDate = (d: string) => {
   const t = new Date(`${d}T12:00:00`)
@@ -131,6 +147,22 @@ const fmtDate = (d: string) => {
     ? d
     : t.toLocaleDateString(undefined, { day: "numeric", month: "short" })
 }
+const DAY = 86_400_000
+
+/** Days from the first flight (the flight's index when a date can't be read). */
+export function flightDays(dates: string[]): number[] {
+  const ms = dates.map(dateToMs)
+  if (ms.some((m) => Number.isNaN(m))) return dates.map((_, i) => i * 7)
+  return ms.map((m) => (m - ms[0]) / DAY)
+}
+
+const dayToDate = (dates: string[], day: number) => {
+  const t0 = dateToMs(dates[0])
+  return Number.isNaN(t0)
+    ? ""
+    : new Date(t0 + Math.round(day) * DAY).toISOString().slice(0, 10)
+}
+
 const fmt = (v: number) =>
   Math.abs(v) >= 100
     ? v.toFixed(0)
@@ -163,20 +195,65 @@ export function GenotypeTrends({
   const chosen = picked ?? ranked.slice(0, 3).map((r) => r.accession)
   const [hover, setHover] = useState<string | null>(null)
   const [even, setEven] = useState(false)
+  const [method, setMethod] = useState<SmoothMethod>("none")
+  const [span, setSpan] = useState(0.5)
+  const days = useMemo(() => flightDays(dates), [dates])
+  // What is drawn for each genotype, and the timing read from it.
+  const drawn = useMemo(
+    () =>
+      new Map(
+        rows.map((r) => [r.accession, smooth(method, days, r.values, span)]),
+      ),
+    [rows, method, days, span],
+  )
+  const timed = useMemo(
+    () =>
+      new Map(
+        rows.map((r) => [
+          r.accession,
+          timing(days, drawn.get(r.accession) ?? r.values),
+        ]),
+      ),
+    [rows, days, drawn],
+  )
+  const drawnMedian = useMemo(
+    () =>
+      method === "none"
+        ? median
+        : dates.map((_, i) => {
+            const v = rows
+              .map((r) => drawn.get(r.accession)?.[i])
+              .filter((x): x is number => typeof x === "number")
+              .sort((a, b) => a - b)
+            return v.length ? v[Math.floor(v.length / 2)] : null
+          }),
+    [method, median, dates, rows, drawn],
+  )
+  const tOf = (a: string): Timing | null => timed.get(a) ?? null
+  const peakOf = (r: GenotypeRow) => tOf(r.accession)?.peak ?? r.peak
+  const peakDateOf = (r: GenotypeRow) => {
+    const t = tOf(r.accession)
+    return t ? dates[t.peakIndex] : r.peakDate
+  }
 
-  const listed = useMemo(() => {
+  // A few dozen genotypes: sorted on every render.
+  const listed = (() => {
     const s = q.trim().toLowerCase()
     const out = rows.filter((r) => !s || r.accession.toLowerCase().includes(s))
     const by: Record<SortKey, (a: GenotypeRow, b: GenotypeRow) => number> = {
       mean: (a, b) => b.mean - a.mean,
-      peak: (a, b) => b.peak - a.peak,
+      peak: (a, b) => peakOf(b) - peakOf(a),
       peakDate: (a, b) =>
-        a.peakDate.localeCompare(b.peakDate) || b.peak - a.peak,
+        peakDateOf(a).localeCompare(peakDateOf(b)) || peakOf(b) - peakOf(a),
+      onset: (a, b) =>
+        (tOf(a.accession)?.onset ?? Number.POSITIVE_INFINITY) -
+          (tOf(b.accession)?.onset ?? Number.POSITIVE_INFINITY) ||
+        peakOf(b) - peakOf(a),
       name: (a, b) =>
         a.accession.localeCompare(b.accession, undefined, { numeric: true }),
     }
     return out.sort(by[sortKey])
-  }, [rows, q, sortKey])
+  })()
 
   if (dates.length < 2 || rows.length < 2)
     return (
@@ -186,13 +263,19 @@ export function GenotypeTrends({
       </p>
     )
 
+  const smoothed = method !== "none"
+  // The measured means as faint dots under a smoothed line ("<name>·raw").
+  const RAW = "·raw"
   const axis = timeAxis(
     dates.map((d, i) => {
       const o: { date: string; [k: string]: number | string | null } = {
         date: d,
-        __median: median[i],
+        __median: drawnMedian[i],
       }
-      for (const r of rows) o[r.accession] = r.values[i]
+      for (const r of rows) {
+        o[r.accession] = drawn.get(r.accession)?.[i] ?? null
+        if (smoothed) o[r.accession + RAW] = r.values[i]
+      }
       return o
     }),
     { even },
@@ -264,6 +347,13 @@ export function GenotypeTrends({
       </ResponsiveContainer>
     )
   }
+  const onsetText = (t: Timing | null) => {
+    if (!t || t.onset == null) return "—"
+    const on = fmtDate(dayToDate(dates, t.onset))
+    return t.end == null
+      ? `${on} · …`
+      : `${on} · ${Math.round(t.end - t.onset)} d`
+  }
   const toggle = (a: string) =>
     setPicked(
       chosen.includes(a)
@@ -307,9 +397,54 @@ export function GenotypeTrends({
               clear
             </button>
           )}
+          <div
+            className="text-muted-foreground ml-auto flex items-center gap-1.5"
+            title={SMOOTH_METHODS.find((m) => m.value === method)?.hint}
+          >
+            <span>Smoothing</span>
+            <Select
+              value={method}
+              onValueChange={(v) => setMethod(v as SmoothMethod)}
+            >
+              <SelectTrigger
+                className="h-7 w-36 text-xs"
+                data-testid="genotype-smoothing"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SMOOTH_METHODS.map((m) => (
+                  <SelectItem key={m.value} value={m.value} title={m.hint}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {method === "loess" && (
+              <Select
+                value={String(span)}
+                onValueChange={(v) => setSpan(Number(v))}
+              >
+                <SelectTrigger
+                  className="h-7 w-28 text-xs"
+                  title="The share of the flights each local fit uses: more is smoother."
+                  data-testid="genotype-smoothing-span"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {[0.3, 0.5, 0.75].map((x) => (
+                    <SelectItem key={x} value={String(x)}>
+                      span {x}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
           <label
             htmlFor="genotype-even-dates"
-            className="text-muted-foreground ml-auto flex items-center gap-1.5"
+            className="text-muted-foreground flex items-center gap-1.5"
             title="Off: flights sit at their real distance in time. On: the same distance between every flight."
           >
             <Checkbox
@@ -378,11 +513,29 @@ export function GenotypeTrends({
                 stroke={chosen.includes(a) ? colorOf(a) : "#64748b"}
                 strokeWidth={chosen.includes(a) ? 2.5 : 2}
                 strokeDasharray={chosen.includes(a) ? undefined : "4 3"}
-                dot={{ r: 2.5 }}
+                dot={smoothed ? false : { r: 2.5 }}
                 isAnimationActive={false}
                 connectNulls
               />
             ))}
+            {smoothed &&
+              shown.map((a) => (
+                <Line
+                  key={a + RAW}
+                  dataKey={a + RAW}
+                  stroke="none"
+                  dot={{
+                    r: 2.5,
+                    fill: chosen.includes(a) ? colorOf(a) : "#64748b",
+                    fillOpacity: 0.45,
+                    strokeWidth: 0,
+                  }}
+                  activeDot={false}
+                  isAnimationActive={false}
+                  tooltipType="none"
+                  legendType="none"
+                />
+              ))}
             <EndLabels
               labels={shown.flatMap((a) =>
                 endOf(a, chosen.includes(a) ? colorOf(a) : "#64748b"),
@@ -409,6 +562,7 @@ export function GenotypeTrends({
               ["mean", "Season mean"],
               ["peak", "Peak"],
               ["peakDate", "Earliest peak"],
+              ["onset", "Earliest onset"],
               ["name", "Name"],
             ] as [SortKey, string][]
           ).map(([k, l]) => (
@@ -449,8 +603,10 @@ export function GenotypeTrends({
                   </span>
                   <span className="text-muted-foreground text-right tabular-nums">
                     {sortKey === "peak" || sortKey === "peakDate"
-                      ? `${fmt(r.peak)} · ${fmtDate(r.peakDate)}`
-                      : fmt(r.mean)}
+                      ? `${fmt(peakOf(r))} · ${fmtDate(peakDateOf(r))}`
+                      : sortKey === "onset"
+                        ? onsetText(tOf(r.accession))
+                        : fmt(r.mean)}
                   </span>
                 </button>
               </li>
@@ -459,8 +615,10 @@ export function GenotypeTrends({
         </ul>
         <p className="text-muted-foreground text-[11px]">
           {sortKey === "peak" || sortKey === "peakDate"
-            ? "Highest value and the date it was reached."
-            : "Mean over the dates measured."}{" "}
+            ? `Highest value and the date it was reached${smoothed ? ", on the smoothed curve" : ""}.`
+            : sortKey === "onset"
+              ? `When the line first reaches half its peak, and the days until it falls back below half (… when it has not by the last flight)${smoothed ? "; read from the smoothed curve" : ""}.`
+              : "Mean over the dates measured."}{" "}
           Click to add to the chart (up to 6), hover to preview.
         </p>
       </div>
