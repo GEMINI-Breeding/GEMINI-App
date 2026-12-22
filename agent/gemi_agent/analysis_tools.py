@@ -593,6 +593,18 @@ def season_curve(args: dict) -> dict:
            "save": bool(args.get("save")), "replace": bool(args.get("save"))}
     if args.get("planting_date"):
         req["planting_date"] = str(args["planting_date"])[:10]
+    if args.get("reference") and not args.get("save"):
+        # Dated sheets of the column the person named, one per date (copies add nothing).
+        dated = [c for c in _reference_columns(rows) if c.get("date")]
+        cols = sorted({c["column"] for c in dated})
+        hit = match_trait(str(args["reference"]), cols)
+        if len(hit) != 1:
+            raise ValueError(f"say which field measurement to lay over the curves; dated ones here: {', '.join(cols) or 'none'}")
+        seen: dict[str, str] = {}
+        for c in dated:
+            if c["column"] == hit[0]:
+                seen.setdefault(str(c["date"])[:10], c["dataset_id"])
+        req["reference_dataset_ids"], req["reference_column"] = list(seen.values()), hit[0]
     res = client().post_json("/api/season_curves/fit", req)
     s = res["summary"]
     env = (res.get("environments") or [{}])[0]
@@ -614,6 +626,16 @@ def season_curve(args: dict) -> dict:
                 f"{_r(s.get('median_r2'), 2)}), time in {axis}.")
     if flagged:
         sentence += f" {len(flagged)} plots flagged: " + "; ".join(f"{n}× {m}" for m, n in notes.items()) + "."
+    ref = res.get("reference")
+    if ref:
+        out["field_vs_curve"] = [{"date": d["date"], "plots": d["plots"], "field_mean": _r(d["field_mean"]),
+                                  "curve_mean": _r(d["curve_mean"]), "r": _r(d.get("r"), 2)} for d in ref["dates"]]
+        if ref.get("notes"):
+            out["field_notes"] = ref["notes"]
+        worst = max(ref["dates"], key=lambda d: abs(d["field_minus_curve"] or 0), default=None)
+        if worst:
+            sentence += (f" Against {ref.get('column')}: the biggest gap is on {worst['date']} (field "
+                         f"{_r(worst['field_mean'])}, curve {_r(worst['curve_mean'])}, {worst['plots']} plots).")
     if res.get("saved"):
         out["saved_traits"] = res["saved"]["traits"]
         sentence += f" Saved {len(res['saved']['traits'])} season traits (one value per plot)."
@@ -652,6 +674,7 @@ _tool(season_curve, "Turn a trait measured on many flights (flower count, pod co
        "onset_percent": {"type": "number", "description": "onset = first day at this % of the peak (default 50)"},
        "save": {"type": "boolean", "description": "true to save the parameters as traits (only when the person asks)"},
        "compare_heritability": {"type": "boolean", "description": "true to compare H² per flight with the saved curve traits"},
+       "reference": {**_str, "description": "a dated field measurement to set against the curves (\"hand flower count\")"},
        "season": {**_str, "description": "a season if only one is wanted"},
        "site": {**_str, "description": "a site if only one is wanted"},
        "population": {**_str, "description": "the population (crop) when the field has more than one"}},
