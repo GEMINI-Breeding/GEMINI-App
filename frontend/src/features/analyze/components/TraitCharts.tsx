@@ -27,6 +27,7 @@ import {
 import { chartTooltip } from "@/lib/chartTheme"
 import { rowsToCsv } from "@/lib/figureExport"
 import { traitLabel } from "@/lib/traitName"
+import { shortTraitLabel } from "@/lib/traitSources"
 import {
   fetchAnova,
   fetchGGE,
@@ -421,9 +422,9 @@ export function TraitCharts({
     filterPopulation,
   ])
 
-  const valueLabel = traitUnits
-    ? `${traitLabel(traitName)} (${traitUnits})`
-    : traitLabel(traitName)
+  // The axis names the trait; the model is in the picker above the chart.
+  const axisName = shortTraitLabel(traitName, traitLabel)
+  const valueLabel = traitUnits ? `${axisName} (${traitUnits})` : axisName
 
   if (isLoading) {
     return (

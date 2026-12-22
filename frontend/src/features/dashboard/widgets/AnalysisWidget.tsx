@@ -50,6 +50,7 @@ import { readJson } from "@/features/training/lib/data"
 import { CHART_PRIMARY, chartActiveDot, chartTooltip } from "@/lib/chartTheme"
 import { timeAxis } from "@/lib/timeAxis"
 import { traitLabel } from "@/lib/traitName"
+import { shortTraitLabel } from "@/lib/traitSources"
 import { useTraitRecords } from "../hooks/useTraitData"
 import type { AnalysisConfig } from "../types"
 
@@ -931,7 +932,7 @@ function Genotypes({
   return (
     <GenotypeTrends
       records={q.data ?? []}
-      valueLabel={traitLabel(trait)}
+      valueLabel={shortTraitLabel(trait, traitLabel)}
       compact={config.compact}
     />
   )
