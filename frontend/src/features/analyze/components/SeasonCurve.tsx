@@ -38,7 +38,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { idAsString } from "@/features/admin/lib/ids"
 import { chartTooltip } from "@/lib/chartTheme"
+import { useReferenceDatasets } from "../hooks/useScopeReference"
 import {
   axisLabel,
   type CurveSpec,
@@ -137,6 +139,9 @@ export function SeasonCurve({
   const [onsetPct, setOnsetPct] = useState(50)
   const [heldOut, setHeldOut] = useState(false)
   const [replace, setReplace] = useState(true)
+  const refOptions = useDatedReferences(experimentNames, siteNames, traitName)
+  const [refPick, setRefPick] = useState<string>("none")
+  const chosenRef = refOptions.find((o) => o.key === refPick) ?? null
 
   const request = (save: boolean) => ({
     trait_name: traitName,
@@ -149,6 +154,12 @@ export function SeasonCurve({
     held_out: heldOut && !save,
     save,
     replace,
+    ...(chosenRef && !save
+      ? {
+          reference_dataset_ids: chosenRef.datasetIds,
+          reference_column: chosenRef.column,
+        }
+      : {}),
   })
   const preview = useMutation({ mutationFn: () => fitCurves(request(false)) })
   const save = useMutation({ mutationFn: () => fitCurves(request(true)) })
@@ -336,6 +347,31 @@ export function SeasonCurve({
               />
               % of the peak
             </label>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span>Lay field counts over the curves</span>
+              <Select value={refPick} onValueChange={setRefPick}>
+                <SelectTrigger
+                  className="h-7 w-56 text-xs"
+                  data-testid="season-curve-reference"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">None</SelectItem>
+                  {refOptions.map((o) => (
+                    <SelectItem key={o.key} value={o.key}>
+                      {o.column} ({o.dates.length}{" "}
+                      {o.dates.length === 1 ? "date" : "dates"})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {refOptions.length === 0 && (
+                <span className="text-muted-foreground">
+                  no dated reference sheets for this experiment and site
+                </span>
+              )}
+            </div>
             <label
               htmlFor="season-curve-f3"
               className="mt-2 flex items-center gap-2"
@@ -486,6 +522,7 @@ function FitResults({ result }: { result: FitResponse }) {
         </Select>
         <span className="text-muted-foreground">
           its plots' points and curves; black: the curve of its means
+          {result.reference ? "; hollow diamonds: the field counts" : ""}
         </span>
       </div>
       <ResponsiveContainer width="100%" height={300}>
@@ -532,6 +569,22 @@ function FitResults({ result }: { result: FitResponse }) {
                 stroke={PLOT_COLORS[i % PLOT_COLORS.length]}
                 strokeWidth={1.5}
                 dot={false}
+                isAnimationActive={false}
+              />
+            ) : null,
+          )}
+          {plots.map((p, i) =>
+            p.reference?.length ? (
+              <Scatter
+                key={`ref-${p.plot}`}
+                name={`plot ${p.plot} field`}
+                data={p.reference.map(([t, y]) => ({ t, y }))}
+                dataKey="y"
+                shape="diamond"
+                fill="none"
+                stroke={PLOT_COLORS[i % PLOT_COLORS.length]}
+                strokeWidth={2}
+                legendType="diamond"
                 isAnimationActive={false}
               />
             ) : null,
@@ -589,6 +642,8 @@ function FitResults({ result }: { result: FitResponse }) {
           ))}
         </tbody>
       </table>
+
+      {result.reference && <ReferenceTable reference={result.reference} />}
 
       {flagged.length > 0 && (
         <details className="text-xs">
@@ -754,5 +809,134 @@ function SavedTraitCheck({
         populations={scope.populations ?? []}
       />
     </section>
+  )
+}
+
+/**
+ * Reference sheet columns for this experiment and site that were measured on
+ * a date, grouped by column so one choice brings every dated sheet of it.
+ */
+function useDatedReferences(
+  experimentNames: string[],
+  siteNames: string[],
+  traitName: string,
+) {
+  const datasets = useReferenceDatasets()
+  return useMemo(() => {
+    const same = (a?: string | null, list?: string[]) =>
+      !list?.length ||
+      !a ||
+      list.some((b) => b.trim().toLowerCase() === a.trim().toLowerCase())
+    const by = new Map<string, { datasetIds: string[]; dates: Set<string> }>()
+    for (const d of datasets.data ?? []) {
+      if (!d.dataset_date) continue
+      if (!same(d.experiment, experimentNames) || !same(d.location, siteNames))
+        continue
+      for (const c of d.trait_columns ?? []) {
+        const e = by.get(c) ?? { datasetIds: [], dates: new Set<string>() }
+        // Copies of the same sheet (same date) add nothing: keep one.
+        const day = d.dataset_date.slice(0, 10)
+        if (!e.dates.has(day)) {
+          e.dates.add(day)
+          e.datasetIds.push(idAsString(d.id))
+        }
+        by.set(c, e)
+      }
+    }
+    const words = new Set(traitName.toLowerCase().split(/[^a-z0-9]+/))
+    const score = (c: string) =>
+      c
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length > 2 && words.has(w)).length
+    return [...by]
+      .map(([column, e]) => ({
+        key: column,
+        column,
+        datasetIds: e.datasetIds,
+        dates: [...e.dates].sort(),
+      }))
+      .sort(
+        (a, b) =>
+          score(b.column) - score(a.column) || a.column.localeCompare(b.column),
+      )
+  }, [datasets.data, experimentNames, siteNames, traitName])
+}
+
+/** Per reference date: field against the curve over the plots measured. */
+function ReferenceTable({
+  reference,
+}: {
+  reference: NonNullable<FitResponse["reference"]>
+}) {
+  const what =
+    reference.against === "smoothed"
+      ? "smoothed"
+      : reference.against === "points"
+        ? "images"
+        : "curve"
+  return (
+    <div className="space-y-1 text-xs" data-testid="season-curve-ref-table">
+      <h4 className="font-medium">
+        Field ({reference.column ?? reference.trait}) against the {what}
+      </h4>
+      {reference.dates.length === 0 ? (
+        <p className="text-muted-foreground">
+          No plot with field values has a {what} to compare with.
+        </p>
+      ) : (
+        <table className="w-full">
+          <thead className="text-muted-foreground">
+            <tr className="text-left">
+              <th className="font-normal">Date</th>
+              <th className="font-normal">Plots</th>
+              <th className="font-normal">Field mean</th>
+              <th className="font-normal">
+                {what[0].toUpperCase() + what.slice(1)} mean
+              </th>
+              <th className="font-normal">Field − {what}</th>
+              <th className="font-normal">Mean |difference|</th>
+              <th className="font-normal">r</th>
+            </tr>
+          </thead>
+          <tbody>
+            {reference.dates.map((d) => (
+              <tr key={d.date} className="border-t">
+                <td>{d.date}</td>
+                <td>{d.plots}</td>
+                <td>{fmt(d.field_mean)}</td>
+                <td>{fmt(d.curve_mean)}</td>
+                <td
+                  className={
+                    d.curve_mean !== null &&
+                    d.field_minus_curve !== null &&
+                    Math.abs(d.field_minus_curve) >
+                      0.5 * Math.max(Math.abs(d.curve_mean), 1)
+                      ? "text-amber-700"
+                      : ""
+                  }
+                >
+                  {fmt(d.field_minus_curve)}
+                </td>
+                <td>{fmt(d.mean_abs_diff)}</td>
+                <td>{d.plots >= 3 ? fmt(d.r) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {reference.dates.length > 0 && (
+        <p className="text-muted-foreground">
+          A date in amber is one where the field sees much more (or less) than
+          the curve: the images miss something there, or the curve's shape does
+          not fit that part of the season.
+        </p>
+      )}
+      {reference.notes.map((n) => (
+        <p key={n} className="text-amber-700">
+          {n}
+        </p>
+      ))}
+    </div>
   )
 }

@@ -54,6 +54,11 @@ export interface FitRequest extends Scope {
   held_out?: boolean
   save?: boolean
   replace?: boolean
+  /** Dated field measurements to lay over the curves: a trait recorded on
+   * several days, or a column of reference sheets (each sheet's date). */
+  reference_trait?: string
+  reference_dataset_ids?: string[]
+  reference_column?: string
 }
 
 export type Readouts = Record<
@@ -74,6 +79,17 @@ export interface SeriesFit {
   held_out_rmse?: number | null
 }
 
+/** How far the field is from the curve on one reference date. */
+export interface ReferenceDate {
+  date: string
+  plots: number
+  field_minus_curve: number | null
+  mean_abs_diff: number | null
+  r: number | null
+  field_mean: number | null
+  curve_mean: number | null
+}
+
 export interface PlotFit extends SeriesFit {
   experiment: string
   season: string
@@ -82,6 +98,9 @@ export interface PlotFit extends SeriesFit {
   plot: string
   plot_number: string | null
   accession: string | null
+  /** [day, field value] on each reference date, and field − curve there. */
+  reference?: [number, number][]
+  reference_residuals?: [number, number][]
 }
 
 export interface GenotypeFit extends SeriesFit {
@@ -116,6 +135,15 @@ export interface FitResponse {
     median_held_out_rmse: number | null
   }
   saved?: { traits: string[]; records: number; x_axis: string }
+  reference?: {
+    trait: string | null
+    column: string | null
+    dates: ReferenceDate[]
+    notes: string[]
+    /** What the field was set against: the fitted curve, the smoothed
+     * points, or the measured points joined. */
+    against?: "curve" | "smoothed" | "points"
+  } | null
 }
 
 export interface H2Row {
