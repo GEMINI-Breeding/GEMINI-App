@@ -515,3 +515,144 @@ _tool(trait_check, "Check a trait measured from images (a model's count, canopy 
                                 "the calibration predicts poorly on data it was not fitted on"},
        "name": {**_str, "description": "the calibrated copy's name (default \"<trait> · calibrated to <reference>\")"}},
       ["experiment", "trait"], track=False, group="analysis")
+
+
+# ── season curves: a trait through the season, as a few numbers per plot ─────
+
+_CURVE_WORDS = [
+    ("double_logistic", ("double logistic", "rise and fall", "green-up", "senescence")),
+    ("weibull_pulse", ("single peak", "weibull peak", "peak weibull", "flowering", "pulse")),
+    ("gaussian_peak", ("gaussian peak", "normal peak", "bell")),
+    ("lognormal_peak", ("log-normal", "lognormal")),
+    ("beta", ("beta",)),
+    ("linear_plateau", ("plateau", "linear")),
+    ("richards", ("richards",)),
+    ("gompertz", ("gompertz",)),
+    ("weibull", ("weibull",)),
+    ("logistic", ("logistic", "s-curve", "s curve", "growth curve", "sigmoid")),
+]
+
+
+def _curve_key(words: Optional[str]) -> Optional[str]:
+    w = str(words or "").strip().lower()
+    if not w or w in ("none", "no curve", "no", "readouts"):
+        return None
+    for key, said in _CURVE_WORDS:
+        if w == key or any(s in w for s in said):
+            return key
+    raise ValueError(f"no curve called {words!r}: logistic, gompertz, weibull, richards, linear plateau, "
+                     "single peak (weibull), gaussian peak, log-normal peak, beta, double logistic, or none")
+
+
+def _smoother(words: Optional[str]) -> tuple[str, float, float]:
+    """(method, width in days, LOESS span) from words like "gaussian 7 days", "loess 0.5"."""
+    import re as _re
+    w = str(words or "none").lower()
+    num = _re.search(r"(\d+(?:\.\d+)?)", w)
+    n = float(num.group(1)) if num else None
+    if "gauss" in w or "kernel" in w or "week" in w or "day" in w:
+        days = (n * 7 if n else 7.0) if "week" in w else (n or 7.0)
+        return "gaussian", days, 0.5
+    if "loess" in w or "lowess" in w:
+        return "loess", 7.0, n if n and n < 1 else 0.5
+    if "moving" in w or "average" in w:
+        return "moving", 7.0, 0.5
+    if "increas" in w or "isotonic" in w or "monoton" in w:
+        return "increasing", 7.0, 0.5
+    return "none", 7.0, 0.5
+
+
+def _season_curve_page(args: dict, trait: str) -> dict:
+    q = [("view", "single"), ("trait", trait), ("chart", "season-curve")]
+    q += [(k, args[k]) for k in ("experiment", "season", "site", "population") if args.get(k)]
+    return link("/analyze?" + "&".join(f"{k}={quote(str(v))}" for k, v in q), "Season curve")
+
+
+def season_curve(args: dict) -> dict:
+    """Fit each plot's season with a curve; read peak, onset, fastest rise; optionally save and compare H²."""
+    body, rows = _scope(args)
+    available = sorted({t for c in rows for t in c["trait_names"]})
+    said = args.get("trait") or ""
+    hits = match_trait(said, available) if said else []
+    # A trait made from another (its saved curve traits, a calibrated copy) is named
+    # "<source> · …": when the source matches too, the person means the source.
+    hits = [h for h in hits if not any(h.startswith(o + " · ") for o in hits if o != h)] or hits
+    if len(hits) != 1:
+        raise ValueError(f"say which trait ({'several match: ' + ', '.join(hits[:8]) if hits else 'traits here: ' + ', '.join(available[:20])})")
+    trait = hits[0]
+    curve = _curve_key(args.get("curve"))
+    method, width, span = _smoother(args.get("smooth"))
+    if args.get("planting_date") and args.get("keep_planting_date"):
+        exps, seasons = body.get("experiment_names") or [], body.get("season_names") or []
+        if len(exps) != 1 or len(seasons) != 1:
+            raise ValueError("to keep a planting date, name one experiment and one season")
+        client().post_json("/api/season_curves/planting_date", {"experiment_name": exps[0], "season_name": seasons[0],
+                                                                "planting_date": str(args["planting_date"])[:10]})
+    req = {**body, "trait_name": trait, "smoother": method, "width": width, "span": span, "curve": curve,
+           "onset_share": float(args.get("onset_percent") or 50) / 100,
+           "save": bool(args.get("save")), "replace": bool(args.get("save"))}
+    if args.get("planting_date"):
+        req["planting_date"] = str(args["planting_date"])[:10]
+    res = client().post_json("/api/season_curves/fit", req)
+    s = res["summary"]
+    env = (res.get("environments") or [{}])[0]
+    axis = "days after planting" if env.get("x_axis") == "dap" else "days after the first flight (no planting date kept)"
+    flagged = [p for p in res["plots"] if not p["ok"] or p.get("message")]
+    notes: dict[str, int] = {}
+    for p in flagged:
+        notes[p.get("message") or "not fitted"] = notes.get(p.get("message") or "not fitted", 0) + 1
+    gens = sorted((g for g in res["genotypes"] if g["ok"]), key=lambda g: g["readouts"].get("onset") or 1e9)
+    out: dict[str, Any] = {
+        "trait": trait, "curve": (res.get("curve") or {}).get("label") or "none (read the points)",
+        "smoothing": method if method == "none" else f"{method}" + (f" {width:g} days" if method == "gaussian" else ""),
+        "time": axis, "plots_fitted": f"{s['fitted']} of {s['plots']}", "median_r2": _r(s.get("median_r2"), 2),
+        "flagged": notes,
+        "earliest_onset": [{"genotype": g["accession"], "onset_day": _r(g["readouts"].get("onset"), 1)} for g in gens[:5]],
+        "see_it_in_the_app": _season_curve_page(args, trait),
+    }
+    sentence = (f"{trait}: a {out['curve']} curve fitted to {s['fitted']} of {s['plots']} plots (median R² "
+                f"{_r(s.get('median_r2'), 2)}), time in {axis}.")
+    if flagged:
+        sentence += f" {len(flagged)} plots flagged: " + "; ".join(f"{n}× {m}" for m, n in notes.items()) + "."
+    if res.get("saved"):
+        out["saved_traits"] = res["saved"]["traits"]
+        sentence += f" Saved {len(res['saved']['traits'])} season traits (one value per plot)."
+    if args.get("compare_heritability"):
+        h = client().post_json("/api/season_curves/heritability", {**body, "trait_name": trait})
+        fs = h["flights_summary"]
+        params = sorted((p for p in h["parameters"] if p.get("h2") is not None), key=lambda p: -p["h2"])
+        out["heritability"] = {"per_flight": {k: _r(v, 2) for k, v in fs.items()},
+                               "curve_traits": [{"trait": p["trait_name"].split(" · ", 1)[-1], "h2": _r(p["h2"], 2)}
+                                                for p in params]}
+        if fs.get("n"):
+            sentence += (f" Heritability on single flights ranges {_r(fs['min'], 2)}–{_r(fs['max'], 2)} (median "
+                         f"{_r(fs['median'], 2)})")
+            sentence += (f"; the most heritable saved curve trait is {params[0]['trait_name'].split(' · ', 1)[-1]} "
+                         f"({_r(params[0]['h2'], 2)})." if params else "; no curve traits are saved yet (save first).")
+    note = field_check_note([trait])
+    if note:
+        out["field_check_note"] = note
+    out["tell_the_person"] = sentence
+    return {"result": out}
+
+
+_tool(season_curve, "Turn a trait measured on many flights (flower count, pod count, canopy cover, height) into a few "
+      "numbers per plot for the season: optionally smooth each plot's points, fit a curve (logistic, Gompertz, Weibull, "
+      "single peak, beta, double logistic…), and read peak, onset, fastest rise and area from it. With save, the "
+      "parameters and readouts become season traits (one value per plot) for heritability, correlation and GWAS. With "
+      "compare_heritability, H² on each flight is set beside H² of the saved curve traits.",
+      {"experiment": {**_str, "description": "words naming the experiment"},
+       "trait": {**_str, "description": "the trait, in words (\"pod count\")"},
+       "curve": {**_str, "description": "logistic | gompertz | weibull | richards | linear plateau | single peak | "
+                 "gaussian peak | log-normal peak | beta | double logistic | none. Accumulating traits (pods, height): "
+                 "logistic; flowering: single peak"},
+       "smooth": {**_str, "description": "none (default) | gaussian <days> (\"one week gaussian\") | loess | moving average | increasing"},
+       "planting_date": {**_str, "description": "YYYY-MM-DD, only when the person gave it; time is then days after planting"},
+       "keep_planting_date": {"type": "boolean", "description": "true to keep the planting date with the season (only when the person asks)"},
+       "onset_percent": {"type": "number", "description": "onset = first day at this % of the peak (default 50)"},
+       "save": {"type": "boolean", "description": "true to save the parameters as traits (only when the person asks)"},
+       "compare_heritability": {"type": "boolean", "description": "true to compare H² per flight with the saved curve traits"},
+       "season": {**_str, "description": "a season if only one is wanted"},
+       "site": {**_str, "description": "a site if only one is wanted"},
+       "population": {**_str, "description": "the population (crop) when the field has more than one"}},
+      ["experiment", "trait"], track=False, group="analysis")
