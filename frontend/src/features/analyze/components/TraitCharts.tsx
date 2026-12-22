@@ -41,6 +41,7 @@ import { FieldCheck } from "./FieldCheck"
 import { GenotypeTrends } from "./GenotypeTrends"
 import { GgeBiplot } from "./GgeBiplot"
 import { HeritabilityPanel } from "./HeritabilityPanel"
+import { SeasonCurve } from "./SeasonCurve"
 import { SeasonDateTrend, SeasonTable } from "./SeasonViews"
 import { SpatialHeatmap } from "./SpatialHeatmap"
 
@@ -92,6 +93,7 @@ export type ChartType =
   | "histogram"
   | "date-trend"
   | "genotype-trend"
+  | "season-curve"
   | "season-table"
   | "forest"
   | "season-trend"
@@ -106,6 +108,7 @@ type GroupBy = "none" | "experiment" | "season" | "site"
 /** Chart names as the chart picker shows them (also saved figures' names). */
 const CHART_TITLES: Record<ChartType, string> = {
   "genotype-trend": "Genotypes through the season",
+  "season-curve": "Season curve (fit and save)",
   "date-trend": "Field through the season",
   "season-table": "Season table",
   histogram: "Histogram",
@@ -375,7 +378,7 @@ export function TraitCharts({
     [allRecords],
   )
   const overTime = (c: ChartType) =>
-    c === "genotype-trend" || c === "date-trend"
+    c === "genotype-trend" || c === "date-trend" || c === "season-curve"
   const chosen =
     chartChoice && !(seasonWide && overTime(chartChoice)) ? chartChoice : null
   const chartType: ChartType =
@@ -477,6 +480,12 @@ export function TraitCharts({
               <SelectItem value="date-trend" disabled={seasonWide}>
                 Field through the season
               </SelectItem>
+              <SelectItem
+                value="season-curve"
+                disabled={!hasGenotypes || seasonWide}
+              >
+                Season curve (fit and save)
+              </SelectItem>
               <SelectItem value="season-table">Season table</SelectItem>
               <SelectItem value="histogram">Histogram</SelectItem>
               <SelectItem value="forest" disabled={!hasGenotypes}>
@@ -512,6 +521,7 @@ export function TraitCharts({
           chartType !== "site-trend" &&
           chartType !== "date-trend" &&
           chartType !== "genotype-trend" &&
+          chartType !== "season-curve" &&
           chartType !== "season-table" &&
           chartType !== "spatial" &&
           chartType !== "anova" &&
@@ -693,6 +703,15 @@ export function TraitCharts({
             experimentNames={[...filterExperiment]}
             seasonNames={[...filterSeason]}
             siteNames={[...filterSite]}
+          />
+        )}
+        {chartType === "season-curve" && (
+          <SeasonCurve
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
           />
         )}
         {chartType === "field-check" && (

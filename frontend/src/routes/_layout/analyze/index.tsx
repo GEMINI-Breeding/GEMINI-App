@@ -15,6 +15,7 @@ const analyzeSearchSchema = z.object({
     .enum([
       "genotype-trend",
       "date-trend",
+      "season-curve",
       "season-table",
       "histogram",
       "heritability",
