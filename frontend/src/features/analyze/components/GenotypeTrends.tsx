@@ -12,11 +12,18 @@
  * person's choice. Smoothing (off unless chosen) draws each line through a
  * smoothed curve with the measured means left as faint dots, and the list's
  * timing (peak, onset, end at half the peak) is read from what is drawn.
+ *
+ * A genotype is several plots. A picked genotype carries a band from its
+ * lowest to its highest plot (as measured), "Show its plots" draws each plot
+ * with the best and worst named, and the "Plots disagree" sort ranks
+ * genotypes by how far apart their plots are, relative to their level.
  */
 
 import { useMemo, useState } from "react"
 import {
+  Area,
   CartesianGrid,
+  ComposedChart,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -64,6 +71,14 @@ export interface GenotypeRow {
   peak: number
   peakDate: string
   plots: number
+  /** Each plot's value per date (its records averaged), by plot label. */
+  plotSeries: { plot: string; values: (number | null)[]; mean: number }[]
+  /** Lowest and highest plot at each date (null: fewer than two plots). */
+  lo: (number | null)[]
+  hi: (number | null)[]
+  /** How far apart its plots are: the pooled standard deviation between
+   *  plots over the dates, as a share of its mean (null: one plot). */
+  spread: number | null
 }
 
 /** Each genotype's mean per flight date, with its season summary. */
@@ -76,7 +91,12 @@ export function genotypeSeries(records: TraitRecordOutput[]): {
   const at = new Map(dates.map((d, i) => [d, i]))
   const sums = new Map<
     string,
-    { s: number[]; n: number[]; plots: Set<string> }
+    {
+      s: number[]
+      n: number[]
+      plots: Set<string>
+      byPlot: Map<string, { s: number[]; n: number[] }>
+    }
   >()
   // A record saved without its genotype (some count jobs stored only the
   // plot) takes the genotype the same plot has on the other dates.
@@ -103,12 +123,21 @@ export function genotypeSeries(records: TraitRecordOutput[]): {
       s: dates.map(() => 0),
       n: dates.map(() => 0),
       plots: new Set<string>(),
+      byPlot: new Map(),
     }
     e.s[i] += v
     e.n[i] += 1
-    e.plots.add(
-      String((r as { plot_number?: unknown }).plot_number ?? r.plot_id ?? ""),
+    const plot = String(
+      (r as { plot_number?: unknown }).plot_number ?? r.plot_id ?? "",
     )
+    e.plots.add(plot)
+    const pe = e.byPlot.get(plot) ?? {
+      s: dates.map(() => 0),
+      n: dates.map(() => 0),
+    }
+    pe.s[i] += v
+    pe.n[i] += 1
+    e.byPlot.set(plot, pe)
     sums.set(acc, e)
   }
   const rows: GenotypeRow[] = []
@@ -120,6 +149,45 @@ export function genotypeSeries(records: TraitRecordOutput[]): {
     values.forEach((v, i) => {
       if (v !== null && v > (values[pi] ?? Number.NEGATIVE_INFINITY)) pi = i
     })
+    const plotSeries = [...e.byPlot]
+      .map(([plot, pe]) => {
+        const v = pe.s.map((x, j) => (pe.n[j] ? x / pe.n[j] : null))
+        const got = v.filter((x): x is number => x !== null)
+        return {
+          plot,
+          values: v,
+          mean: got.length ? got.reduce((a, x) => a + x, 0) / got.length : 0,
+        }
+      })
+      .sort((a, b) =>
+        a.plot.localeCompare(b.plot, undefined, { numeric: true }),
+      )
+    const at = (j: number) =>
+      plotSeries.map((p) => p.values[j]).filter((x): x is number => x !== null)
+    const lo = dates.map((_, j) => {
+      const v = at(j)
+      return v.length > 1 ? Math.min(...v) : null
+    })
+    const hi = dates.map((_, j) => {
+      const v = at(j)
+      return v.length > 1 ? Math.max(...v) : null
+    })
+    // Pooled between-plot variance over the dates with two or more plots,
+    // relative to the mean on those dates.
+    let ss = 0
+    let df = 0
+    let tot = 0
+    let nd = 0
+    dates.forEach((_, j) => {
+      const v = at(j)
+      if (v.length < 2) return
+      const m = v.reduce((a, x) => a + x, 0) / v.length
+      ss += v.reduce((a, x) => a + (x - m) ** 2, 0)
+      df += v.length - 1
+      tot += m
+      nd += 1
+    })
+    const spread = df > 0 && tot > 0 ? Math.sqrt(ss / df) / (tot / nd) : null
     rows.push({
       accession,
       values,
@@ -127,6 +195,10 @@ export function genotypeSeries(records: TraitRecordOutput[]): {
       peak: values[pi] ?? 0,
       peakDate: dates[pi],
       plots: e.plots.size,
+      plotSeries,
+      lo,
+      hi,
+      spread,
     })
   }
   const median = dates.map((_, i) => {
@@ -139,7 +211,14 @@ export function genotypeSeries(records: TraitRecordOutput[]): {
   return { dates, rows, median }
 }
 
-type SortKey = "mean" | "peak" | "peakDate" | "onset" | "rate" | "name"
+type SortKey =
+  | "mean"
+  | "peak"
+  | "peakDate"
+  | "onset"
+  | "rate"
+  | "spread"
+  | "name"
 
 /** The steepest rise between two neighbouring measured dates, per day, and
  *  the date it ends on. Null when no two dates are measured. */
@@ -225,6 +304,7 @@ export function GenotypeTrends({
   const chosen = picked ?? ranked.slice(0, 3).map((r) => r.accession)
   const [hover, setHover] = useState<string | null>(null)
   const [even, setEven] = useState(false)
+  const [showPlots, setShowPlots] = useState(false)
   const [method, setMethod] = useState<SmoothMethod>("none")
   const [span, setSpan] = useState(0.5)
   const days = useMemo(() => flightDays(dates), [dates])
@@ -290,6 +370,9 @@ export function GenotypeTrends({
         (tOf(a.accession)?.onset ?? Number.POSITIVE_INFINITY) -
           (tOf(b.accession)?.onset ?? Number.POSITIVE_INFINITY) ||
         peakOf(b) - peakOf(a),
+      spread: (a, b) =>
+        (b.spread ?? Number.NEGATIVE_INFINITY) -
+        (a.spread ?? Number.NEGATIVE_INFINITY),
       rate: (a, b) =>
         (riseOf(b)?.rate ?? Number.NEGATIVE_INFINITY) -
         (riseOf(a)?.rate ?? Number.NEGATIVE_INFINITY),
@@ -308,6 +391,24 @@ export function GenotypeTrends({
     )
 
   const smoothed = method !== "none"
+  const toggle = (a: string) =>
+    setPicked(
+      chosen.includes(a)
+        ? chosen.filter((x) => x !== a)
+        : [...chosen, a].slice(-6),
+    )
+  const colorOf = (a: string) =>
+    PICK_COLORS[chosen.indexOf(a) % PICK_COLORS.length]
+  const shown = hover && !chosen.includes(hover) ? [...chosen, hover] : chosen
+  const byAcc = new Map(rows.map((r) => [r.accession, r]))
+  // A picked genotype's band (lowest to highest plot) and its plots' lines.
+  const BAND = "·band"
+  const plotKey = (a: string, plot: string) => `${a}·plot ${plot}`
+  const bestWorst = (r: GenotypeRow) => {
+    if (r.plotSeries.length < 2) return null
+    const by = [...r.plotSeries].sort((x, y) => y.mean - x.mean)
+    return { best: by[0].plot, worst: by[by.length - 1].plot }
+  }
   // The measured means as faint dots under a smoothed line ("<name>·raw").
   const RAW = "·raw"
   const axis = timeAxis(
@@ -319,6 +420,16 @@ export function GenotypeTrends({
       for (const r of rows) {
         o[r.accession] = drawn.get(r.accession)?.[i] ?? null
         if (smoothed) o[r.accession + RAW] = r.values[i]
+      }
+      for (const a of shown) {
+        const r = byAcc.get(a)
+        if (!r) continue
+        const l = r.lo[i]
+        const h = r.hi[i]
+        ;(o as Record<string, unknown>)[a + BAND] =
+          l !== null && h !== null ? [l, h] : null
+        if (showPlots)
+          for (const p of r.plotSeries) o[plotKey(a, p.plot)] = p.values[i]
       }
       return o
     }),
@@ -398,15 +509,6 @@ export function GenotypeTrends({
       ? `${on} · …`
       : `${on} · ${Math.round(t.end - t.onset)} d`
   }
-  const toggle = (a: string) =>
-    setPicked(
-      chosen.includes(a)
-        ? chosen.filter((x) => x !== a)
-        : [...chosen, a].slice(-6),
-    )
-  const colorOf = (a: string) =>
-    PICK_COLORS[chosen.indexOf(a) % PICK_COLORS.length]
-  const shown = hover && !chosen.includes(hover) ? [...chosen, hover] : chosen
 
   return (
     <div
@@ -418,7 +520,8 @@ export function GenotypeTrends({
           <span className="text-muted-foreground">
             Each gray line is one genotype (the mean of its plots); the{" "}
             {resolvedTheme === "dark" ? "white" : "black"} line is the field
-            median. Pick genotypes on the right to compare them.
+            median. Pick genotypes on the right to compare them; the shaded band
+            is the range of a picked genotype's plots.
           </span>
           {chosen.map((a) => (
             <button
@@ -499,9 +602,22 @@ export function GenotypeTrends({
             />
             Space dates evenly
           </label>
+          <label
+            htmlFor="genotype-show-plots"
+            className="text-muted-foreground flex items-center gap-1.5"
+            title="Draw each plot of the picked genotypes, its best (▲) and worst (▼) plot named. The shaded band runs from its lowest to its highest plot, as measured."
+          >
+            <Checkbox
+              id="genotype-show-plots"
+              checked={showPlots}
+              onCheckedChange={(v) => setShowPlots(v === true)}
+              data-testid="genotype-show-plots"
+            />
+            Show its plots
+          </label>
         </div>
         <ResponsiveContainer width="100%" height={380}>
-          <LineChart
+          <ComposedChart
             data={axis.data}
             margin={{ top: 8, right: 72, bottom: 8, left: 8 }}
           >
@@ -542,6 +658,36 @@ export function GenotypeTrends({
                   tooltipType="none"
                 />
               ))}
+            {shown.map((a) => (
+              <Area
+                key={a + BAND}
+                dataKey={a + BAND}
+                stroke="none"
+                fill={chosen.includes(a) ? colorOf(a) : "#64748b"}
+                fillOpacity={0.12}
+                isAnimationActive={false}
+                connectNulls
+                activeDot={false}
+                tooltipType="none"
+                legendType="none"
+              />
+            ))}
+            {showPlots &&
+              shown.flatMap((a) =>
+                (byAcc.get(a)?.plotSeries ?? []).map((p) => (
+                  <Line
+                    key={plotKey(a, p.plot)}
+                    dataKey={plotKey(a, p.plot)}
+                    stroke={chosen.includes(a) ? colorOf(a) : "#64748b"}
+                    strokeWidth={1}
+                    strokeOpacity={0.7}
+                    strokeDasharray="2 2"
+                    dot={{ r: 1.5 }}
+                    isAnimationActive={false}
+                    connectNulls
+                  />
+                )),
+              )}
             <Line
               dataKey="__median"
               stroke="currentColor"
@@ -581,11 +727,28 @@ export function GenotypeTrends({
                 />
               ))}
             <EndLabels
-              labels={shown.flatMap((a) =>
-                endOf(a, chosen.includes(a) ? colorOf(a) : "#64748b"),
-              )}
+              labels={shown.flatMap((a) => {
+                const c = chosen.includes(a) ? colorOf(a) : "#64748b"
+                const r = byAcc.get(a)
+                const bw = showPlots && r ? bestWorst(r) : null
+                return [
+                  ...endOf(a, c),
+                  ...(bw
+                    ? [
+                        ...endOf(plotKey(a, bw.best), c).map((l) => ({
+                          ...l,
+                          name: `plot ${bw.best} ▲`,
+                        })),
+                        ...endOf(plotKey(a, bw.worst), c).map((l) => ({
+                          ...l,
+                          name: `plot ${bw.worst} ▼`,
+                        })),
+                      ]
+                    : []),
+                ]
+              })}
             />
-          </LineChart>
+          </ComposedChart>
         </ResponsiveContainer>
       </div>
 
@@ -608,6 +771,7 @@ export function GenotypeTrends({
               ["peakDate", "Earliest peak"],
               ["onset", "Earliest onset"],
               ["rate", "Fastest rise"],
+              ["spread", "Plots disagree"],
               ["name", "Name"],
             ] as [SortKey, string][]
           ).map(([k, l]) => (
@@ -653,7 +817,11 @@ export function GenotypeTrends({
                         ? onsetText(tOf(r.accession))
                         : sortKey === "rate"
                           ? riseText(riseOf(r), dates)
-                          : fmt(r.mean)}
+                          : sortKey === "spread"
+                            ? r.spread === null
+                              ? "1 plot"
+                              : `±${Math.round(r.spread * 100)}% · ${r.plots} plots`
+                            : fmt(r.mean)}
                   </span>
                 </button>
               </li>
@@ -665,9 +833,11 @@ export function GenotypeTrends({
             ? `Highest value and the date it was reached${smoothed ? ", on the smoothed curve" : ""}.`
             : sortKey === "onset"
               ? `When the line first reaches half its peak, and the days until it falls back below half (… when it has not by the last flight)${smoothed ? "; read from the smoothed curve" : ""}.`
-              : sortKey === "rate"
-                ? `Steepest rise between two neighbouring flights, per day, and the flight it ends on${smoothed ? "; read from the smoothed curve" : ""}.`
-                : "Mean over the dates measured."}{" "}
+              : sortKey === "spread"
+                ? "How far apart a genotype's plots are: the typical difference between its plots on a flight, as a share of its level. High: look at where its plots sit in the field, their stand, or the images."
+                : sortKey === "rate"
+                  ? `Steepest rise between two neighbouring flights, per day, and the flight it ends on${smoothed ? "; read from the smoothed curve" : ""}.`
+                  : "Mean over the dates measured."}{" "}
           Click to add to the chart (up to 6), hover to preview.
         </p>
       </div>
