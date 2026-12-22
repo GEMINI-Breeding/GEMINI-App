@@ -7,6 +7,11 @@
  * reads a bundle, shows what it would add, and adds only what this install
  * lacks, so importing twice adds nothing; "bring in as a copy" puts it under
  * another experiment name. For moving work between a cluster and a laptop.
+ *
+ * Images can come along: plot images and frames with the results drawn on
+ * them, at full size or as smaller copies to look at (not to train on), and
+ * at full size each flight's orthomosaic. Those exports and imports run as
+ * jobs on the server; a large bundle is uploaded in chunks.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
@@ -30,6 +35,7 @@ import {
 } from "@/features/experiments/hooks/useExperimentData"
 import { apiUrl, downloadViaBrowser } from "@/features/files/lib/download"
 import { getToken } from "@/lib/auth"
+import { uploadFileChunked } from "@/lib/chunkedUpload"
 
 const ALL = "__all__"
 
@@ -45,6 +51,7 @@ export interface BundleCounts {
   plots: number
   records: number
   references: number
+  files?: number
 }
 
 interface Part {
@@ -63,7 +70,32 @@ export interface BundlePlan {
   plots: Part
   records: Part & { batches_new: number; batches_already: number }
   references: Part
+  files?: Part & { bytes_new: number }
+  images?: { size: ImageSize; max_px?: number | null }
   nothing_new: boolean
+}
+
+export type ImageSize = "none" | "preview" | "full"
+
+interface Estimate {
+  files: number
+  bytes: number
+  by_kind: Partial<
+    Record<
+      "plot" | "result" | "ortho" | "preview_plot",
+      { files: number; bytes: number }
+    >
+  >
+}
+
+interface Job<T> {
+  id: string
+  status: "running" | "done" | "failed"
+  stage: string
+  done: number
+  total: number
+  result: T | null
+  error: string | null
 }
 
 interface PlanResponse {
@@ -73,6 +105,12 @@ interface PlanResponse {
     created_at?: string
     counts?: BundleCounts
     scope?: Record<string, unknown>
+    images?: {
+      size: ImageSize
+      max_px?: number | null
+      files?: number
+      bytes?: number
+    } | null
   }
   plan: BundlePlan
 }
@@ -86,6 +124,7 @@ const PARTS: [keyof BundleCounts, string, string][] = [
   ["plots", "plot", "plots"],
   ["records", "trait record", "trait records"],
   ["references", "field measurement sheet", "field measurement sheets"],
+  ["files", "file", "files"],
 ]
 
 const count = (n: number, one: string, many: string) =>
@@ -98,6 +137,34 @@ export function describeCounts(c: Partial<BundleCounts>): string {
     .join(" · ")
 }
 
+/** "1.2 GB", "340 MB", "12 KB". */
+export function bytes(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} GB`
+  if (n >= 1e6) return `${(n / 1e6).toFixed(0)} MB`
+  return `${Math.max(1, Math.round(n / 1e3))} KB`
+}
+
+/** What the export's image choice would carry, from the estimate. */
+export function describeEstimate(
+  e: Estimate,
+  size: ImageSize,
+  orthomosaics: boolean,
+): string {
+  if (size === "none") return ""
+  // A preview carries a picture, not the temperatures TIFF beside it.
+  const plot = (size === "preview" ? e.by_kind.preview_plot : undefined) ??
+    e.by_kind.plot ?? { files: 0, bytes: 0 }
+  const result = e.by_kind.result ?? { files: 0, bytes: 0 }
+  const ortho = e.by_kind.ortho ?? { files: 0, bytes: 0 }
+  const withOrtho = size === "full" && orthomosaics
+  const n = plot.files + result.files + (withOrtho ? ortho.files : 0)
+  if (!n) return "There are no plot images for this choice."
+  const full = plot.bytes + result.bytes + (withOrtho ? ortho.bytes : 0)
+  const head = `${n.toLocaleString()} files`
+  if (size === "full") return `${head}, ${bytes(full)}.`
+  return `${head}; ${bytes(plot.bytes)} of images at full size, much less as smaller copies.`
+}
+
 /** What an import adds, in a sentence. */
 export function describePlan(p: BundlePlan): string {
   if (p.nothing_new)
@@ -105,16 +172,53 @@ export function describePlan(p: BundlePlan): string {
   const adds: Partial<BundleCounts> = {}
   const keeps: Partial<BundleCounts> = {}
   for (const [k] of PARTS) {
-    adds[k] = p[k].new
-    keeps[k] = p[k].already
+    const part = p[k as keyof BundlePlan] as Part | undefined
+    adds[k] = part?.new ?? 0
+    keeps[k] = part?.already ?? 0
   }
   const add = describeCounts(adds)
   const keep = describeCounts(keeps)
   const head = p.experiment.exists
     ? `Adds to the experiment ${p.experiment.name} here`
     : `Creates the experiment ${p.experiment.name}`
-  return `${head}: ${add || "nothing new"}.${keep ? ` Already here and left as it is: ${keep}.` : ""}`
+  const preview =
+    p.images?.size === "preview" && (p.files?.new ?? 0) > 0
+      ? ` The images are smaller copies (up to ${p.images.max_px ?? 1024} px), for viewing: do not train or run models on them.`
+      : ""
+  return `${head}: ${add || "nothing new"}.${keep ? ` Already here and left as it is: ${keep}.` : ""}${preview}`
 }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** Follow a server job to its end; reports "stage done/total" as it goes. */
+async function follow<T>(
+  job: Job<T>,
+  onProgress: (j: Job<T>) => void,
+): Promise<T> {
+  let j = job
+  while (j.status === "running") {
+    onProgress(j)
+    await sleep(2000)
+    j = await send<Job<T>>(`/api/bundles/jobs/${job.id}`, { method: "GET" })
+  }
+  if (j.status === "failed") throw new Error(j.error || "The job failed")
+  return j.result as T
+}
+
+export function describeJob(j: {
+  stage: string
+  done: number
+  total: number
+}): string {
+  if (j.stage === "files" && j.total)
+    return `Files: ${j.done.toLocaleString()} of ${j.total.toLocaleString()}`
+  return `${j.stage.charAt(0).toUpperCase()}${j.stage.slice(1)}…`
+}
+
+// Larger bundles are kept in storage and not pulled into the browser at once.
+const AUTO_DOWNLOAD_MAX = 2e9
+// Above this, a bundle is uploaded in parts.
+const CHUNKED_ABOVE = 200e6
 
 async function send<T>(path: string, init: RequestInit): Promise<T> {
   const res = await fetch(apiUrl(path), {
@@ -183,11 +287,17 @@ function ExportBundle() {
   const [trait, setTrait] = useState(ALL)
   const [from, setFrom] = useState("")
   const [to, setTo] = useState("")
+  const [imageSize, setImageSize] = useState<ImageSize>("none")
+  const [orthomosaics, setOrthomosaics] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState("")
   const [done, setDone] = useState<{
     file: string
+    object: string
     counts: BundleCounts
     bytes: number
+    downloaded: boolean
+    skipped: number
   } | null>(null)
   const [error, setError] = useState("")
   const seasons = useExperimentSeasons(expId)
@@ -204,20 +314,9 @@ function ExportBundle() {
       )) ?? []) as { trait_name: string }[],
   })
   const exp = experiments.data?.find((e) => String(e.id) === expId)
-
-  const run = async () => {
-    if (!exp) return
-    setBusy(true)
-    setError("")
-    setDone(null)
-    try {
-      const one = (v: string) => (v === ALL ? [] : [v])
-      const res = await postJson<{
-        object: string
-        file_name: string
-        bytes: number
-        counts: BundleCounts
-      }>("/api/bundles/export", {
+  const one = (v: string) => (v === ALL ? [] : [v])
+  const scope = exp
+    ? {
         experiment: exp.experiment_name,
         seasons: one(season),
         sites: one(site),
@@ -225,13 +324,60 @@ function ExportBundle() {
         traits: one(trait),
         date_from: from || null,
         date_to: to || null,
+      }
+    : null
+  const estimate = useQuery({
+    queryKey: ["bundle-estimate", scope],
+    enabled: Boolean(scope) && imageSize !== "none",
+    staleTime: 60_000,
+    queryFn: () => postJson<Estimate>("/api/bundles/estimate", scope),
+  })
+
+  const run = async () => {
+    if (!scope) return
+    setBusy(true)
+    setError("")
+    setDone(null)
+    setProgress("")
+    try {
+      type Done = {
+        object: string
+        file_name: string
+        bytes: number
+        counts: BundleCounts
+        images?: { skipped_count?: number }
+      }
+      const first = await postJson<Done | { job: Job<Done> }>(
+        "/api/bundles/export",
+        {
+          ...scope,
+          images: imageSize,
+          max_px: 1024,
+          orthomosaics: imageSize === "full" && orthomosaics,
+        },
+      )
+      const res =
+        "job" in first
+          ? await follow(first.job, (j) => setProgress(describeJob(j)))
+          : first
+      const downloaded = res.bytes <= AUTO_DOWNLOAD_MAX
+      if (downloaded) {
+        setProgress("Downloading…")
+        await downloadViaBrowser(res.object)
+      }
+      setDone({
+        file: res.file_name,
+        object: res.object,
+        counts: res.counts,
+        bytes: res.bytes,
+        downloaded,
+        skipped: res.images?.skipped_count ?? 0,
       })
-      await downloadViaBrowser(res.object)
-      setDone({ file: res.file_name, counts: res.counts, bytes: res.bytes })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
+      setProgress("")
     }
   }
 
@@ -314,6 +460,41 @@ function ExportBundle() {
                 onChange={(e) => setTo(e.target.value)}
               />
             </div>
+            <div className="space-y-1">
+              <span className="text-muted-foreground text-xs">Images</span>
+              <Select
+                value={imageSize}
+                onValueChange={(v) => setImageSize(v as ImageSize)}
+              >
+                <SelectTrigger
+                  className="w-56"
+                  data-testid="bundle-export-images"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No images</SelectItem>
+                  <SelectItem value="preview">
+                    Smaller copies, to look at
+                  </SelectItem>
+                  <SelectItem value="full">Full size</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {imageSize === "full" && (
+              <label className="flex items-center gap-2 pb-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={orthomosaics}
+                  data-testid="bundle-export-orthos"
+                  onChange={(e) => setOrthomosaics(e.target.checked)}
+                />
+                With orthomosaics
+                {estimate.data?.by_kind.ortho
+                  ? ` (${bytes(estimate.data.by_kind.ortho.bytes)})`
+                  : ""}
+              </label>
+            )}
           </>
         )}
         <Button
@@ -327,12 +508,43 @@ function ExportBundle() {
       </div>
       <p className="text-muted-foreground text-xs">
         Holds the plot layout and boundaries, trait records, field measurements
-        and saved field checks. Images and orthomosaics stay where they are.
+        and saved field checks.{" "}
+        {imageSize === "none"
+          ? "Images and orthomosaics stay where they are."
+          : imageSize === "preview"
+            ? "With the plot images and frames as smaller copies (up to 1024 px) and the detections on them: enough to look at, not to train or run models on."
+            : "With the plot images and frames at full size and the detections on them."}
       </p>
+      {imageSize !== "none" && (
+        <p
+          className="text-muted-foreground text-xs"
+          data-testid="bundle-export-estimate"
+        >
+          {estimate.isFetching
+            ? "Counting the files…"
+            : estimate.data
+              ? describeEstimate(estimate.data, imageSize, orthomosaics)
+              : ""}
+        </p>
+      )}
+      {progress && (
+        <p
+          className="text-muted-foreground text-sm"
+          data-testid="bundle-export-progress"
+        >
+          {progress}
+        </p>
+      )}
       {done && (
         <p className="text-sm" data-testid="bundle-export-done">
-          Saved {done.file} ({(done.bytes / 1024).toFixed(0)} KB):{" "}
-          {describeCounts(done.counts)}. It is also kept in Files under Exports.
+          {done.downloaded ? "Saved" : "Made"} {done.file} ({bytes(done.bytes)}
+          ): {describeCounts(done.counts)}.{" "}
+          {done.downloaded
+            ? "It is also kept in Files under Exports."
+            : "It is too large to download here in one go: it is kept in Files under Exports."}
+          {done.skipped
+            ? ` ${done.skipped.toLocaleString()} files could not be read and were left out.`
+            : ""}
         </p>
       )}
       {error && <p className="text-destructive text-sm">{error}</p>}
@@ -347,6 +559,7 @@ function ImportBundle() {
   const [busy, setBusy] = useState<"" | "reading" | "planning" | "importing">(
     "",
   )
+  const [progress, setProgress] = useState("")
   const [result, setResult] = useState<{
     added: BundleCounts
     problems: string[]
@@ -360,18 +573,35 @@ function ImportBundle() {
     setPlan(null)
     setCopyName("")
     try {
-      const form = new FormData()
-      form.append("file", file)
-      setPlan(
-        await send<PlanResponse>("/api/bundles/upload", {
-          method: "POST",
-          body: form,
-        }),
-      )
+      if (file.size > CHUNKED_ABOVE) {
+        // Straight into storage in parts, then read from there.
+        const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)
+        const base = file.name.replace(/[^A-Za-z0-9._-]+/g, "_")
+        const object = `Imports/${stamp}_${base}`
+        await uploadFileChunked({
+          file,
+          fileIdentifier: `bundle-${file.name}-${file.size}-${file.lastModified}`,
+          objectName: object,
+          onProgress: (p) =>
+            setProgress(`Uploading: ${bytes(p.uploaded)} of ${bytes(p.total)}`),
+        })
+        setProgress("Reading the bundle…")
+        setPlan(await postJson<PlanResponse>("/api/bundles/plan", { object }))
+      } else {
+        const form = new FormData()
+        form.append("file", file)
+        setPlan(
+          await send<PlanResponse>("/api/bundles/upload", {
+            method: "POST",
+            body: form,
+          }),
+        )
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy("")
+      setProgress("")
     }
   }
 
@@ -397,13 +627,19 @@ function ImportBundle() {
     setBusy("importing")
     setError("")
     try {
-      const res = await postJson<{ added: BundleCounts; problems: string[] }>(
+      type Done = { added: BundleCounts; problems: string[] }
+      const first = await postJson<Done | { job: Job<Done> }>(
         "/api/bundles/import",
         {
           object: plan.object,
           rename_to: copyName || null,
         },
       )
+      const res =
+        "job" in first
+          ? await follow(first.job, (j) => setProgress(describeJob(j)))
+          : first
+      setProgress("")
       setResult(res)
       await replan(copyName)
       // Only what an import changes: refreshing everything remounts this page.
@@ -434,7 +670,9 @@ function ImportBundle() {
         }}
       />
       {busy === "reading" && (
-        <p className="text-muted-foreground text-sm">Reading the bundle…</p>
+        <p className="text-muted-foreground text-sm">
+          {progress || "Reading the bundle…"}
+        </p>
       )}
       {plan && (
         <div className="space-y-2 rounded-md border p-3 text-sm">
@@ -443,7 +681,11 @@ function ImportBundle() {
             {plan.bundle.created_at
               ? `, exported ${plan.bundle.created_at.slice(0, 10)}`
               : ""}
-            : {describeCounts(plan.bundle.counts ?? {})}.
+            : {describeCounts(plan.bundle.counts ?? {})}
+            {plan.bundle.images?.bytes
+              ? ` (${bytes(plan.bundle.images.bytes)} of ${plan.bundle.images.size === "preview" ? "smaller copies of images" : "images"})`
+              : ""}
+            .
           </p>
           <p data-testid="bundle-import-plan">{describePlan(plan.plan)}</p>
           <div className="flex flex-wrap items-end gap-3">
@@ -471,6 +713,14 @@ function ImportBundle() {
               Import
             </Button>
           </div>
+          {busy === "importing" && progress && (
+            <p
+              className="text-muted-foreground"
+              data-testid="bundle-import-progress"
+            >
+              {progress}
+            </p>
+          )}
         </div>
       )}
       {result && (
