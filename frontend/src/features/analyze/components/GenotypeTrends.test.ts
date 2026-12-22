@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { TraitRecordOutput } from "@/client"
-import { genotypeSeries } from "./GenotypeTrends"
+import { fastestRise, genotypeSeries } from "./GenotypeTrends"
 
 const rec = (date: string, accession: string, v: number, plot: number) =>
   ({
@@ -35,5 +35,19 @@ describe("genotypes through the season", () => {
     } as unknown as TraitRecordOutput
     const { rows } = genotypeSeries([rec("2026-07-01", "A", 2, 1), bare])
     expect(rows.find((r) => r.accession === "A")?.values).toEqual([2, 9])
+  })
+})
+
+describe("fastest rise", () => {
+  it("takes the steepest rise per day, skipping unmeasured dates", () => {
+    // days 0, 7, 14, 28: 1/day first, then 42 over the 21-day gap = 2/day
+    expect(fastestRise([0, 7, 14, 28], [0, 7, null, 49])).toEqual({
+      rate: 2,
+      index: 3,
+    })
+    expect(fastestRise([0, 7, 14], [0, 14, 10])).toEqual({ rate: 2, index: 1 })
+  })
+  it("is null with fewer than two measured dates", () => {
+    expect(fastestRise([0, 7], [null, 3])).toBeNull()
   })
 })

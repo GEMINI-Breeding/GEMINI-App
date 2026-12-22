@@ -139,7 +139,29 @@ export function genotypeSeries(records: TraitRecordOutput[]): {
   return { dates, rows, median }
 }
 
-type SortKey = "mean" | "peak" | "peakDate" | "onset" | "name"
+type SortKey = "mean" | "peak" | "peakDate" | "onset" | "rate" | "name"
+
+/** The steepest rise between two neighbouring measured dates, per day, and
+ *  the date it ends on. Null when no two dates are measured. */
+export function fastestRise(
+  days: number[],
+  values: (number | null)[],
+): { rate: number; index: number } | null {
+  let best: { rate: number; index: number } | null = null
+  let prev = -1
+  values.forEach((v, i) => {
+    if (v === null || !Number.isFinite(v)) return
+    if (prev >= 0) {
+      const dt = days[i] - days[prev]
+      const rate =
+        dt > 0 ? ((v as number) - (values[prev] as number)) / dt : Number.NaN
+      if (Number.isFinite(rate) && (!best || rate > best.rate))
+        best = { rate, index: i }
+    }
+    prev = i
+  })
+  return best
+}
 
 const fmtDate = (d: string) => {
   const t = new Date(`${d}T12:00:00`)
@@ -148,6 +170,14 @@ const fmtDate = (d: string) => {
     : t.toLocaleDateString(undefined, { day: "numeric", month: "short" })
 }
 const DAY = 86_400_000
+
+const riseText = (
+  r: { rate: number; index: number } | null,
+  dates: string[],
+) =>
+  r
+    ? `${r.rate >= 0 ? "+" : ""}${fmt(r.rate)}/day · ${fmtDate(dates[r.index])}`
+    : "—"
 
 /** Days from the first flight (the flight's index when a date can't be read). */
 export function flightDays(dates: string[]): number[] {
@@ -229,6 +259,17 @@ export function GenotypeTrends({
           }),
     [method, median, dates, rows, drawn],
   )
+  const rises = useMemo(
+    () =>
+      new Map(
+        rows.map((r) => [
+          r.accession,
+          fastestRise(days, drawn.get(r.accession) ?? r.values),
+        ]),
+      ),
+    [rows, days, drawn],
+  )
+  const riseOf = (r: GenotypeRow) => rises.get(r.accession) ?? null
   const tOf = (a: string): Timing | null => timed.get(a) ?? null
   const peakOf = (r: GenotypeRow) => tOf(r.accession)?.peak ?? r.peak
   const peakDateOf = (r: GenotypeRow) => {
@@ -249,6 +290,9 @@ export function GenotypeTrends({
         (tOf(a.accession)?.onset ?? Number.POSITIVE_INFINITY) -
           (tOf(b.accession)?.onset ?? Number.POSITIVE_INFINITY) ||
         peakOf(b) - peakOf(a),
+      rate: (a, b) =>
+        (riseOf(b)?.rate ?? Number.NEGATIVE_INFINITY) -
+        (riseOf(a)?.rate ?? Number.NEGATIVE_INFINITY),
       name: (a, b) =>
         a.accession.localeCompare(b.accession, undefined, { numeric: true }),
     }
@@ -555,7 +599,7 @@ export function GenotypeTrends({
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
-        <div className="flex items-center gap-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1 text-xs">
           <span className="text-muted-foreground">Sort</span>
           {(
             [
@@ -563,6 +607,7 @@ export function GenotypeTrends({
               ["peak", "Peak"],
               ["peakDate", "Earliest peak"],
               ["onset", "Earliest onset"],
+              ["rate", "Fastest rise"],
               ["name", "Name"],
             ] as [SortKey, string][]
           ).map(([k, l]) => (
@@ -606,7 +651,9 @@ export function GenotypeTrends({
                       ? `${fmt(peakOf(r))} · ${fmtDate(peakDateOf(r))}`
                       : sortKey === "onset"
                         ? onsetText(tOf(r.accession))
-                        : fmt(r.mean)}
+                        : sortKey === "rate"
+                          ? riseText(riseOf(r), dates)
+                          : fmt(r.mean)}
                   </span>
                 </button>
               </li>
@@ -618,7 +665,9 @@ export function GenotypeTrends({
             ? `Highest value and the date it was reached${smoothed ? ", on the smoothed curve" : ""}.`
             : sortKey === "onset"
               ? `When the line first reaches half its peak, and the days until it falls back below half (… when it has not by the last flight)${smoothed ? "; read from the smoothed curve" : ""}.`
-              : "Mean over the dates measured."}{" "}
+              : sortKey === "rate"
+                ? `Steepest rise between two neighbouring flights, per day, and the flight it ends on${smoothed ? "; read from the smoothed curve" : ""}.`
+                : "Mean over the dates measured."}{" "}
           Click to add to the chart (up to 6), hover to preview.
         </p>
       </div>
