@@ -14,9 +14,21 @@
  *             violators): for traits that accumulate, such as pods
  *   growth    a logistic curve, ceiling / (1 + e^(-rate (t - midpoint))):
  *             for canopy cover or height
+ *   weibull   a Weibull S-curve, size (1 - e^(-((t - start) / scale)^shape)):
+ *             like the logistic, but the rise can be lopsided (a quick start
+ *             and a slow approach to the plateau, or the reverse)
+ *   pulse     one rise and fall with a Weibull density's shape, scaled so
+ *             its peak is `size`: for flowering
  */
 
-export type SmoothMethod = "none" | "moving" | "loess" | "increasing" | "growth"
+export type SmoothMethod =
+  | "none"
+  | "moving"
+  | "loess"
+  | "increasing"
+  | "growth"
+  | "weibull"
+  | "pulse"
 
 export const SMOOTH_METHODS: {
   value: SmoothMethod
@@ -41,8 +53,18 @@ export const SMOOTH_METHODS: {
   },
   {
     value: "growth",
-    label: "Growth curve",
+    label: "Growth curve (logistic)",
     hint: "A logistic curve: for canopy cover or height. Its midpoint is the onset.",
+  },
+  {
+    value: "weibull",
+    label: "Growth curve (Weibull)",
+    hint: "A Weibull S-curve: like the logistic, but the rise can be quick at first and slow near the plateau, or the reverse.",
+  },
+  {
+    value: "pulse",
+    label: "Single peak (Weibull)",
+    hint: "One rise and fall shaped like a Weibull curve: for flowering. A second flush is not followed.",
   },
 ]
 
@@ -88,6 +110,48 @@ export function movingAverage(days: number[], ys: Series): Series {
   return out
 }
 
+/** The tricube-weighted line through the k flights nearest day t, at t. */
+function localLine(p: Pt[], t: number, k: number): number {
+  const near = [...p]
+    .sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t))
+    .slice(0, k)
+  const dmax = Math.max(...near.map((o) => Math.abs(o.t - t))) * 1.0001 || 1
+  let sw = 0
+  let st = 0
+  let sy = 0
+  let stt = 0
+  let sty = 0
+  for (const o of near) {
+    const w = (1 - (Math.abs(o.t - t) / dmax) ** 3) ** 3
+    sw += w
+    st += w * o.t
+    sy += w * o.y
+    stt += w * o.t * o.t
+    sty += w * o.t * o.y
+  }
+  const den = sw * stt - st * st
+  if (Math.abs(den) < 1e-12) return sy / sw
+  const b = (sw * sty - st * sy) / den
+  return (sy - b * st) / sw + b * t
+}
+
+/** LOESS at any day (a flight left out, say), from the flights given;
+ *  kept inside the range they span. */
+export function loessAt(
+  days: number[],
+  ys: Series,
+  t: number,
+  span = 0.5,
+): number | null {
+  const p = points(days, ys)
+  if (p.length < 3) return null
+  const k = Math.min(p.length, Math.max(3, Math.ceil(span * p.length)))
+  const v = localLine(p, t, k)
+  const lo = Math.min(...p.map((q) => q.y))
+  const hi = Math.max(...p.map((q) => q.y))
+  return Math.min(hi, Math.max(lo, v))
+}
+
 /** Local linear regression with tricube weights over the nearest
  *  ceil(span · n) flights (at least 3). */
 export function loess(days: number[], ys: Series, span = 0.5): Series {
@@ -98,33 +162,7 @@ export function loess(days: number[], ys: Series, span = 0.5): Series {
     return out
   }
   const k = Math.min(p.length, Math.max(3, Math.ceil(span * p.length)))
-  for (const q of p) {
-    const near = [...p]
-      .sort((a, b) => Math.abs(a.t - q.t) - Math.abs(b.t - q.t))
-      .slice(0, k)
-    const dmax = Math.max(...near.map((o) => Math.abs(o.t - q.t))) * 1.0001 || 1
-    let sw = 0
-    let st = 0
-    let sy = 0
-    let stt = 0
-    let sty = 0
-    for (const o of near) {
-      const w = (1 - (Math.abs(o.t - q.t) / dmax) ** 3) ** 3
-      sw += w
-      st += w * o.t
-      sy += w * o.y
-      stt += w * o.t * o.t
-      sty += w * o.t * o.y
-    }
-    const den = sw * stt - st * st
-    if (Math.abs(den) < 1e-12) {
-      out[q.i] = sy / sw
-      continue
-    }
-    const b = (sw * sty - st * sy) / den
-    const a = (sy - b * st) / sw
-    out[q.i] = a + b * q.t
-  }
+  for (const q of p) out[q.i] = localLine(p, q.t, k)
   return out
 }
 
@@ -183,6 +221,101 @@ export function fitGrowth(days: number[], ys: Series): GrowthFit | null {
   )
 }
 
+export const growthAt = (fit: GrowthFit, t: number) =>
+  fit.ceiling / (1 + Math.exp(-fit.rate * (t - fit.midpoint)))
+
+export type WeibullKind = "cumulative" | "pulse"
+
+export interface WeibullFit {
+  kind: WeibullKind
+  /** The plateau (cumulative) or the peak (pulse). */
+  size: number
+  /** Day the curve leaves zero. */
+  start: number
+  /** Days from start to the bulk of the rise (63% of the plateau). */
+  scale: number
+  /** Below 1: fast start, slow finish; about 3.6: symmetric; above: the
+   *  reverse. A pulse needs more than 1. */
+  shape: number
+}
+
+function weibullUnit(kind: WeibullKind, x: number, k: number): number {
+  if (x <= 0) return 0
+  if (kind === "cumulative") return 1 - Math.exp(-(x ** k))
+  // The density's shape, divided by its value at the mode (peak = 1).
+  const m = ((k - 1) / k) ** (1 / k)
+  const f = (z: number) => z ** (k - 1) * Math.exp(-(z ** k))
+  return f(x) / f(m)
+}
+
+export const weibullAt = (fit: WeibullFit, t: number) =>
+  fit.size * weibullUnit(fit.kind, (t - fit.start) / fit.scale, fit.shape)
+
+/** A Weibull curve by least squares: start, scale and shape on a grid, then
+ *  a finer grid around the best; the size has a closed form. */
+export function fitWeibull(
+  days: number[],
+  ys: Series,
+  kind: WeibullKind,
+): WeibullFit | null {
+  const p = points(days, ys)
+  if (p.length < 4) return null
+  const t0 = Math.min(...p.map((q) => q.t))
+  const t1 = Math.max(...p.map((q) => q.t))
+  const span = Math.max(t1 - t0, 1)
+  let best: (WeibullFit & { sse: number }) | null = null
+  const tryOne = (start: number, scale: number, shape: number) => {
+    if (scale <= 0 || shape <= (kind === "pulse" ? 1.05 : 0.3)) return
+    const f = p.map((q) => weibullUnit(kind, (q.t - start) / scale, shape))
+    const ff = f.reduce((a, x) => a + x * x, 0)
+    if (ff <= 0) return
+    const size = Math.max(0, p.reduce((a, q, j) => a + q.y * f[j], 0) / ff)
+    const sse = p.reduce((a, q, j) => a + (q.y - size * f[j]) ** 2, 0)
+    if (!best || sse < best.sse) best = { kind, size, start, scale, shape, sse }
+  }
+  const shapes =
+    kind === "pulse"
+      ? [1.2, 1.5, 2, 2.5, 3, 4, 5, 6.5, 8]
+      : [0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4, 5, 6.5, 8]
+  for (let a = 0; a <= 24; a++) {
+    const start = t0 - 0.6 * span + (1.1 * span * a) / 24
+    for (let r = 0; r <= 30; r++) {
+      const scale = 0.05 * span * 1.15 ** r
+      for (const shape of shapes) tryOne(start, scale, shape)
+    }
+  }
+  if (!best) return null
+  // A finer look around the best of the grid.
+  const g = best as WeibullFit
+  const dStart = (1.1 * span) / 24
+  for (let a = -4; a <= 4; a++)
+    for (let r = -4; r <= 4; r++)
+      for (let c = -4; c <= 4; c++)
+        tryOne(
+          g.start + (a * dStart) / 4,
+          g.scale * 1.15 ** (r / 4),
+          g.shape * 1.25 ** (c / 4),
+        )
+  const b = best as WeibullFit & { sse: number }
+  return {
+    kind: b.kind,
+    size: b.size,
+    start: b.start,
+    scale: b.scale,
+    shape: b.shape,
+  }
+}
+
+export function weibull(days: number[], ys: Series, kind: WeibullKind): Series {
+  const fit = fitWeibull(days, ys, kind)
+  if (!fit) return ys.map((y) => (typeof y === "number" ? y : null))
+  return ys.map((y, i) =>
+    typeof y === "number" && Number.isFinite(days[i])
+      ? weibullAt(fit, days[i])
+      : null,
+  )
+}
+
 export function growth(days: number[], ys: Series): Series {
   const fit = fitGrowth(days, ys)
   if (!fit) return ys.map((y) => (typeof y === "number" ? y : null))
@@ -221,6 +354,10 @@ export function smooth(
       return increasing(days, ys)
     case "growth":
       return growth(days, ys)
+    case "weibull":
+      return weibull(days, ys, "cumulative")
+    case "pulse":
+      return weibull(days, ys, "pulse")
     default:
       return ys.map((y) =>
         typeof y === "number" && Number.isFinite(y) ? y : null,

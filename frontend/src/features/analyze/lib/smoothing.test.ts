@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest"
 import {
   fitGrowth,
+  fitWeibull,
+  growthAt,
   increasing,
   loess,
+  loessAt,
   movingAverage,
   smooth,
   timing,
+  weibullAt,
 } from "./smoothing"
 
 const days = [0, 7, 14, 21, 28, 35, 42]
@@ -83,5 +87,50 @@ describe("smooth with LOESS", () => {
       expect(v as number).toBeGreaterThanOrEqual(0)
       expect(v as number).toBeLessThanOrEqual(61)
     }
+  })
+})
+
+describe("Weibull fits", () => {
+  const days = [0, 7, 14, 21, 28, 35, 42, 49, 56, 63, 70]
+  it("recover an S-curve they generated", () => {
+    const truth = {
+      kind: "cumulative" as const,
+      size: 50,
+      start: 5,
+      scale: 25,
+      shape: 2.2,
+    }
+    const ys = days.map((t) => weibullAt(truth, t))
+    const fit = fitWeibull(days, ys, "cumulative")
+    expect(fit).not.toBeNull()
+    for (const t of days)
+      expect(Math.abs(weibullAt(fit!, t) - weibullAt(truth, t))).toBeLessThan(1)
+  })
+  it("fit one rise and fall with its peak in the right place", () => {
+    const truth = {
+      kind: "pulse" as const,
+      size: 30,
+      start: 0,
+      scale: 30,
+      shape: 2.5,
+    }
+    const ys = days.map((t) => weibullAt(truth, t))
+    const fit = fitWeibull(days, ys, "pulse")!
+    // The peak of x^(k-1) e^(-x^k) is at x = ((k-1)/k)^(1/k): day 24.5 here.
+    const mode = (f: typeof fit) =>
+      f.start + f.scale * ((f.shape - 1) / f.shape) ** (1 / f.shape)
+    expect(Math.abs(mode(fit) - mode(truth))).toBeLessThan(1.5)
+    expect(fit.size).toBeGreaterThan(25)
+  })
+  it("LOESS at a flight it was given matches the smoothed series", () => {
+    const ys = days.map((t) => 10 + Math.sin(t / 10) * 5)
+    const sm = smooth("loess", days, ys)
+    expect(loessAt(days, ys, days[4])).toBeCloseTo(sm[4] as number, 6)
+  })
+  it("growth curves at any day match the series", () => {
+    const ys = days.map((t) => 40 / (1 + Math.exp(-0.2 * (t - 30))))
+    const fit = fitGrowth(days, ys)!
+    expect(growthAt(fit, fit.midpoint)).toBeCloseTo(fit.ceiling / 2, 6)
+    expect(Math.abs(fit.midpoint - 30)).toBeLessThan(2)
   })
 })

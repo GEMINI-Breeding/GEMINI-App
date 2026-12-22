@@ -407,7 +407,7 @@ export function GenotypeTrends({
               onValueChange={(v) => setMethod(v as SmoothMethod)}
             >
               <SelectTrigger
-                className="h-7 w-36 text-xs"
+                className="h-7 w-48 text-xs"
                 data-testid="genotype-smoothing"
               >
                 <SelectValue />
