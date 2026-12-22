@@ -58,7 +58,7 @@ export interface CorrelationResponse {
   message?: string | null
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
+export async function postJson<T>(path: string, body: unknown): Promise<T> {
   const base = (OpenAPI.BASE ?? "").replace(/\/$/, "")
   const res = await fetch(`${base}${path}`, {
     method: "POST",
@@ -344,6 +344,8 @@ export interface TraitCheckResponse {
     dataset: string
     column: string
     date: string | null
+    /** Set when the reference is another trait in the app. */
+    trait?: string
   }
   overall?: TraitCheckBlock
   dates: ({ date: string } & TraitCheckBlock)[]
@@ -384,4 +386,62 @@ export function saveTraitCheckStatus(body: {
   summary?: Record<string, unknown>
 }): Promise<{ trait_name: string; status: FieldCheckStatus; at: string }> {
   return postJson("/api/multivariate_analysis/trait_check/status", body)
+}
+
+/** Where a trait's values come from (see the backend's trait_check.trait_origin). */
+export type TraitOrigin = "images" | "field" | "calibrated" | "unknown"
+
+export interface TraitStatus {
+  trait_name: string
+  origin: TraitOrigin
+  has_records: boolean
+  field_check: {
+    status: FieldCheckStatus
+    at?: string
+    summary?: Record<string, unknown>
+  } | null
+  calibrated_from: string | null
+  calibration: {
+    intercept: number
+    slope: number
+    held_out?: { r2?: number | null; rmse?: number; n?: number } | null
+    reference?: Record<string, unknown>
+  } | null
+}
+
+export async function fetchTraitStatus(): Promise<TraitStatus[]> {
+  const base = (OpenAPI.BASE ?? "").replace(/\/$/, "")
+  const res = await fetch(`${base}/api/multivariate_analysis/trait_status`, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+  })
+  if (!res.ok) throw new Error(`trait status ${res.status}`)
+  return (await res.json()) as TraitStatus[]
+}
+
+export interface CalibratedCopyResponse {
+  trait_name: string
+  calibrated_from: string
+  records: number
+  intercept: number
+  slope: number
+  held_out: { r2?: number | null; rmse?: number; n?: number } | null
+  units: string | null
+}
+
+/** Save the calibration as a new trait (refused when it predicts poorly, unless forced). */
+export function saveCalibratedCopy(body: {
+  check: TraitCheckRequest
+  name?: string
+  force?: boolean
+}): Promise<CalibratedCopyResponse> {
+  return postJson(
+    "/api/multivariate_analysis/trait_check/calibrated_copy",
+    body,
+  )
+}
+
+/** The server's own words from a postJson error ("<path> <status>: <words>"). */
+export function serverWords(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e)
+  return m.replace(/^\/api\/\S+ \d{3}: /, "")
 }

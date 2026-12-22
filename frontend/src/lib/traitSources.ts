@@ -145,3 +145,48 @@ export function traitKind(
   if (IMAGERY.test(name) || IMAGERY.test(label(name))) return "imagery"
   return "reference"
 }
+
+// Readable model names ("gdino-pod" reads as "Pod finder, zero-shot
+// (Grounding DINO)"), kept on the server in each trait's
+// trait_info.model_label; the stored trait names do not change.
+type Labels = Record<string, string>
+let labels: Labels = {}
+const labelListeners = new Set<() => void>()
+
+/** The model labels from a list of traits (each trait's trait_info). */
+export function labelsFromTraits(
+  traits: { trait_name?: string | null; trait_info?: unknown }[] | undefined,
+): Labels {
+  const out: Labels = {}
+  for (const t of traits ?? []) {
+    const model = splitTrait(t.trait_name ?? "")?.model
+    const info = t.trait_info as { model_label?: unknown } | null | undefined
+    if (model && typeof info?.model_label === "string" && info.model_label)
+      out[model] = info.model_label
+  }
+  return out
+}
+
+export function setModelLabels(next: Labels) {
+  const same =
+    Object.keys(next).length === Object.keys(labels).length &&
+    Object.entries(next).every(([k, v]) => labels[k] === v)
+  if (same) return
+  labels = next
+  for (const l of labelListeners) l()
+}
+
+/** A model's readable name, else its stored one. */
+export const modelLabel = (model: string) => labels[model] ?? model
+
+/** The labels, re-rendering when one changes. */
+export function useModelLabels(): Labels {
+  return useSyncExternalStore(
+    (l) => {
+      labelListeners.add(l)
+      return () => labelListeners.delete(l)
+    },
+    () => labels,
+    () => labels,
+  )
+}

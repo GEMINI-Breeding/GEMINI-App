@@ -29,6 +29,7 @@ import {
   shortTraitLabel,
   useTraitSources,
 } from "@/lib/traitSources"
+import { FieldCheckBadge, FieldCheckDot } from "../components/FieldCheckBadge"
 import { type ChartType, TraitCharts } from "../components/TraitCharts"
 import { TraitGroups } from "../components/TraitGroups"
 import { useScopeTraits } from "../hooks/useScopeTraits"
@@ -240,6 +241,7 @@ export function SingleTrait({
                 >
                   {shortTraitLabel(t.trait_name ?? "", traitLabel)}
                   {t.trait_units ? ` (${t.trait_units})` : ""}
+                  <FieldCheckDot name={t.trait_name ?? ""} />
                   <span className={on ? "opacity-80" : "text-muted-foreground"}>
                     {" "}
                     · {n ? `${n} date${n === 1 ? "" : "s"}` : "not here"}
@@ -271,8 +273,18 @@ export function SingleTrait({
         </p>
       ) : (
         <>
-          {ctx.experimentName && (
-            <div className="flex justify-end">
+          <div className="flex items-center justify-between gap-2">
+            <FieldCheckBadge
+              name={selected.trait_name ?? ""}
+              search={{
+                experiment: ctx.experimentName || undefined,
+                season: ctx.seasonName || undefined,
+                site: ctx.siteName || undefined,
+                population: ctx.populationName || undefined,
+              }}
+            />
+            <span />
+            {ctx.experimentName && (
               <button
                 type="button"
                 className="inline-flex h-8 items-center gap-1 rounded-md border px-3 text-xs"
@@ -299,8 +311,8 @@ export function SingleTrait({
               >
                 <Pin className="h-3 w-3" /> Pin genotype curves to My views
               </button>
-            </div>
-          )}
+            )}
+          </div>
           <TraitCharts
             key={`${traitId}|${scopeKey}`}
             traitId={traitId}

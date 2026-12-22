@@ -39,6 +39,7 @@ import {
   shortTraitLabel,
   useTraitSources,
 } from "@/lib/traitSources"
+import { FieldCheckDot, useFieldCheckNote } from "../components/FieldCheckBadge"
 import { PlotImageDialog } from "../components/PlotImageDialog"
 import { TraitGroups } from "../components/TraitGroups"
 import { usePlotImageListing } from "../hooks/usePlotImageListing"
@@ -228,7 +229,15 @@ export function AnalyzeTable() {
     )
   }, [openRow, plotImages.data, imagePop])
 
-  const download = () => {
+  const note = useFieldCheckNote()
+  const download = async () => {
+    if (
+      !(await note.gate(
+        columns,
+        "The download writes their values as they are.",
+      ))
+    )
+      return
     const url = URL.createObjectURL(
       new Blob([tableCsv(shown, columns)], { type: "text/csv" }),
     )
@@ -242,7 +251,7 @@ export function AnalyzeTable() {
     }
   }
 
-  const header = (label: string, k: SortKey, testid: string) => {
+  const header = (label: React.ReactNode, k: SortKey, testid: string) => {
     const active = sameKey(k, sortKey)
     return (
       <th
@@ -413,6 +422,7 @@ export function AnalyzeTable() {
               <Download className="mr-1.5 h-4 w-4" />
               Download CSV
             </Button>
+            {note.dialog}
           </div>
 
           {matrixQuery.isError && (
@@ -466,7 +476,10 @@ export function AnalyzeTable() {
                   )}
                   {columns.map((t) =>
                     header(
-                      shortTraitLabel(t, traitLabel),
+                      <>
+                        {shortTraitLabel(t, traitLabel)}
+                        <FieldCheckDot name={t} />
+                      </>,
                       { trait: t },
                       `analyze-table-sort-trait-${t}`,
                     ),

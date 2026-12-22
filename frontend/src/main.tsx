@@ -12,6 +12,7 @@ import { OnboardingGate } from "./features/agent/components/Welcome"
 import { installAuthInterceptors } from "./lib/auth"
 import { announcePlace, applyClusterUrls } from "./lib/stack"
 import "./index.css"
+import { ModelLabelsSync } from "./components/Traits/ModelLabels"
 import { routeTree } from "./routeTree.gen"
 
 // In the browser and dev builds requests are relative and go through the
@@ -81,6 +82,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
               stack is up and signed in. A no-op in the browser. */}
           <StackGate>
             <ProcessProvider>
+              <ModelLabelsSync />
               <ConfirmDialogProvider>
                 <RouterProvider router={router} />
                 <Toaster richColors closeButton />

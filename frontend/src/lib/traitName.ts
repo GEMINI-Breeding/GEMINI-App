@@ -3,6 +3,8 @@
  * stays as it is (records, CSV files and the API keep using it); only what
  * people read changes. The unit is shown beside the name, so it is left out.
  */
+import { modelLabel, splitTrait } from "./traitSources"
+
 const LABELS: Record<string, string> = {
   Temp_veg_avg_C: "Canopy temperature (mean of plant pixels)",
   CTD_C: "Canopy − air temperature",
@@ -45,5 +47,9 @@ function patterned(name: string): string | null {
 
 export function traitLabel(name: string | null | undefined): string {
   if (!name) return ""
-  return LABELS[name] ?? patterned(name) ?? name
+  const fixed = LABELS[name] ?? patterned(name)
+  if (fixed) return fixed
+  // A model's trait reads with the model's readable name, if it has one.
+  const s = splitTrait(name)
+  return s ? `${s.base} (${modelLabel(s.model)})` : name
 }

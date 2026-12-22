@@ -227,6 +227,9 @@ def analyze(args: dict) -> dict:
                                            for r in table[:6]) or "heritability could not be estimated here"
         out["how_to_read"] = ("broad-sense heritability on a genotype-mean basis, 0 to 1: the share of the differences "
                               "between genotype means that is genetic. `highest` / `lowest` are genotype values (BLUPs).")
+        note = field_check_note(traits)
+        if note:
+            out["field_check_note"] = note
     elif kind == "pca":
         res = c.post_json(f"{API}/pca", body)
         ev = [_r(v, 2) for v in res.get("explained_variance_ratio") or []]
@@ -342,6 +345,28 @@ def _field_check_page(args: dict, trait: str) -> dict:
     return link("/analyze?" + "&".join(f"{k}={quote(str(v))}" for k, v in q), "Check against field data")
 
 
+def unchecked_image_traits(names: list[str]) -> list[str]:
+    """Of these traits, the ones measured from images and never compared with
+    field data (no saved field check): their values are on the images' scale."""
+    try:
+        status = client().get_json(f"{API}/trait_status") or []
+    except Exception:
+        return []  # An older stack without the endpoint: say nothing.
+    by = {s.get("trait_name"): s for s in status}
+    return [n for n in names if (by.get(n) or {}).get("origin") == "images"
+            and not ((by.get(n) or {}).get("field_check") or {}).get("status")]
+
+
+def field_check_note(names: list[str]) -> Optional[str]:
+    """A sentence for the person when some traits are unchecked image traits."""
+    un = unchecked_image_traits(names)
+    if not un:
+        return None
+    return (f"{', '.join(un)} {'is' if len(un) == 1 else 'are'} measured from images and not yet checked against "
+            "field data: the result describes what the images show, on their scale. Compare with field measurements "
+            "with trait_check (and save a calibrated copy with mode same) before reading the values as field values.")
+
+
 def trait_check(args: dict) -> dict:
     """An image trait against a field measurement on the same plots."""
     body, rows = _scope(args)
@@ -357,7 +382,7 @@ def trait_check(args: dict) -> dict:
     days: dict[str, set] = {}
     for c in rows:
         for t in c["trait_names"]:
-            if t != trait:
+            if t != trait and not t.startswith(f"{trait} · calibrated to "):
                 days.setdefault(t, set()).add(str(c.get("collection_date"))[:10])
     cols += [{"column": t, "dataset": "trait in the app", "dataset_id": None, "trait": t,
               "date": None if len(d) == 1 else f"{len(d)} dates"} for t, d in sorted(days.items())]
@@ -437,6 +462,20 @@ def trait_check(args: dict) -> dict:
         out["best_date"] = out_best
     if cal:
         out["calibration"] = cal
+    if args.get("save_calibrated_copy"):
+        if mode != "same":
+            out["calibrated_copy"] = ("not saved: a calibrated copy needs mode same (the reference measures the same "
+                                      "quantity in the same units)")
+        else:
+            try:
+                saved = client().post_json(f"{API}/trait_check/calibrated_copy",
+                                           {"check": req, **({"name": args["name"]} if args.get("name") else {})})
+                out["calibrated_copy"] = (f"saved as the trait {saved['trait_name']!r} ({saved['records']} records), "
+                                          f"field = {_r(cal['intercept'])} + {_r(cal['slope'])} x image; the original "
+                                          "trait is unchanged")
+                out["tell_the_person"] = tell + f" Saved a calibrated copy: {saved['trait_name']}."
+            except Exception as e:
+                out["calibrated_copy"] = f"not saved: {e}"
     if args.get("save"):
         client().post_json(f"{API}/trait_check/status", {"trait_name": trait, "status": "checked",
                                                         "summary": {"reference": res.get("reference"), "mode": mode,
@@ -470,5 +509,9 @@ _tool(trait_check, "Check a trait measured from images (a model's count, canopy 
        "season": {**_str, "description": "a season if only one is wanted"},
        "site": {**_str, "description": "a site if only one is wanted"},
        "population": {**_str, "description": "the population (crop) when the field has more than one"},
-       "save": {"type": "boolean", "description": "true to mark the trait as checked (only when the person asks)"}},
+       "save": {"type": "boolean", "description": "true to mark the trait as checked (only when the person asks)"},
+       "save_calibrated_copy": {"type": "boolean", "description": "true (with mode same, only when the person asks) to "
+                                "save the trait put on the field's scale by the calibration as a new trait; refused when "
+                                "the calibration predicts poorly on data it was not fitted on"},
+       "name": {**_str, "description": "the calibrated copy's name (default \"<trait> · calibrated to <reference>\")"}},
       ["experiment", "trait"], track=False, group="analysis")

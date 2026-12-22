@@ -45,9 +45,12 @@ import { useReferenceDatasets } from "../hooks/useScopeReference"
 import {
   type FieldCheckStatus,
   fetchTraitCheck,
+  saveCalibratedCopy,
   saveTraitCheckStatus,
+  serverWords,
   type TraitCheckBlock,
   type TraitCheckMode,
+  type TraitCheckRequest,
   type TraitCheckResponse,
 } from "../lib/multivariate"
 
@@ -235,7 +238,9 @@ export function FieldCheck({
       )
         continue
       for (const t of e.trait_names) {
-        if (t === traitName) continue
+        // The trait itself, and its own calibrated copies, are no reference.
+        if (t === traitName || t.startsWith(`${traitName} · calibrated to `))
+          continue
         if (!days.has(t)) days.set(t, new Set())
         days.get(t)?.add(e.collection_date.slice(0, 10))
       }
@@ -286,23 +291,21 @@ export function FieldCheck({
   const [mode, setMode] = useState<TraitCheckMode>("related")
   const chosen = options.find((o) => o.key === pick) ?? null
 
-  const run = useMutation({
-    mutationFn: () =>
-      fetchTraitCheck({
-        trait_name: traitName,
-        ...(chosen?.trait
-          ? { reference_trait: chosen.trait }
-          : {
-              reference_dataset_id: chosen?.datasetId ?? "",
-              reference_column: chosen?.column ?? "",
-            }),
-        mode,
-        experiment_names: experimentNames.length ? experimentNames : undefined,
-        season_names: seasonNames.length ? seasonNames : undefined,
-        site_names: siteNames.length ? siteNames : undefined,
-        populations: populations?.length ? populations : undefined,
-      }),
+  const request = (): TraitCheckRequest => ({
+    trait_name: traitName,
+    ...(chosen?.trait
+      ? { reference_trait: chosen.trait }
+      : {
+          reference_dataset_id: chosen?.datasetId ?? "",
+          reference_column: chosen?.column ?? "",
+        }),
+    mode,
+    experiment_names: experimentNames.length ? experimentNames : undefined,
+    season_names: seasonNames.length ? seasonNames : undefined,
+    site_names: siteNames.length ? siteNames : undefined,
+    populations: populations?.length ? populations : undefined,
   })
+  const run = useMutation({ mutationFn: () => fetchTraitCheck(request()) })
   const save = useMutation({
     mutationFn: (status: FieldCheckStatus) =>
       saveTraitCheckStatus({
@@ -458,6 +461,7 @@ export function FieldCheck({
           traitName={traitName}
           saving={save.isPending}
           onSave={() => save.mutate("checked")}
+          request={request()}
           saved={
             (state?.status === "checked" || state?.status === "calibrated") &&
             sameCheck(state.summary, res)
@@ -489,12 +493,14 @@ function Result({
   saving,
   saved,
   onSave,
+  request,
 }: {
   res: TraitCheckResponse
   traitName: string
   saving: boolean
   saved: boolean
   onSave: () => void
+  request: TraitCheckRequest
 }) {
   const same = res.mode === "same"
   // A reference measured once pairs with every flight; all of them in one
@@ -659,6 +665,15 @@ function Result({
                 : " Too few plots to score it on plots left out."}
             </p>
           )}
+          {same && cal && (
+            <CalibratedCopy
+              traitName={traitName}
+              reference={
+                res.reference?.trait ?? res.reference?.column ?? "field"
+              }
+              request={request}
+            />
+          )}
           {!same && (
             <p className="text-muted-foreground">
               A related measurement shows whether the trait follows the field,
@@ -676,6 +691,93 @@ function Result({
           </Button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Saves the trait put on the field's scale as a new trait, the original left
+ * as it is. The server refuses a calibration that predicts the plots left out
+ * poorly unless asked again.
+ */
+function CalibratedCopy({
+  traitName,
+  reference,
+  request,
+}: {
+  traitName: string
+  reference: string
+  request: TraitCheckRequest
+}) {
+  const qc = useQueryClient()
+  const [name, setName] = useState(
+    `${traitName} · calibrated to ${traitLabel(reference)}`,
+  )
+  const copy = useMutation({
+    mutationFn: (force: boolean) =>
+      saveCalibratedCopy({ check: request, name: name.trim(), force }),
+    onSuccess: () => {
+      for (const key of [
+        "trait-status",
+        "dash-traits-all",
+        "multivariate-catalog",
+      ])
+        qc.invalidateQueries({ queryKey: [key] })
+    },
+  })
+  const poor =
+    copy.error &&
+    serverWords(copy.error).includes("predicts the field values poorly")
+  return (
+    <div
+      className="space-y-2 rounded-md border p-2"
+      data-testid="calibrated-copy"
+    >
+      <p className="text-muted-foreground">
+        Save the values put on the field's scale as a new trait. The original
+        stays as it is; the copy can then be used in GWAS, heritability and
+        downloads like any other trait.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          className="border-input bg-background h-8 min-w-64 flex-1 rounded-md border px-2 text-sm"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          aria-label="Name of the calibrated trait"
+          data-testid="calibrated-copy-name"
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!name.trim() || copy.isPending || copy.isSuccess}
+          onClick={() => copy.mutate(false)}
+          data-testid="calibrated-copy-save"
+        >
+          {copy.isPending && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+          {copy.isSuccess ? "Saved" : "Save calibrated copy"}
+        </Button>
+      </div>
+      {copy.isSuccess && (
+        <p data-testid="calibrated-copy-done">
+          Saved <strong>{copy.data.trait_name}</strong> ({copy.data.records}{" "}
+          records). It is in the trait lists now.
+        </p>
+      )}
+      {copy.error && (
+        <div className="text-destructive space-y-1">
+          <p data-testid="calibrated-copy-error">{serverWords(copy.error)}</p>
+          {poor && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => copy.mutate(true)}
+              data-testid="calibrated-copy-force"
+            >
+              Save anyway
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

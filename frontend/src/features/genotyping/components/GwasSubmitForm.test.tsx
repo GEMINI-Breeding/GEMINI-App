@@ -20,6 +20,7 @@ import {
 const navigateSpy = vi.fn()
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateSpy,
+  Link: ({ children }: { children: ReactNode }) => children,
 }))
 
 import { ProcessProvider } from "@/contexts/ProcessContext"

@@ -22,6 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useProcess } from "@/contexts/ProcessContext"
+import { FieldCheckDot } from "@/features/analyze/components/FieldCheckBadge"
 import { useDateScopes } from "@/features/analyze/hooks/useTraitsByDate"
 import { datesTheAxis } from "@/features/analyze/lib/dateScope"
 import { FieldGlance } from "@/features/dashboard/components/FieldGlance"
@@ -901,6 +902,7 @@ export function ExperimentOverview() {
               className="hover:bg-muted rounded-full border px-2 py-0.5"
             >
               {traitLabel(t)}
+              <FieldCheckDot name={t} />
             </button>
           ))}
         </div>

@@ -13,10 +13,16 @@ import { useNavigate } from "@tanstack/react-router"
 import { ChevronDown, ChevronRight, Play } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { ExperimentsService, type GwasSubmitInput } from "@/client"
+import { useShownTraits } from "@/components/Traits/TraitPicker"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useProcess } from "@/contexts/ProcessContext"
 import { idAsString } from "@/features/admin/lib/ids"
+import {
+  FieldCheckDot,
+  useFieldCheckNote,
+} from "@/features/analyze/components/FieldCheckBadge"
+import { TraitGroups } from "@/features/analyze/components/TraitGroups"
 import {
   useGenotypingStudy,
   useGenotypingStudyExperiments,
@@ -40,6 +46,15 @@ const SELECT_CLS =
 
 export interface GwasSubmitFormProps {
   studyId: string
+}
+
+interface TraitRow {
+  id: string
+  name: string
+  units: string | null
+  usable: boolean
+  title: string
+  note: string | null
 }
 
 export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
@@ -118,7 +133,46 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
   const submitMutation = useSubmitGwas()
   const submitError = submitMutation.error?.message ?? null
 
-  const traitIds = useMemo(() => Array.from(selectedTraits), [selectedTraits])
+  // Each trait once, with what the list shows beside it; one model per
+  // trait, picked as in Analyze.
+  const rows: TraitRow[] = coverage
+    ? coverage.map((t) => ({
+        id: t.trait_id,
+        name: t.trait_name,
+        units: t.trait_units ?? null,
+        usable: t.n_genotyped > 0,
+        title:
+          t.n_genotyped > 0
+            ? `${t.n_records} values from ${t.n_lines} lines; ${t.n_genotyped} of them have markers in this study`
+            : t.n_lines === 0
+              ? "Its values name no line: give the plots a genotype (field design) or import with a genotype column"
+              : "None of its lines are in this genotyping study",
+        note:
+          t.n_genotyped > 0
+            ? `${t.n_genotyped} genotyped lines`
+            : t.n_lines === 0
+              ? "no lines named"
+              : "no lines with markers",
+      }))
+    : (traitsQuery.data ?? [])
+        .filter((t) => t.trait_name)
+        .map((t) => ({
+          id: idAsString(t.id),
+          name: t.trait_name as string,
+          units: t.trait_units ?? null,
+          usable: true,
+          title: t.trait_name as string,
+          note: null,
+        }))
+  const byName = new Map(rows.map((r) => [r.name, r]))
+  const shownNames = useShownTraits(rows.map((r) => r.name))
+  // A trait hidden by picking another model is not run.
+  const traitIds = useMemo(() => {
+    const visible = new Set(
+      shownNames.map((n) => byName.get(n)?.id).filter(Boolean),
+    )
+    return Array.from(selectedTraits).filter((id) => visible.has(id))
+  }, [selectedTraits, shownNames, byName])
   const canSubmit =
     Boolean(experimentId) &&
     (Boolean(datasetId) || coverage != null) &&
@@ -135,9 +189,19 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
     })
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  const note = useFieldCheckNote()
+
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!canSubmit) return
+    const names = rows.filter((r) => traitIds.includes(r.id)).map((r) => r.name)
+    if (
+      !(await note.gate(
+        names,
+        "A GWAS on them finds markers for what the images show, which can differ from the trait in the field.",
+      ))
+    )
+      return
 
     const payload: GwasSubmitInput = {
       study_id: studyId,
@@ -203,6 +267,7 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
+      {note.dialog}
       {/* Source data */}
       <section className="space-y-4 rounded-md border p-5">
         <h2 className="text-muted-foreground text-sm font-semibold uppercase tracking-wider">
@@ -339,7 +404,7 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
             <label className="mb-1 block text-sm font-medium">
               Traits{" "}
               <span className="text-muted-foreground text-xs">
-                ({selectedTraits.size} selected
+                ({traitIds.length} selected
                 {model === "mvlmm" && ", ≥2 required"})
               </span>
             </label>
@@ -354,46 +419,6 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
                   traits from imagery on plots with a field design.
                 </p>
               )}
-              {coverage?.map((t) => {
-                const usable = t.n_genotyped > 0
-                return (
-                  <label
-                    key={t.trait_id}
-                    className={`flex items-center gap-2 rounded px-1 py-1 ${usable ? "hover:bg-muted cursor-pointer" : "opacity-60"}`}
-                    title={
-                      usable
-                        ? `${t.n_records} values from ${t.n_lines} lines; ${t.n_genotyped} of them have markers in this study`
-                        : t.n_lines === 0
-                          ? "Its values name no line: give the plots a genotype (field design) or import with a genotype column"
-                          : "None of its lines are in this genotyping study"
-                    }
-                  >
-                    <input
-                      type="checkbox"
-                      data-testid={`gwas-trait-checkbox-${t.trait_name}`}
-                      checked={selectedTraits.has(t.trait_id)}
-                      disabled={!usable}
-                      onChange={() => toggleTrait(t.trait_id)}
-                    />
-                    <span>{traitLabel(t.trait_name)}</span>
-                    {t.trait_units && (
-                      <span className="text-muted-foreground text-xs">
-                        ({t.trait_units})
-                      </span>
-                    )}
-                    <span
-                      className="text-muted-foreground ml-auto text-xs tabular-nums"
-                      data-testid={`gwas-trait-lines-${t.trait_name}`}
-                    >
-                      {usable
-                        ? `${t.n_genotyped} genotyped lines`
-                        : t.n_lines === 0
-                          ? "no lines named"
-                          : "no lines with markers"}
-                    </span>
-                  </label>
-                )
-              })}
               {!coverage && !datasetId && (
                 <p className="text-muted-foreground">Pick a dataset first</p>
               )}
@@ -404,28 +429,61 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
                     No traits in this dataset
                   </p>
                 )}
-              {(coverage ? [] : (traitsQuery.data ?? [])).map((t) => {
-                const id = idAsString(t.id)
-                return (
-                  <label
-                    key={id}
-                    className="hover:bg-muted flex cursor-pointer items-center gap-2 rounded px-1 py-1"
-                  >
-                    <input
-                      type="checkbox"
-                      data-testid={`gwas-trait-checkbox-${t.trait_name}`}
-                      checked={selectedTraits.has(id)}
-                      onChange={() => toggleTrait(id)}
-                    />
-                    <span>{traitLabel(t.trait_name)}</span>
-                    {t.trait_units && (
-                      <span className="text-muted-foreground text-xs">
-                        ({t.trait_units})
+              <TraitGroups
+                names={shownNames}
+                modelNames={rows.map((r) => r.name)}
+                stacked
+                forceOpen
+                isOn={(n) => selectedTraits.has(byName.get(n)?.id ?? "")}
+                setOn={(ns, on) =>
+                  setSelectedTraits((prev) => {
+                    const next = new Set(prev)
+                    for (const n of ns) {
+                      const r = byName.get(n)
+                      if (!r?.usable) continue
+                      if (on) next.add(r.id)
+                      else next.delete(r.id)
+                    }
+                    return next
+                  })
+                }
+                testId="gwas-trait-groups"
+                render={(n) => {
+                  const t = byName.get(n)
+                  if (!t) return null
+                  return (
+                    <label
+                      className={`flex items-center gap-2 rounded px-1 py-1 ${t.usable ? "hover:bg-muted cursor-pointer" : "opacity-60"}`}
+                      title={t.title}
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid={`gwas-trait-checkbox-${t.name}`}
+                        checked={selectedTraits.has(t.id)}
+                        disabled={!t.usable}
+                        onChange={() => toggleTrait(t.id)}
+                      />
+                      <span>
+                        {traitLabel(t.name)}
+                        <FieldCheckDot name={t.name} />
                       </span>
-                    )}
-                  </label>
-                )
-              })}
+                      {t.units && (
+                        <span className="text-muted-foreground text-xs">
+                          ({t.units})
+                        </span>
+                      )}
+                      {t.note && (
+                        <span
+                          className="text-muted-foreground ml-auto text-xs tabular-nums"
+                          data-testid={`gwas-trait-lines-${t.name}`}
+                        >
+                          {t.note}
+                        </span>
+                      )}
+                    </label>
+                  )
+                }}
+              />
             </div>
           </div>
         </div>

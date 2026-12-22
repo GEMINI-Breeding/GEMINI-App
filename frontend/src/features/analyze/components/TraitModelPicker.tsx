@@ -3,11 +3,14 @@
  * measured ("flower count: [Cowpea flower (classifier) ▾]"). The choice is
  * shared by every Analyze page; nothing shows when each trait has one model.
  */
+import { RenameModelsButton } from "@/components/Traits/ModelLabels"
 import {
   chosenTraits,
   modelChoices,
+  modelLabel,
   setTraitSource,
   splitTrait,
+  useModelLabels,
   useTraitSources,
 } from "@/lib/traitSources"
 
@@ -19,8 +22,14 @@ export function TraitModelPicker({
   dates?: Map<string, Set<string>>
 }) {
   const choice = useTraitSources()
+  useModelLabels()
   const groups = modelChoices(names)
-  if (groups.size === 0) return null
+  if (groups.size === 0)
+    return (
+      <div className="text-xs">
+        <RenameModelsButton names={names} />
+      </div>
+    )
   const chosen = chosenTraits(names, choice, dates)
   return (
     <div
@@ -44,13 +53,16 @@ export function TraitModelPicker({
           >
             {ns.map((n) => (
               <option key={n} value={n}>
-                {splitTrait(n)?.model}
-                {dates ? ` · ${dates.get(n)?.size ?? 0} dates` : ""}
+                {modelLabel(splitTrait(n)?.model ?? n)}
+                {dates
+                  ? ` · ${dates.get(n)?.size ?? 0} date${dates.get(n)?.size === 1 ? "" : "s"}`
+                  : ""}
               </option>
             ))}
           </select>
         </label>
       ))}
+      <RenameModelsButton names={names} />
     </div>
   )
 }
