@@ -33,6 +33,15 @@ field); for a different quantity (days to flowering, yield) leave it related. Pa
 data it says so: tell the person the values are on the images' scale. `save` only when the person asks to mark the
 trait as checked.
 
+## A trait over the season (curves)
+
+For the shape of a trait across flights ("when does flowering peak", "fit a Weibull", "one week Gaussian", "onset",
+"fastest rise", "heritability of the curve"), run `season_curve` with the trait and the curve in the person's words
+(accumulating traits such as pods or height: logistic; flowering: single peak). Send `smooth` only when they ask for
+it, `planting_date` only when they give one, and `reference` (a dated field count) to see where the curve misses the
+field. `save` (season traits, one value per plot) and `compare_heritability` only when they ask. Pass on
+`tell_the_person` and the page link.
+
 ## Reading the results
 
 - **Correlation**: r from -1 to 1. Under 0.3 in size is weak; say so rather than calling it a relation. A correlation across plots of different genotypes mixes genetic and field effects.

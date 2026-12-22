@@ -148,9 +148,22 @@ def test_connection(cfg: dict) -> dict:
 
 # ── prompt ───────────────────────────────────────────────────────────────────
 
+# Generic look-up tools go last in the list the model reads. Listed first (as import
+# order once put them), small models (Gemma 4 E4B) take "List experiments" as a step to
+# do before anything and ask the person for an experiment instead of calling the stage's
+# tool: s9 of tests/model_eval.py went from about 9 in 10 to 0 in 10 on E4B.
+_LOOKUP_LAST = ("read_skill", "status", "process_runs", "entities", "datasets", "browse", "tasks", "wait_task",
+                "jobs", "job_detail", "wait_jobs", "cancel_job")
+
+
+def ordered(names: list[str]) -> list[str]:
+    """The order tools are shown in: stage tools first, look-up tools last."""
+    return [n for n in names if n not in _LOOKUP_LAST] + [n for n in names if n in _LOOKUP_LAST]
+
+
 def _catalog(names: list[str]) -> str:
     lines = []
-    for n in names:
+    for n in ordered(names):
         t = TOOLS[n]
         req = set(t["schema"].get("required", []))
         args = ", ".join(f"{k}{'*' if k in req else ''}" for k in t["schema"]["properties"])
@@ -225,7 +238,7 @@ def _first_step_tool(skill: str) -> Optional[str]:
 
 def native_tools(names: list[str]) -> list[dict]:
     return [{"type": "function", "function": {"name": n, "description": TOOLS[n]["description"],
-                                              "parameters": TOOLS[n]["schema"]}} for n in names]
+                                              "parameters": TOOLS[n]["schema"]}} for n in ordered(names)]
 
 
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
