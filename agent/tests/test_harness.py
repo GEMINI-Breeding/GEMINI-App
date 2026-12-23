@@ -1,0 +1,96 @@
+"""The guided harness's parts, and the instructions the model reads (kept in a golden file, so a change
+in their order or size shows up in review: such a change once cost small models a whole scenario)."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import gemi_agent.tools  # noqa: F401
+from gemi_agent import runner
+from gemi_agent.route import route_skill
+from gemi_agent.tools import TOOLS
+
+GOLDEN = Path(__file__).parent / "golden" / "system_prompt_core.txt"
+
+
+def core_prompt() -> str:
+    cfg = {**runner.DEFAULTS, "tool_mode": "text", "tool_scope": "skill", "vision": True}
+    return runner.system_prompt(cfg, [n for n in TOOLS if n in runner.CORE_TOOLS], {})
+
+
+def test_core_prompt_is_unchanged():
+    """Regenerate on purpose with UPDATE_GOLDEN=1 (and run the model eval on a small model)."""
+    now = core_prompt()
+    if os.environ.get("UPDATE_GOLDEN") or not GOLDEN.exists():
+        GOLDEN.parent.mkdir(exist_ok=True)
+        GOLDEN.write_text(now)
+    assert now == GOLDEN.read_text(), "the core instructions changed: check with a small model, then UPDATE_GOLDEN=1"
+
+
+def test_core_prompt_budget_and_order():
+    p = core_prompt()
+    assert len(p) < 15000, f"core instructions grew to {len(p)} characters"
+    tools = [ln.split("(")[0][2:] for ln in p.splitlines() if ln.startswith("- ") and "(" in ln.split(":")[0]]
+    lookups = [t for t in tools if t in runner._LOOKUP_LAST]
+    assert tools[-len(lookups):] == lookups, "look-up tools must come last"
+
+
+def test_routing():
+    assert route_skill("Is yield heritable at Davis?") == "analyze-traits"
+    assert route_skill("Run a GWAS of plant height") == "genotyping"
+    assert route_skill("Count plants with the Hugging Face model facebook/detr-resnet-50") == "inference"
+    assert route_skill("Upload the drone photos in C:/flights/0828") == "upload-data"
+    assert route_skill("Continue the Davis run.") is None                 # nothing clear: the model decides
+    assert route_skill("Delete the failed run's files") is None           # deleting: never routed
+    assert route_skill("gwas", known={"inference"}) is None               # only skills that exist
+
+
+def test_auto_next_only_waits_and_reads():
+    ok = {"next": [{"tool": "wait_jobs", "args": {"job_ids": ["j1"]}}, {"tool": "inference_stats", "args": {"predictions_path": "p"}}]}
+    assert runner.auto_next(ok) == [("wait_jobs", {"job_ids": ["j1"]}), ("inference_stats", {"predictions_path": "p"})]
+    starts = {"next": [{"tool": "wait_jobs", "args": {}}, {"tool": "run_inference", "args": {}}]}
+    assert runner.auto_next(starts) == []
+    assert runner.auto_next({"next": [{"tool": "inference_stats", "args": {"predictions_path": None}}]}) == []
+    assert runner.auto_next({"next": "wait_task with task_id task-1"}) == []
+
+
+def test_complete_reply():
+    res = [json.dumps({"h2": 0.62, "tell_the_person": "Yield H² = 0.62 over 10 genotypes.",
+                       "open_in_app": {"markdown": "[Heritability](/analyze?chart=h2)"}})]
+    out = runner.complete_reply("Done, it is heritable.", res)
+    assert "0.62" in out and "[Heritability](/analyze?chart=h2)" in out
+    kept = runner.complete_reply("H² is 0.62 over 10 genotypes: see [Heritability](/analyze?chart=h2).", res)
+    assert kept == "H² is 0.62 over 10 genotypes: see [Heritability](/analyze?chart=h2)."
+
+
+def test_step_schema_names_only_listed_tools():
+    sch = runner.step_schema(["status", "run_inference"])
+    assert set(sch["anyOf"][0]["properties"]["tool"]["enum"]) == {"status", "run_inference"}
+    assert sch["anyOf"][1]["required"] == ["reply"]
+
+
+def test_ask_lookup_pattern():
+    asks = "First, I need to know the experiment associated with the Davis images. Could you tell me the experiment name?"
+    assert runner._ASKS_LOOKUP.search(asks) and not runner._ASKS_LABELS.search(asks)
+    labels = "Which site and date were these flown, and which experiment do they belong to?"
+    assert runner._ASKS_LABELS.search(labels)                          # new data's labels: only the person knows
+
+
+def test_classic_is_the_old_loop():
+    cfg = {**runner.DEFAULTS}
+    assert runner.harness_option(cfg, "route_skill") is False
+    assert runner.harness_option(cfg, "nudge_budget") == 1
+    assert runner.harness_option({**cfg, "harness": "guided"}, "follow_next") is True
+    assert runner.harness_option({**cfg, "harness": "guided", "harness_options": {"follow_next": False}}, "follow_next") is False
+
+
+def test_slot_hints():
+    from gemi_agent.slots import dates_in, hint, recognise
+    assert dates_in("flown on 28 August 2026") == ["2026-08-28"]
+    assert dates_in("Aug 21st, 2026 and 2026-9-1 and 8/14/2026") == ["2026-09-01", "2026-08-21", "2026-08-14"]
+    names = {"experiment": ["DEMO", "GEMINI-26"], "site": ["Davis", "Coachella"], "population": ["Sorghum", "Lima"]}
+    got = recognise("Upload the photos for the Sorghum trial at Davis, experiment DEMO, flown 28 August 2026.", names)
+    assert got == {"experiment": "DEMO", "site": "Davis", "population": "Sorghum", "date": "2026-08-28"}
+    assert recognise("the davisville farm", names) == {}                 # whole names only
+    assert hint("hello", names) is None
