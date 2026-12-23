@@ -292,9 +292,39 @@ _LOCAL_TABLE = re.compile(r"[A-Za-z]:[\\/][^\s\"']+\.(xlsx|xlsm|csv|tsv)\b|(^|\s
 _ASKS_PATH = re.compile(r"\b(provide|give me|specify|tell me|what is|share)\b[^.?!\n]{0,60}\b(path|folder|directory|location|prefix)\b",
                         re.I)
 # A reply that asks the person for something the tools can find: an experiment, a run, an id, a path.
-_ASKS_LOOKUP = re.compile(r"\b(which|what(?:'s| is)? the|provide|tell me|specify|confirm|name of|the exact)\b[^.?!\n]{0,60}"
-                          r"\b(experiment|run id|run name|run|dataset|job id|id|path|folder|prefix|study|model id)\b[^.!\n]{0,80}\?",
-                          re.I)
+_ASKS_LOOKUP = re.compile(r"\b(which|what(?:'s| is| are)? the|provide|tell me|specify|confirm|name of|the exact|know the)\b"
+                          r"[^.?!\n]{0,60}\b(experiment|run id|run name|runs?|dataset|job id|id|path|paths|folder|prefix|"
+                          r"study|model id|dates?|platform|sensor|trait name|trait|traits|season)\b[^!\n]{0,120}\?",
+                          re.I | re.S)
+# A reply that imitates the app's tool-result message instead of making a call.
+_FAKE_RESULT = re.compile(r"(TOOL RESULT\b|\{\s*\"(runs|result|job_id)\"\s*:)", re.I)
+# "all the dates", "each run", "every flight": the person means several.
+_EACH = re.compile(r"\b(all|each|every|both)\b", re.I)
+# A reply that says the agent has no way to do what was asked.
+_CANT_DO = re.compile(r"\b(I (?:can ?not|can't|am unable to|don't have (?:a|any) (?:tool|way))|there is no tool|no tool (?:to|for)|"
+                      r"outside (?:the scope|my)|not able to)\b", re.I)
+# Request words -> the tool that does it (for "I cannot ..." replies).
+_VERB_TOOLS = [(r"\b(delete|remove|erase|clean ?up)\b.{0,40}\b(files?|outputs?|leftovers?|folders?)\b", "delete_files"),
+               (r"\b(delete|remove)\b.{0,30}\b(job)\b", "delete_job"), (r"\bcancel\b.{0,30}\bjob", "cancel_job"),
+               (r"\b(stop|shut down)\b.{0,30}\bworkers?\b", "stop_process"), (r"\bstart\b.{0,30}\bworkers?\b", "start_process"),
+               (r"\bdelete\b.{0,30}\bruns?\b", "delete_run")]
+
+
+def _tool_for(person: str) -> Optional[str]:
+    for pat, tool in _VERB_TOOLS:
+        if re.search(pat, person, re.I) and tool in TOOLS:
+            return tool
+    return None
+
+
+# Asking whether to do something, and requests that ask for something to be done.
+_ASKS_PERMISSION = re.compile(r"\b(would you like me to|do you want me to|shall i|should i|want me to|may i)\b[^?]{0,160}\?", re.I)
+_DO_THIS = re.compile(r"\b(start|continue|carry on|keep .{0,20}going|run|make|build|count|fit|mark|stitch|cut|process|"
+                      r"compute|check|go ahead|take .{0,20} as far)\b", re.I)
+# Requests whose action the person must confirm (approvals): asking is right there.
+_GATED = re.compile(r"\b(delete|remove|erase|shut .{0,20}down|end the .{0,20}session|cancel|overwrite|replace)\b", re.I)
+# A request to bring new data in: its labels are the person's to give.
+_UPLOAD_INTENT = re.compile(r"\b(upload|ingest|bring .{0,30} in|import)\b|[A-Za-z]:[\\/]|(^|\s)[~/][\w.-]+/", re.I)
 # ... unless what it asks for is something only the person knows: labels of new data, a choice, a yes/no.
 _ASKS_LABELS = re.compile(r"\b(site|location|date|flown|population|crop|platform|sensor|shall i|should i|do you want|"
                           r"would you like|proceed|confirm (that|this|the count))\b", re.I)
@@ -345,7 +375,7 @@ def complete_reply(reply: str, results: list[str]) -> str:
             break
     if tell and tell not in reply:
         nums = set(re.findall(r"\d+(?:\.\d+)?", tell))
-        got = {n for n in nums if n in reply}
+        got = {n for n in nums if re.search(rf"(?<![\d.]){re.escape(n)}(?![\d]|\.\d)", reply)}
         if (nums and len(got) < max(1, len(nums) // 2)) or (not nums and len(reply) < 40):
             add.append(tell)
     links = []
@@ -524,6 +554,9 @@ class Run:
         self._nudges = 0                    # corrections sent since the person last spoke
         self._skills_read: set[str] = set() # stage guides the model has (read or handed to it)
         self._turn_results: list[str] = []  # tool results since the person last spoke (to complete the reply)
+        self._turn_calls: list[str] = []    # each call (name + arguments) since the person last spoke
+        self._routed: Optional[str] = None  # the stage guide handed over for the latest message
+        self._hinted_dates: list[str] = []  # dates of the runs named in the latest message's hint
         self.lock = threading.Lock()
         self.created = time.time()
         if skill:
@@ -621,24 +654,35 @@ class Run:
             except Exception:
                 known = None
             sk = route_skill(text, known)
+            self._routed = sk
             if sk and sk not in self._skills_read:
                 self._hand_skill(sk, routed=True)
         content = text
         if self.opt("slot_hints") and self.client is not None:
-            from .slots import hint, known_names
+            from .slots import hint, known_names, recognise, runs_hint
 
             try:
+                use_client(self.client)
                 if getattr(self, "_names_cache", None) is None:
                     self._names_cache = known_names(self.client)
                 h = hint(text, self._names_cache)
                 if h:
                     content = text + "\n\n" + h
+                if not _UPLOAD_INTENT.search(text):
+                    from .app_tools import process_runs as _runs
+
+                    runs = (_runs({"limit": 50}).get("result") or {}).get("runs") or []
+                    rh = runs_hint(text, recognise(text, self._names_cache), runs)
+                    if rh:
+                        content += "\n\n" + rh
+                        self._hinted_dates = re.findall(r"\b(20\d\d-\d\d-\d\d) \u00b7", rh)
             except Exception:
                 pass
         self.messages.append({"role": "user", "content": content})
         self._nudged = False
         self._nudges = 0
         self._turn_results = []
+        self._turn_calls: list[str] = []
         self._acted = False
         self._last_call, self._repeats = "", 0
         self._turn += 1
@@ -769,18 +813,81 @@ class Run:
                                           "run's name (its site and date). Look first: read_skill for the stage, or "
                                           "next_step, then make the call. Ask the person only for things only they know."})
                     continue
+                person = self._last_person_text()
+                if call is None and self.opt("ask_lookup_nudge") and not self._nudged and _FAKE_RESULT.match(text.strip()):
+                    # Wrote a tool result itself instead of calling the tool.
+                    self._use_nudge()
+                    self.event("assistant", text="(wrote a tool result instead of calling the tool)")
+                    self.messages.append({"role": "user", "content":
+                                          "HARNESS: You wrote a TOOL RESULT yourself. Only the app writes those. Make the "
+                                          "real tool call now, as one JSON object."})
+                    continue
+                first = _first_step_tool(self._routed) if self._routed else None
+                if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and first and "?" in text
+                        and not any(c.startswith(first + " ") for c in self._turn_calls) and not _GATED.search(person)
+                        and not (_UPLOAD_INTENT.search(person) and _ASKS_LABELS.search(text))):
+                    # The guide's step 1 names a tool; it asked instead of calling it.
+                    self._use_nudge()
+                    self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                    self.messages.append({"role": "user", "content":
+                                          f"HARNESS: Step 1 of the {self._routed} steps is `{first}`. Call it now with the "
+                                          "person's own words for its arguments; if something is missing or unclear, its "
+                                          "result says so, and then you can ask."})
+                    continue
+                if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and len(self._hinted_dates) > 1
+                        and _EACH.search(person)):
+                    untouched = [d for d in self._hinted_dates if not any(d in c for c in self._turn_calls)]
+                    unsaid = [d for d in self._hinted_dates if d not in text and d[5:] not in text]
+                    if untouched or unsaid:
+                        # Asked about each of several runs: some were not touched, or not reported.
+                        self._use_nudge()
+                        self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                        self.messages.append({"role": "user", "content":
+                                              "HARNESS: The person asked about every one of these runs: "
+                                              + ", ".join(self._hinted_dates) + ". "
+                                              + (f"Not yet worked on: {', '.join(untouched)} (one call each, or "
+                                                 "continue_runs for all). " if untouched else "")
+                                              + "Then tell the person where EACH date stands, one line per date."})
+                        continue
+                if call is None and self.opt("ask_lookup_nudge") and not self._nudged and _CANT_DO.search(text):
+                    tool = _tool_for(person)
+                    if tool:
+                        # Said it cannot do what a tool does: name the tool (and list it).
+                        self._use_nudge()
+                        self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                        if tool not in self.names:
+                            self.names = [n for n in TOOLS if n in self.names or n == tool]
+                            self.messages[0] = {"role": "system", "content": system_prompt(self.cfg, self.names, self.context)}
+                        t = TOOLS[tool]
+                        self.messages.append({"role": "user", "content":
+                                              f"HARNESS: There is a tool for this: {tool} — {t['description'][:300]} "
+                                              "Use it now (calls that delete or end things ask the person first)."})
+                        continue
+                if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and not self._acted
+                        and _ASKS_PERMISSION.search(text[-300:]) and _DO_THIS.search(person)
+                        and not _GATED.search(person)):
+                    # Asked whether to do what the person just asked for: do it.
+                    self._use_nudge()
+                    self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                    self.messages.append({"role": "user", "content":
+                                          "HARNESS: The person already asked for this in their message: do not ask "
+                                          "whether to do it. Make the call now; ask only for something you cannot get "
+                                          "from a tool."})
+                    continue
                 if (call is None and self.opt("ask_lookup_nudge") and self._calls == 0 and not self._nudged
-                        and _ASKS_LOOKUP.search(text) and not _ASKS_LABELS.search(text)):
+                        and _ASKS_LOOKUP.search(text)
+                        and not (_ASKS_LABELS.search(text) and _UPLOAD_INTENT.search(person))):
                     # Asked the person for an experiment, a run or an id before looking: the tools take their words.
                     self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
                     hint = _SPECIAL.sub("", text).strip()[:200]
                     self.messages.append({"role": "user", "content":
-                                          "HARNESS: Do not ask the person that yet. The tools take the person's own words: "
-                                          "a run is named by its site and date as they said them (\"Davis 2026-08-21\"), "
-                                          "an experiment by its name, and a tool that cannot tell says what it found. "
-                                          "Make the stage's call now with what they wrote. Ask only for what no tool can "
-                                          f"know. (You were about to ask: {hint!r})"})
+                                          "HARNESS: Do not ask the person that yet: the app knows it. Runs the app "
+                                          "already has (their dates, platform, next step): process_runs. Traits: "
+                                          "traits_available. A run is named by its site and date as the person said "
+                                          "them (\"Davis 2026-08-21\"), a trait or field measurement by the person's "
+                                          "words, and a tool that cannot tell says what it found. Make the call now. "
+                                          f"(You were about to ask: {hint!r})"})
                     continue
                 if call is None:
                     final = _SPECIAL.sub("", text).strip()
@@ -957,6 +1064,7 @@ class Run:
                     args = {**args, "confirmed": False}
                     note = ("\n\n`confirmed` was ignored: the person has not yet answered after seeing the pairing. Show "
                             "it to them, ask, and stop; send confirmed true only after they say it is right.")
+                self._turn_calls.append(name + " " + json.dumps(args, default=str))
                 self._acted = self._acted or name not in _READ_ONLY
                 self._only_read_skill = name == "read_skill" and (self._calls == 0 or self._only_read_skill)
                 self._calls += 1
@@ -978,6 +1086,13 @@ class Run:
         except Exception:
             return []
         return [r["name"] for r in rows or [] if r["name"] not in self._rules_read]
+
+    def _last_person_text(self) -> str:
+        """What the person wrote in their latest message (without hints the runner added)."""
+        for e in reversed(self.events):
+            if e["kind"] == "user":
+                return str(e.get("text") or "")
+        return ""
 
     def _person_text(self) -> str:
         said = " ".join(str(m.get("content")) for m in self.messages[1:]

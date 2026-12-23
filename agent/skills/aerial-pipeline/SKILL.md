@@ -7,7 +7,7 @@ description: Run the aerial (drone) pipeline — upload images, build the orthom
 
 ## Quick path
 
-1. `continue_run` with `run` naming the drone run — builds the orthomosaic, waits, and goes on.
+1. `continue_run` with `run` naming the drone run — builds the orthomosaic, waits, and goes on. For counts of small things (flowers, pods, panicles), or when the person wants it fast, send `ortho_quality` "Quick (boundaries + raw frames)" and `plot_images_from` "frames", and tell them the plot images come from the raw photos.
 2. It stops at **Plot boundaries** needing the person: the field design file, which end the first tier is at, which side the first bed is on. Record their answers with `run_facts`, then `continue_run` again.
 3. It returns an overlay picture: show it and ask if every box sits on one plot. Yes: `continue_run` with `boundaries_confirmed` true.
 4. It then cuts plot images (from the raw drone photos when it can: see "Orthomosaic or raw frames") and measures vegetation fraction. Models: `read_skill` `inference`.

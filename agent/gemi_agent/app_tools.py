@@ -237,6 +237,13 @@ def local_path(given: str) -> Path:
         path = Path.home() / raw
     if path.exists():
         return path
+    if path.parent.is_dir():
+        # flight-0828 for flight_0828, "Flight 0828": one name that differs only in case, spaces, - or _ is it.
+        def norm(n: str) -> str:
+            return re.sub(r"[\s_\-]+", "", n.lower())
+        same = [c for c in path.parent.iterdir() if not c.name.startswith(".") and norm(c.name) == norm(path.name)]
+        if len(same) == 1:
+            return same[0]
     parent = path.parent
     while not parent.exists() and parent != parent.parent:
         parent = parent.parent

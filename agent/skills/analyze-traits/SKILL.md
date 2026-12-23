@@ -7,6 +7,8 @@ description: Answer questions about measured traits with the Analyze tab's analy
 
 ## Quick path
 
+Comparing an image trait with field or hand counts ("are these real flower numbers?", "we counted by hand"): go straight to `trait_check` with the trait and the field measurement (`reference`) in the person's words; it lists the field data that is loaded. Over the season (curves, onset, peak, smoothing): `season_curve`. Otherwise:
+
 1. `traits_available` (with `experiment` if the person named one): which experiments, seasons, sites and traits there are.
 2. `analyze` with `kind`, `experiment`, and `traits` in the person's own words. Send nothing else unless they named a season or a site, or the field has more than one population (crop): then send `population` too, or sorghum and cowpea plots are mixed.
 3. Tell the person what `tell_the_person` says, then the two or three numbers from the table that answer their question. Say which data it was (experiment, season, site). Correlation and PCA runs are saved: the person can reopen them under Recent analyses in Analyze > Multivariate.

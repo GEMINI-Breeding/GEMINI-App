@@ -79,3 +79,40 @@ def hint(text: str, names: dict[str, list[str]]) -> Optional[str]:
     parts = [f"{k} {', '.join(v) if isinstance(v, list) else v}" for k, v in got.items()]
     return ("[The app recognised in this message, in its own spelling: " + "; ".join(parts) +
             ". Use these values for those arguments.]")
+
+
+_RUN_WORDS = re.compile(r"\b(runs?|flights?|dates?|track|pass(es)?|orthomosaic|ortho|plot images|batch|continue|carry on|"
+                        r"keep .* going|process)\b", re.I)
+
+
+def runs_hint(text: str, found: dict[str, Any], runs: list[dict]) -> Optional[str]:
+    """The app's runs that fit the labels the person named (site, population, date, experiment), with
+    each one's next step, so the model need not ask which run or which dates they mean."""
+    if not runs or not (found.get("site") or found.get("date") or found.get("population")) and not _RUN_WORDS.search(text):
+        return None
+    want = {"location": found.get("site"), "population": found.get("population"), "date": found.get("date"),
+            "experiment": found.get("experiment")}
+    t = text.lower()
+    plat = "Drone" if re.search(r"\b(drone|flight|flown|ortho)", t) else "Amiga" if re.search(r"\b(rover|amiga|track)", t) else None
+
+    def fits(r: dict) -> bool:
+        sc = r.get("scope") or {}
+        for k, v in want.items():
+            if not v:
+                continue
+            vals = v if isinstance(v, list) else [v]
+            if str(sc.get(k) or "").lower() not in {str(x).lower() for x in vals}:
+                return False
+        return not plat or str(sc.get("platform") or "").lower() == plat.lower()
+    hits = [r for r in runs if fits(r)]
+    if not hits or len(hits) > 8:
+        return None
+    lines = []
+    for r in hits[:8]:
+        sc = r.get("scope") or {}
+        step = r.get("current_step") or "finished"
+        lines.append(f"{sc.get('location')} {sc.get('population')} {sc.get('date')} \u00b7 {sc.get('platform')}/"
+                     f"{sc.get('sensor')} ({r.get('pipeline')}), next step: {step}")
+    return ("[Runs the app already has that fit this message (name one by its site and date, e.g. run = \""
+            f"{(hits[0].get('scope') or {}).get('location')} {(hits[0].get('scope') or {}).get('date')}\"): "
+            + "; ".join(lines) + ".]")
