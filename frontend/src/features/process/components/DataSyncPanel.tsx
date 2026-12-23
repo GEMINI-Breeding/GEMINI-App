@@ -38,10 +38,13 @@ interface SyncResult {
 export function DataSyncPanel({
   jobId,
   status,
+  imageCount,
 }: {
   jobId: string | undefined
   /** The step's status — refetch once the job has finished. */
   status: string
+  /** The run's images, for a finished sync whose job record is gone. */
+  imageCount?: number
 }) {
   const job = useQuery({
     queryKey: ["job", jobId, "data-sync-result", status],
@@ -49,7 +52,21 @@ export function DataSyncPanel({
     enabled: Boolean(jobId),
   })
   const result = (job.data as { result?: SyncResult } | undefined)?.result
-  if (!result?.datasets) return null
+  if (!result?.datasets) {
+    // A finished step still says what it did when the job's details are
+    // not kept (synced by an older version, or the job record was cleared).
+    if (status !== "completed" || job.isLoading) return null
+    return (
+      <p className="text-xs" data-testid="data-sync-summary">
+        {imageCount ? `${imageCount.toLocaleString()} images` : "The images"}{" "}
+        have a capture time and position.{" "}
+        <span className="text-muted-foreground">
+          Where each position came from was not recorded for this run; run Data
+          Sync again to see it.
+        </span>
+      </p>
+    )
+  }
   return (
     <div className="space-y-1 text-xs" data-testid="data-sync-results">
       <p data-testid="data-sync-summary">

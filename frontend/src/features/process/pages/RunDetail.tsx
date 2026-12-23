@@ -83,6 +83,10 @@ import { InferenceStepPanel } from "@/features/process/components/InferenceStepP
 import { OrthoVersionsPanel } from "@/features/process/components/OrthoVersionsPanel"
 import { PlotImagesStepPanel } from "@/features/process/components/PlotImagesStepPanel"
 import { StepNavigator } from "@/features/process/components/StepNavigator"
+import {
+  BoundarySummary,
+  OrthoSummary,
+} from "@/features/process/components/StepSummaries"
 import { StitchResultsPanel } from "@/features/process/components/StitchResultsPanel"
 import { ThermalGpsBlockedDialog } from "@/features/process/components/ThermalGpsBlockedDialog"
 import {
@@ -1437,6 +1441,20 @@ export function RunDetail() {
         | { importedDemPath?: string }
         | undefined
     )?.importedDemPath ?? null
+  // The newest orthomosaic: what the finished Orthomosaic and Plot
+  // Boundary steps show a picture of.
+  const latestOrtho = scope
+    ? (buildOrthoVersions(run, scope, orthoFiles)[0] ?? null)
+    : null
+  const latestOrthoS3 = latestOrtho ? s3UrlForOrtho(latestOrtho) : null
+  const latestOrthoBytes = latestOrtho
+    ? (orthoFiles.find(
+        (f) =>
+          `${"gemini"}/${f.object_name ?? ""}` === latestOrtho.path ||
+          f.object_name === latestOrtho.path,
+      )?.size ?? null)
+    : null
+
   const traitOrtho = scope
     ? buildOrthoVersions(run, scope, orthoFiles).find(
         (v) => v.version === traitDialogState.orthoVersion,
@@ -2981,12 +2999,19 @@ export function RunDetail() {
                         `${run?.id}:${step.key}`,
                         step.key === "orthomosaic" ? (
                           status === "completed" ? (
-                            <OrthoVersionsPanel
-                              run={run}
-                              scope={scope}
-                              files={orthoFiles}
-                              onOpenImport={() => setImportDialogOpen(true)}
-                            />
+                            <div className="space-y-3">
+                              <OrthoSummary
+                                s3Url={latestOrthoS3}
+                                sizeBytes={latestOrthoBytes}
+                                imageCount={imageFiles.length || null}
+                              />
+                              <OrthoVersionsPanel
+                                run={run}
+                                scope={scope}
+                                files={orthoFiles}
+                                onOpenImport={() => setImportDialogOpen(true)}
+                              />
+                            </div>
                           ) : (
                             <div className="space-y-3">
                               <DatasetMultiSelect
@@ -3065,12 +3090,52 @@ export function RunDetail() {
                               }
                             />
                           )
+                        ) : step.key === "image_review" &&
+                          status === "completed" ? (
+                          (() => {
+                            const o = run?.steps.image_review?.outputs as
+                              | { excludedCount?: number; totalCount?: number }
+                              | undefined
+                            const ex = o?.excludedCount ?? 0
+                            const total = o?.totalCount ?? imageFiles.length
+                            return (
+                              <p
+                                className="text-sm"
+                                data-testid="image-review-done"
+                              >
+                                {ex > 0
+                                  ? `${ex.toLocaleString()} of ${total.toLocaleString()} images left out of the orthomosaic; ${(total - ex).toLocaleString()} go into it.`
+                                  : `All ${total.toLocaleString()} images go into the orthomosaic (none left out).`}
+                              </p>
+                            )
+                          })()
+                        ) : step.key === "gcp_selection" &&
+                          status === "completed" ? (
+                          (() => {
+                            const o = run?.steps.gcp_selection?.outputs as
+                              | { gcpCount?: number; markCount?: number }
+                              | undefined
+                            return (
+                              <p className="text-sm" data-testid="gcp-done">
+                                {o?.gcpCount
+                                  ? `${o.markCount ?? 0} marks on ${o.gcpCount} ground control point${o.gcpCount === 1 ? "" : "s"}, given to the orthomosaic to pin it to the ground.`
+                                  : "Ground control points saved for the orthomosaic."}
+                              </p>
+                            )
+                          })()
+                        ) : step.key === "plot_boundary_prep" &&
+                          status === "completed" ? (
+                          <BoundarySummary
+                            directory={scope ? processedPrefix(scope) : null}
+                            orthoS3Url={latestOrthoS3}
+                          />
                         ) : step.key === "trait_extraction" ? (
                           <TraitRecordsPanel run={run} />
                         ) : step.key === "data_sync" ? (
                           <DataSyncPanel
                             jobId={run.steps.data_sync?.jobIds?.at(-1)}
                             status={status}
+                            imageCount={imageFiles.length || undefined}
                           />
                         ) : step.key === "inference" && pipeline ? (
                           <InferenceStepPanel
