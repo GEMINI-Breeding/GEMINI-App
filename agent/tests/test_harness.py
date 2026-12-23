@@ -121,3 +121,17 @@ def test_named_folder_guard(tmp_path):
     assert run._other_folder([str(tmp_path)]) is None                    # the parent the person named
     run.events.append({"kind": "user", "text": "and the rover_0917 one too"})
     assert run._other_folder([str(tmp_path / "rover_0917")]) is None
+
+
+def test_first_tool_routing():
+    from gemi_agent.route import first_tool
+
+    assert first_tool("We hand-counted flowers at Davis. How well do the detector's flower counts match?") == \
+        ("trait_check", "analyze-traits")
+    assert route_skill("We hand-counted flowers at Davis. How well do the detector's flower counts match?") == \
+        "analyze-traits"
+    assert first_tool("DEMO flower counts: one week gaussian smoothing then single peak fit")[0] == "season_curve"
+    assert first_tool("i started run across dates for the davis dates, keep it going")[0] == "continue_runs"
+    assert first_tool("Run a GWAS of plant height")[0] == "gwas"
+    assert first_tool("delete the hand counts") is None
+    assert first_tool("What is running right now?") is None

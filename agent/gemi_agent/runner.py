@@ -556,6 +556,7 @@ class Run:
         self._turn_results: list[str] = []  # tool results since the person last spoke (to complete the reply)
         self._turn_calls: list[str] = []    # each call (name + arguments) since the person last spoke
         self._routed: Optional[str] = None  # the stage guide handed over for the latest message
+        self._first_tool: Optional[str] = None  # the tool the latest message names outright (route.first_tool)
         self._hinted_dates: list[str] = []  # dates of the runs named in the latest message's hint
         self.lock = threading.Lock()
         self.created = time.time()
@@ -647,7 +648,7 @@ class Run:
         if not self.title:
             self.title = text.strip().splitlines()[0][:80]
         if self.opt("route_skill") and not self._restricted:
-            from .route import route_skill
+            from .route import first_tool, route_skill
 
             try:
                 known = {x["name"] for x in TOOLS["skills"]["fn"]({})["result"]}
@@ -657,6 +658,15 @@ class Run:
             self._routed = sk
             if sk and sk not in self._skills_read:
                 self._hand_skill(sk, routed=True)
+            ft = first_tool(text, known)
+            self._first_tool = ft[0] if ft and ft[0] in TOOLS else None
+            if self._first_tool:
+                if self._first_tool not in self.names and not self._restricted:
+                    self.names = [n for n in TOOLS if n in self.names or n == self._first_tool]
+                    self.messages[0] = {"role": "system", "content": system_prompt(self.cfg, self.names, self.context)}
+                self.messages.append({"role": "user", "content": f"Skill to follow: for the next request, start with "
+                                      f"`{self._first_tool}` (see its description in the tool list)."})
+                self.messages.append({"role": "assistant", "content": "Understood."})
         content = text
         if self.opt("slot_hints") and self.client is not None:
             from .slots import hint, known_names, recognise, runs_hint
@@ -822,7 +832,7 @@ class Run:
                                           "HARNESS: You wrote a TOOL RESULT yourself. Only the app writes those. Make the "
                                           "real tool call now, as one JSON object."})
                     continue
-                first = _first_step_tool(self._routed) if self._routed else None
+                first = self._first_tool or (_first_step_tool(self._routed) if self._routed else None)
                 if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and first and "?" in text
                         and not any(c.startswith(first + " ") for c in self._turn_calls) and not _GATED.search(person)
                         and not (_UPLOAD_INTENT.search(person) and _ASKS_LABELS.search(text))):
@@ -830,7 +840,7 @@ class Run:
                     self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
                     self.messages.append({"role": "user", "content":
-                                          f"HARNESS: Step 1 of the {self._routed} steps is `{first}`. Call it now with the "
+                                          f"HARNESS: The first call for this request is `{first}`. Call it now with the "
                                           "person's own words for its arguments; if something is missing or unclear, its "
                                           "result says so, and then you can ask."})
                     continue

@@ -35,6 +35,16 @@ _RULES: dict[str, list[tuple[str, int]]] = {
                     (r"\bend the (cluster )?session\b", 3), (r"\b(ml|odm|geo|stitch|amiga|llm) worker\b", 2)],
     "reference-data": [(r"\bfield design\b.*\b(load|upload|matched|check)\b", 2), (r"\bground truth\b", 2)],
 }
+# Requests that name one tool outright: (pattern, tool, the skill that holds it). Checked first; the hand-over
+# then says which tool to start with, so the model does not walk the skill's general steps.
+_TOOL_RULES: list[tuple[str, str, str]] = [
+    (r"\bhand[- ]?count|\bby hand\b|\bfield counts?\b|\bground truth\b|\breal (flowers?|numbers?|counts?)\b",
+     "trait_check", "analyze-traits"),
+    (r"\b(fit|season) (a )?curves?\b|\bcurve\b.*\bseason\b|\bsingle[- ]peak\b|\b(flowers?|peaks?) first\b",
+     "season_curve", "analyze-traits"),
+    (r"\bgwas\b|\bgenome[- ]wide\b", "gwas", "genotyping"),
+    (r"\brun across dates\b|\bthe batch\b", "continue_runs", "aerial-pipeline"),
+]
 # Words that make a request something no guide covers (deleting): the model decides.
 _NO_ROUTE = re.compile(r"\b(delete|remove|erase)\b", re.I)
 
@@ -54,6 +64,9 @@ def route_skill(text: str, known: Optional[set[str]] = None) -> Optional[str]:
     else None."""
     if _NO_ROUTE.search(text):
         return None
+    hit = first_tool(text, known)
+    if hit:
+        return hit[1]
     sc = {k: v for k, v in scores(text).items() if known is None or k in known}
     if not sc:
         return None
@@ -61,3 +74,14 @@ def route_skill(text: str, known: Optional[set[str]] = None) -> Optional[str]:
     best, top = ranked[0]
     second = ranked[1][1] if len(ranked) > 1 else 0
     return best if top >= 2 and top >= 2 * second else None
+
+
+def first_tool(text: str, known: Optional[set[str]] = None) -> Optional[tuple[str, str]]:
+    """(tool, skill) when the request names one tool outright, else None."""
+    if _NO_ROUTE.search(text):
+        return None
+    t = text.lower()
+    for pat, tool, skill in _TOOL_RULES:
+        if re.search(pat, t) and (known is None or skill in known):
+            return tool, skill
+    return None
