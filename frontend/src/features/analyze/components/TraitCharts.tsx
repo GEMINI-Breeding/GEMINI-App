@@ -480,12 +480,6 @@ export function TraitCharts({
               <SelectItem value="date-trend" disabled={seasonWide}>
                 Field through the season
               </SelectItem>
-              <SelectItem
-                value="season-curve"
-                disabled={!hasGenotypes || seasonWide}
-              >
-                Season curve (fit and save)
-              </SelectItem>
               <SelectItem value="season-table">Season table</SelectItem>
               <SelectItem value="histogram">Histogram</SelectItem>
               <SelectItem value="forest" disabled={!hasGenotypes}>
@@ -501,9 +495,6 @@ export function TraitCharts({
               <SelectItem value="anova">ANOVA</SelectItem>
               <SelectItem value="heritability">Heritability + BLUPs</SelectItem>
               <SelectItem value="gge">GGE biplot</SelectItem>
-              <SelectItem value="field-check">
-                Check against field data
-              </SelectItem>
             </SelectContent>
           </Select>
           {seasonWide && (
@@ -645,7 +636,11 @@ export function TraitCharts({
         testId="trait-figure"
       >
         {chartType === "genotype-trend" && (
-          <GenotypeTrends records={filtered} valueLabel={valueLabel} />
+          <GenotypeTrends
+            records={filtered}
+            valueLabel={valueLabel}
+            traitName={traitName}
+          />
         )}
         {chartType === "date-trend" && (
           <SeasonDateTrend records={filtered} valueLabel={valueLabel} />

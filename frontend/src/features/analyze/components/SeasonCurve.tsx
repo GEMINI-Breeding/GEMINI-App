@@ -55,6 +55,7 @@ import {
   type Smoother,
   savePlantingDate,
 } from "../lib/seasonCurves"
+import type { CurvePreset } from "../lib/traitQuality"
 import { FieldCheck } from "./FieldCheck"
 
 const PLOT_COLORS = ["#2563eb", "#dc2626", "#16a34a", "#9333ea", "#ea580c"]
@@ -84,6 +85,8 @@ interface Props {
   seasonNames: string[]
   siteNames: string[]
   populations: string[]
+  /** How it opens (from the genotype curves' smoother). */
+  preset?: CurvePreset
 }
 
 export function SeasonCurve({
@@ -92,6 +95,7 @@ export function SeasonCurve({
   seasonNames,
   siteNames,
   populations,
+  preset,
 }: Props) {
   const scope: Scope = {
     experiment_names: experimentNames.length ? experimentNames : undefined,
@@ -132,10 +136,10 @@ export function SeasonCurve({
     },
   })
 
-  const [smoother, setSmoother] = useState<Smoother>("none")
+  const [smoother, setSmoother] = useState<Smoother>(preset?.smoother ?? "none")
   const [width, setWidth] = useState(7)
-  const [span, setSpan] = useState(0.5)
-  const [curve, setCurve] = useState<string | null>("logistic")
+  const [span, setSpan] = useState(preset?.span ?? 0.5)
+  const [curve, setCurve] = useState<string | null>(preset?.curve ?? "logistic")
   const [onsetPct, setOnsetPct] = useState(50)
   const [heldOut, setHeldOut] = useState(false)
   const [replace, setReplace] = useState(true)

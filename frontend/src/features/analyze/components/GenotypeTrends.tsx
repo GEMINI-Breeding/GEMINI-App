@@ -19,6 +19,7 @@
  * genotypes by how far apart their plots are, relative to their level.
  */
 
+import { Link } from "@tanstack/react-router"
 import { useMemo, useState } from "react"
 import {
   Area,
@@ -283,9 +284,12 @@ export function GenotypeTrends({
   records,
   valueLabel,
   compact = false,
+  traitName,
 }: {
   records: TraitRecordOutput[]
   valueLabel: string
+  /** The trait shown: for the link that fits and saves its season curves. */
+  traitName?: string
   /** A small preview: the chart only (top three named), no list. */
   compact?: boolean
 }) {
@@ -587,6 +591,27 @@ export function GenotypeTrends({
                   ))}
                 </SelectContent>
               </Select>
+            )}
+            {traitName && method !== "none" && (
+              <Link
+                to="/analyze"
+                search={(prev: Record<string, unknown>) => ({
+                  experiment: prev.experiment as string | undefined,
+                  season: prev.season as string | undefined,
+                  site: prev.site as string | undefined,
+                  population: prev.population as string | undefined,
+                  area: "quality" as const,
+                  trait: traitName,
+                  step: "curve" as const,
+                  fit: method,
+                  span: method === "loess" ? String(span) : undefined,
+                })}
+                className="text-primary text-xs underline-offset-2 hover:underline"
+                title="Fit this smoothing per plot in Trait quality and save the curve, peak and timing as season traits."
+                data-testid="genotype-smoothing-fit"
+              >
+                Fit and save as season traits →
+              </Link>
             )}
           </div>
           <label

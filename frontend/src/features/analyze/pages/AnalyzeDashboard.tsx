@@ -8,6 +8,7 @@ import { AnalyzeTable } from "./AnalyzeTable"
 import { AnalyzeWeather } from "./AnalyzeWeather"
 import { MultivariateAnalyze } from "./MultivariateAnalyze"
 import { SingleTrait } from "./SingleTrait"
+import { TraitQuality } from "./TraitQuality"
 
 type View = "table" | "query" | "single" | "multi" | "map" | "weather"
 
@@ -16,6 +17,13 @@ export function AnalyzeDashboard() {
   const search = useSearch({ from: "/_layout/analyze/" })
   // The table first; a link to a trait opens that trait.
   const view: View = search.view ?? (search.trait ? "single" : "table")
+  // Old links to the two charts that moved open Trait quality.
+  const area =
+    search.area === "quality" ||
+    search.chart === "field-check" ||
+    search.chart === "season-curve"
+      ? "quality"
+      : "traits"
 
   const traitsQuery = useQuery({
     queryKey: ["analyze", "traits"],
@@ -38,63 +46,113 @@ export function AnalyzeDashboard() {
         </p>
       </div>
 
-      <Tabs
-        value={view}
-        onValueChange={(v) =>
-          navigate({
-            to: "/analyze",
-            search: { view: v === "table" ? undefined : (v as View) },
-            replace: false,
-          })
-        }
+      <div
+        className="bg-muted inline-flex w-fit rounded-lg p-1"
+        role="tablist"
+        aria-label="Analyze area"
       >
-        <TabsList>
-          <TabsTrigger value="table" data-testid="analyze-tab-table">
-            Table
-          </TabsTrigger>
-          <TabsTrigger value="query" data-testid="analyze-tab-query">
-            Query
-          </TabsTrigger>
-          <TabsTrigger value="single" data-testid="analyze-tab-single">
-            Single trait
-          </TabsTrigger>
-          <TabsTrigger value="multi" data-testid="analyze-tab-multivariate">
-            Multivariate
-          </TabsTrigger>
-          <TabsTrigger value="map" data-testid="analyze-tab-map">
-            Map
-          </TabsTrigger>
-          <TabsTrigger value="weather" data-testid="analyze-tab-weather">
-            Weather
-          </TabsTrigger>
-        </TabsList>
+        {(
+          [
+            ["traits", "Traits", "Look at traits: tables, charts, maps"],
+            [
+              "quality",
+              "Trait quality",
+              "Check traits against field data, calibrate them, fit season curves",
+            ],
+          ] as const
+        ).map(([k, label, hint]) => (
+          <button
+            key={k}
+            type="button"
+            role="tab"
+            aria-selected={area === k}
+            title={hint}
+            onClick={() =>
+              navigate({
+                to: "/analyze",
+                search: {
+                  // The scope and trait carry across: the same trait,
+                  // looked at or improved.
+                  experiment: search.experiment,
+                  season: search.season,
+                  site: search.site,
+                  population: search.population,
+                  trait: search.trait,
+                  ...(k === "quality"
+                    ? { area: "quality" as const }
+                    : { view: search.trait ? ("single" as const) : undefined }),
+                },
+              })
+            }
+            className={`rounded-md px-4 py-1.5 text-sm font-medium ${area === k ? "bg-background shadow-sm" : "text-muted-foreground"}`}
+            data-testid={`analyze-area-${k}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
-        <TabsContent value="table" className="mt-6">
-          <AnalyzeTable />
-        </TabsContent>
-        <TabsContent value="query" className="mt-6">
-          <AnalyzeQuery />
-        </TabsContent>
-        <TabsContent value="single" className="mt-6">
-          <SingleTrait
-            traits={traits}
-            traitsLoading={traitsQuery.isLoading}
-            link={link}
-          />
-        </TabsContent>
-        <TabsContent value="multi" className="mt-6">
-          <MultivariateAnalyze
-            traits={traits}
-            traitsLoading={traitsQuery.isLoading}
-          />
-        </TabsContent>
-        <TabsContent value="map" className="mt-6">
-          <AnalyzeMap />
-        </TabsContent>
-        <TabsContent value="weather" className="mt-6">
-          <AnalyzeWeather traits={traits} />
-        </TabsContent>
-      </Tabs>
+      {area === "quality" ? (
+        <TraitQuality traits={traits} />
+      ) : (
+        <Tabs
+          value={view}
+          onValueChange={(v) =>
+            navigate({
+              to: "/analyze",
+              search: { view: v === "table" ? undefined : (v as View) },
+              replace: false,
+            })
+          }
+        >
+          <TabsList>
+            <TabsTrigger value="table" data-testid="analyze-tab-table">
+              Table
+            </TabsTrigger>
+            <TabsTrigger value="query" data-testid="analyze-tab-query">
+              Query
+            </TabsTrigger>
+            <TabsTrigger value="single" data-testid="analyze-tab-single">
+              Single trait
+            </TabsTrigger>
+            <TabsTrigger value="multi" data-testid="analyze-tab-multivariate">
+              Multivariate
+            </TabsTrigger>
+            <TabsTrigger value="map" data-testid="analyze-tab-map">
+              Map
+            </TabsTrigger>
+            <TabsTrigger value="weather" data-testid="analyze-tab-weather">
+              Weather
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="table" className="mt-6">
+            <AnalyzeTable />
+          </TabsContent>
+          <TabsContent value="query" className="mt-6">
+            <AnalyzeQuery />
+          </TabsContent>
+          <TabsContent value="single" className="mt-6">
+            <SingleTrait
+              traits={traits}
+              traitsLoading={traitsQuery.isLoading}
+              link={link}
+            />
+          </TabsContent>
+          <TabsContent value="multi" className="mt-6">
+            <MultivariateAnalyze
+              traits={traits}
+              traitsLoading={traitsQuery.isLoading}
+            />
+          </TabsContent>
+          <TabsContent value="map" className="mt-6">
+            <AnalyzeMap />
+          </TabsContent>
+          <TabsContent value="weather" className="mt-6">
+            <AnalyzeWeather traits={traits} />
+          </TabsContent>
+        </Tabs>
+      )}
     </div>
   )
 }

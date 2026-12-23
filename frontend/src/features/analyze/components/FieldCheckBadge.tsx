@@ -142,9 +142,9 @@ export function FieldCheckBadge({
     <Link
       to="/analyze"
       search={{
-        view: "single",
+        area: "quality",
         trait: target,
-        chart: "field-check",
+        step: "check",
         ...search,
       }}
       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs hover:underline ${PILL[b.tone]}`}
@@ -237,9 +237,9 @@ export function useFieldCheckNote() {
               <Link
                 to="/analyze"
                 search={{
-                  view: "single",
+                  area: "quality",
                   trait: pending?.names[0],
-                  chart: "field-check",
+                  step: "check",
                 }}
                 data-testid="field-check-note-check"
               >

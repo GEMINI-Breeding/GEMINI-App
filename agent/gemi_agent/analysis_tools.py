@@ -340,7 +340,7 @@ def _reference_columns(experiment_rows: list[dict]) -> list[dict]:
 
 def _field_check_page(args: dict, trait: str) -> dict:
     """The Analyze page opened on this trait's field check."""
-    q = [("view", "single"), ("trait", trait), ("chart", "field-check")]
+    q = [("area", "quality"), ("trait", trait), ("step", "check")]
     q += [(k, args[k]) for k in ("experiment", "season", "site", "population") if args.get(k)]
     return link("/analyze?" + "&".join(f"{k}={quote(str(v))}" for k, v in q), "Check against field data")
 
@@ -563,7 +563,7 @@ def _smoother(words: Optional[str]) -> tuple[str, float, float]:
 
 
 def _season_curve_page(args: dict, trait: str) -> dict:
-    q = [("view", "single"), ("trait", trait), ("chart", "season-curve")]
+    q = [("area", "quality"), ("trait", trait), ("step", "curve")]
     q += [(k, args[k]) for k in ("experiment", "season", "site", "population") if args.get(k)]
     return link("/analyze?" + "&".join(f"{k}={quote(str(v))}" for k, v in q), "Season curve")
 

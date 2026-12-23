@@ -25,6 +25,13 @@ const analyzeSearchSchema = z.object({
     // A link from a newer or older app names a chart this one may not
     // have: open the default chart rather than an error page.
     .catch(undefined),
+  /** Analyze's two areas: looking at traits (default) or improving them. */
+  area: z.enum(["quality"]).optional().catch(undefined),
+  /** Trait quality's step for the picked trait. */
+  step: z.enum(["check", "curve"]).optional().catch(undefined),
+  /** Season curve opened from a genotype chart: its smoother and span. */
+  fit: z.coerce.string().optional(),
+  span: z.coerce.string().optional(),
   experiment: z.coerce.string().optional(),
   season: z.coerce.string().optional(),
   site: z.coerce.string().optional(),
