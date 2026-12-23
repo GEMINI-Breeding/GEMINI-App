@@ -15,8 +15,16 @@ GOLDEN = Path(__file__).parent / "golden" / "system_prompt_core.txt"
 
 
 def core_prompt() -> str:
+    """The core prompt with no cluster connected (this machine's cluster rules would otherwise be in it)."""
+    from gemi_agent import hpc_tools
+
     cfg = {**runner.DEFAULTS, "tool_mode": "text", "tool_scope": "skill", "vision": True}
-    return runner.system_prompt(cfg, [n for n in TOOLS if n in runner.CORE_TOOLS], {})
+    keep = hpc_tools.active_cluster
+    hpc_tools.active_cluster = lambda *a, **k: None
+    try:
+        return runner.system_prompt(cfg, [n for n in TOOLS if n in runner.CORE_TOOLS], {})
+    finally:
+        hpc_tools.active_cluster = keep
 
 
 def test_core_prompt_is_unchanged():
@@ -94,3 +102,22 @@ def test_slot_hints():
     assert got == {"experiment": "DEMO", "site": "Davis", "population": "Sorghum", "date": "2026-08-28"}
     assert recognise("the davisville farm", names) == {}                 # whole names only
     assert hint("hello", names) is None
+
+
+def test_text_call_with_space_after_colon():
+    assert runner.parse_text_call('call: continue_run(run="Davis 2026-08-21", plot_images_from="frames")') == \
+        ("continue_run", {"run": "Davis 2026-08-21", "plot_images_from": "frames"})
+    assert runner.parse_text_call('call: continue_run{run: "Davis"}')[0] == "continue_run"
+    assert runner.parse_text_call("Please call: me when it is done.") is None
+
+
+def test_named_folder_guard(tmp_path):
+    (tmp_path / "flight_0828").mkdir()
+    (tmp_path / "rover_0917").mkdir()
+    run = runner.Run({**runner.DEFAULTS, "harness": "guided"}, client=None)
+    run.events.append({"kind": "user", "text": f"upload the flight-0828 drone pics in {tmp_path}"})
+    assert run._other_folder([str(tmp_path / "rover_0917")]) == ("rover_0917", "flight_0828")
+    assert run._other_folder([str(tmp_path / "flight_0828")]) is None
+    assert run._other_folder([str(tmp_path)]) is None                    # the parent the person named
+    run.events.append({"kind": "user", "text": "and the rover_0917 one too"})
+    assert run._other_folder([str(tmp_path / "rover_0917")]) is None
