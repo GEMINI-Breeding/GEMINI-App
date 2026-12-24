@@ -1034,6 +1034,8 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
             initialCorrection={gpsCorrection}
             initialSource={droneSource}
             hasPlots={plots.some(isComplete)}
+            frame={{ image: currentImage, url: frame.url }}
+            onFrame={pickFrame}
             onCorrection={(c) => {
               dirtyRef.current = true
               setGpsCorrection(c)

@@ -8,8 +8,12 @@ import {
   LocalFrame,
   markFromDrone,
   passesOf,
+  refitTies,
   snapToBeds,
+  snapTrack,
+  type TrackCorrection,
   tieAlong,
+  tieReport,
   trackFit,
   trackGeometry,
   type XY,
@@ -284,6 +288,121 @@ describe("plot marking from drone boundaries", () => {
       const after = frames(applyTrackCorrection(geo.xy, geo.passes, tied))
       expect(Math.abs(after[0] - truth[0])).toBeLessThanOrEqual(1)
       expect(Math.abs(after[1] - truth[1])).toBeLessThanOrEqual(1)
+    })
+
+    /** The field as a drone map that is 17% short along the beds has it. */
+    const short = (y: number) => 0.83 * y + 1
+    const shortField = () => {
+      const fc = field()
+      for (const f of fc.features) {
+        const g = f.geometry as GeoJSON.Polygon
+        g.coordinates[0] = g.coordinates[0].map(([lon, lat]) => {
+          const [x, y] = frame.toM(lon, lat)
+          const q = frame.toDeg([x, short(y)])
+          return [q.lon, q.lat]
+        })
+      }
+      return fc
+    }
+    /** GPS half a metre off across the beds, as in the snapping test. */
+    const setup = () => {
+      const pts = drive([0.55, 0.3], 0.35)
+      const geo = trackGeometry(pts)!
+      return { pts, geo, plots: dronePlots(shortField(), geo.frame) }
+    }
+    /** Match the frame of bed 1 at true position y with its spot on the map. */
+    const match = (pts: TrackPoint[], y: number) => {
+      const k = Math.round((y + 2) / 0.2)
+      return { image: pts[k].image, ...frame.toDeg([0, short(y)]) }
+    }
+    /** How far the frame at y ends up from its spot, along the beds. */
+    const miss = (
+      { pts, geo }: ReturnType<typeof setup>,
+      c: TrackCorrection,
+      y: number,
+    ) => {
+      const k = Math.round((y + 2) / 0.2)
+      const q = applyTrackCorrection(geo.xy, geo.passes, c)[k]
+      const { lat, lon } = geo.frame.toDeg(q)
+      expect(pts[k].lat).not.toBeNull()
+      return Math.abs(frame.toM(lon, lat)[1] - short(y))
+    }
+
+    it("matched frames keep holding through snapping, nudging and saving", () => {
+      const s = setup()
+      const ties = [0, 12, 23].map((y) => match(s.pts, y))
+      let c = refitTies(s.pts, s.geo, { ties })
+      expect(miss(s, c, 18)).toBeLessThan(0.05)
+
+      c = snapTrack(s.pts, s.geo, s.plots, c)
+      expect(c.ties).toEqual(ties)
+      expect(miss(s, c, 18)).toBeLessThan(0.05)
+      const fit = trackFit(
+        applyTrackCorrection(s.geo.xy, s.geo.passes, c),
+        s.geo.passes,
+        s.plots,
+      )
+      expect(fit.shifted).toBe(false) // and the passes sit on the beds
+
+      const [e, n] = c.shift_m ?? [0, 0]
+      c = refitTies(s.pts, s.geo, { ...c, shift_m: [e, n + 0.4] })
+      expect(miss(s, c, 18)).toBeLessThan(0.05)
+      c = refitTies(s.pts, s.geo, { ...c, rover_m: [0.3, 0] })
+      expect(miss(s, c, 18)).toBeLessThan(0.05)
+
+      const saved = JSON.parse(JSON.stringify(c)) as TrackCorrection
+      expect(refitTies(s.pts, s.geo, saved).along_m).toEqual(c.along_m)
+    })
+
+    it("snapping keeps a shift along the beds when nothing is matched", () => {
+      const s = setup()
+      const c = snapTrack(s.pts, s.geo, s.plots, { shift_m: [0, 0.8] })
+      expect(c.shift_m?.[1]).toBeCloseTo(0.8, 1)
+      expect(c.along_m).toBeUndefined()
+      expect(c.ties).toBeUndefined()
+    })
+
+    it("taking the last match away takes its correction away", () => {
+      const s = setup()
+      const c = refitTies(s.pts, s.geo, {
+        shift_m: [0.1, 0],
+        ties: [match(s.pts, 5)],
+      })
+      expect(c.along_m).toHaveLength(1)
+      expect(refitTies(s.pts, s.geo, { ...c, ties: [] })).toEqual({
+        shift_m: [0.1, 0],
+      })
+    })
+
+    it("matches on another track are kept but not fitted", () => {
+      const s = setup()
+      const c: TrackCorrection = {
+        along_m: [[0, 0.5]],
+        ties: [{ image: "elsewhere.jpg", lat: LAT0, lon: LON0 }],
+      }
+      expect(refitTies(s.pts, s.geo, c)).toEqual(c)
+      expect(tieReport(s.pts, s.geo, c).off).toEqual([null])
+    })
+
+    it("shows which match is wrong and how much of the track they cover", () => {
+      const s = setup()
+      const ys = [0, 6, 12, 18]
+      const good = refitTies(s.pts, s.geo, {
+        ties: ys.map((y) => match(s.pts, y)),
+      })
+      const r = tieReport(s.pts, s.geo, good)
+      expect(r.places).toBe(4)
+      expect(r.shape).toBe("stretch")
+      expect(Math.max(...r.off.map((o) => Math.abs(o ?? 9)))).toBeLessThan(0.05)
+      expect(r.span_m).toBeCloseTo(18, 0)
+      expect(r.track_m).toBeGreaterThan(27)
+
+      const ties = ys.map((y) => match(s.pts, y))
+      ties[1] = { ...ties[1], ...frame.toDeg([0, short(6) + 3]) }
+      const bad = refitTies(s.pts, s.geo, { ties })
+      const off = tieReport(s.pts, s.geo, bad).off.map((o) => Math.abs(o ?? 0))
+      expect(off[1]).toBe(Math.max(...off))
+      expect(off[1]).toBeGreaterThan(0.5)
     })
 
     it("no ties leaves the correction as it was", () => {

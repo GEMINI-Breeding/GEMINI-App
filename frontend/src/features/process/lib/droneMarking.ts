@@ -299,7 +299,7 @@ export interface TrackCorrection {
   shift_m?: XY
   /**
    * In the rover's own frame, so it flips with the direction of travel:
-   * [forward, left] — the GPS antenna's offset from the camera's centre.
+   * [forward, left] — how far to move from the GPS antenna to the camera.
    */
   rover_m?: XY
   /** Per pass, by pass id (as passesOf numbers them on this track). */
@@ -310,6 +310,15 @@ export interface TrackCorrection {
    * between the entries; the end slopes carry on past them. Applied last.
    */
   along_m?: XY[]
+  /** The matched points along_m was fitted from (refitTies). */
+  ties?: FrameTie[]
+}
+
+/** A frame of the track, and where the drone map has what its middle shows. */
+export interface FrameTie {
+  image: string
+  lat: number
+  lon: number
 }
 
 export const isEmptyCorrection = (c: TrackCorrection | null | undefined) =>
@@ -317,6 +326,7 @@ export const isEmptyCorrection = (c: TrackCorrection | null | undefined) =>
   (!(c.shift_m && (c.shift_m[0] || c.shift_m[1])) &&
     !(c.rover_m && (c.rover_m[0] || c.rover_m[1])) &&
     !c.along_m?.some((k) => k[1]) &&
+    !c.ties?.length &&
     !Object.values(c.passes ?? {}).some(
       (p) =>
         p.straighten ||
@@ -677,7 +687,7 @@ export function snapToBeds(
 
 /** The same thing on the ground (a flag, a plot end) seen from both sides. */
 export interface Tie {
-  /** Where the rover's track puts it. */
+  /** Where the rover's track puts it, with the rest of the correction on. */
   track: XY
   /** Where the drone map has it. */
   map: XY
@@ -687,6 +697,22 @@ export interface Tie {
 const TIE_GAP_M = 1.5
 /** Spacing of the entries written to along_m. */
 const KNOT_M = 2
+
+/** Places along the beds, from sorted positions. */
+function placesOf(s: number[]): number {
+  let places = s.length ? 1 : 0
+  let start = s[0]
+  for (const v of s)
+    if (v - start > TIE_GAP_M) {
+      places++
+      start = v
+    }
+  return places
+}
+
+/** The freest fit this many places allow: 0 a shift, 1 a stretch, … */
+const tieDegree = (places: number) =>
+  places >= 8 ? 3 : places >= 5 ? 2 : places >= 2 ? 1 : 0
 
 /** Least squares polynomial (coefficients, constant first). */
 function polyFit(x: number[], y: number[], degree: number): number[] {
@@ -726,21 +752,13 @@ export function tieAlong(
   const { along_m: _, ...rest } = base
   if (!ties.length || !passes.length) return rest
   const u = fieldDirection(passes)
-  const [gx, gy] = base.shift_m ?? [0, 0]
   const pts = ties
     .map((t) => {
-      const s = dot([t.track[0] + gx, t.track[1] + gy], u)
+      const s = dot(t.track, u)
       return { s, d: dot(t.map, u) - s }
     })
     .sort((a, b) => a.s - b.s)
-  let places = 1
-  let start = pts[0].s
-  for (const p of pts)
-    if (p.s - start > TIE_GAP_M) {
-      places++
-      start = p.s
-    }
-  const degree = places >= 8 ? 3 : places >= 5 ? 2 : places >= 2 ? 1 : 0
+  const degree = tieDegree(placesOf(pts.map((p) => p.s)))
   const a = pts[0].s
   const b = pts[pts.length - 1].s
   const mid = (a + b) / 2
@@ -876,6 +894,105 @@ export function trackGeometry(points: TrackPoint[]): TrackGeometry | null {
     frame.toM(points[i].lon as number, points[i].lat as number),
   )
   return { frame, located, xy, passes: passesOf(xy) }
+}
+
+/** Each tie in metres, on the track as `c` corrects it; null = not a frame here. */
+function locateTies(
+  points: TrackPoint[],
+  geo: TrackGeometry,
+  c: TrackCorrection,
+): (Tie | null)[] {
+  const at = new Map(geo.located.map((i, k) => [points[i].image, k]))
+  const moved = applyTrackCorrection(geo.xy, geo.passes, c)
+  return (c.ties ?? []).map((t) => {
+    const k = at.get(t.image)
+    return k === undefined
+      ? null
+      : { track: moved[k], map: geo.frame.toM(t.lon, t.lat) }
+  })
+}
+
+/**
+ * along_m fitted again from the correction's ties, on the track as the rest
+ * of the correction now has it. Called after any other part changes, so the
+ * ties keep holding. Without ties the correction is returned as it was.
+ */
+export function refitTies(
+  points: TrackPoint[],
+  geo: TrackGeometry,
+  c: TrackCorrection,
+): TrackCorrection {
+  if (!c.ties) return c
+  const { along_m: _, ...rest } = c
+  if (!c.ties.length) {
+    const { ties: _none, ...bare } = rest
+    return bare
+  }
+  const ties = locateTies(points, geo, rest).filter((t): t is Tie => t !== null)
+  return ties.length ? tieAlong(geo.passes, ties, rest) : c
+}
+
+export interface TieReport {
+  /** Per tie, metres along the beds it is still off; null = not a frame here. */
+  off: (number | null)[]
+  /** Different places along the beds. From 3 on, `off` says something. */
+  places: number
+  shape: "shift" | "stretch" | "bend" | "S-bend"
+  /** Metres along the beds: between the outermost ties, and the whole track. */
+  span_m: number
+  track_m: number
+}
+
+/** How the correction's ties fit, for the person to judge them by. */
+export function tieReport(
+  points: TrackPoint[],
+  geo: TrackGeometry,
+  c: TrackCorrection,
+): TieReport {
+  const u = fieldDirection(geo.passes)
+  const { along_m: _, ...rest } = c
+  const s = locateTies(points, geo, rest)
+    .flatMap((t) => (t ? [dot(t.track, u)] : []))
+    .sort((a, b) => a - b)
+  const track = geo.passes.flatMap((p) => p.idx.map((i) => dot(geo.xy[i], u)))
+  const places = placesOf(s)
+  return {
+    off: locateTies(points, geo, c).map((t) =>
+      t ? dot(t.map, u) - dot(t.track, u) : null,
+    ),
+    places,
+    shape: (["shift", "stretch", "bend", "S-bend"] as const)[tieDegree(places)],
+    span_m: s.length ? s[s.length - 1] - s[0] : 0,
+    track_m:
+      track.reduce((a, v) => Math.max(a, v), -Infinity) -
+      track.reduce((a, v) => Math.min(a, v), Infinity),
+  }
+}
+
+/**
+ * "Snap to beds": the across-bed part estimated afresh. What the beds say
+ * nothing about is kept: the camera ahead of the antenna, a shift along the
+ * beds, and the ties.
+ */
+export function snapTrack(
+  points: TrackPoint[],
+  geo: TrackGeometry,
+  plots: DronePlot[],
+  c: TrackCorrection | null,
+): TrackCorrection {
+  const base = estimateOffsets(geo.xy, geo.passes, plots)?.correction ?? {}
+  const u = fieldDirection(geo.passes)
+  const alongM = dot(c?.shift_m ?? [0, 0], u)
+  const snapped = snapToBeds(geo.xy, geo.passes, plots, {
+    shift_m: [
+      (base.shift_m?.[0] ?? 0) + u[0] * alongM,
+      (base.shift_m?.[1] ?? 0) + u[1] * alongM,
+    ],
+    rover_m: [c?.rover_m?.[0] ?? 0, base.rover_m?.[1] ?? 0],
+    ...(c?.along_m ? { along_m: c.along_m } : {}),
+    ...(c?.ties ? { ties: c.ties } : {}),
+  })
+  return refitTies(points, geo, snapped)
 }
 
 /** Track points with the correction applied (frames without GPS unchanged). */

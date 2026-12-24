@@ -25,7 +25,10 @@ them in the app: Plot Marking → **Mark from drone plot boundaries**. Each plot
 inside its drone boundary and keeps the drone plot's label, so association does not depend on the
 rover's GPS. The panel says when the rover's GPS sits off the drone beds (a map offset, or an
 antenna not over the camera, which flips sides with the direction of travel); **Snap to beds**
-shifts and straightens the passes onto the beds before marking. Not yet a tool: the person does it
+shifts and straightens the passes onto the beds before marking. If plot starts and ends are still
+off along the beds (a drone map without RTK or ground control can be too short or bent), **Match
+points** corrects that: the person picks a rover frame and clicks the same spot on the drone map,
+working from one end of the beds to the other; five or so places are enough. Not yet a tool: the person does it
 in the app, then saves. One plot per frame only.
 
 ## Where plots begin and end
