@@ -68,6 +68,7 @@ import {
   correctedMsgsCsv,
   correctedPoints,
   isEmptyCorrection,
+  refitTies,
   type TrackCorrection,
   trackGeometry,
 } from "@/features/process/lib/droneMarking"
@@ -534,12 +535,20 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
   const [droneSource, setDroneSource] = useState<DroneSource | null>(null)
   const [droneNote, setDroneNote] = useState<string | null>(null)
   const geo = useMemo(() => trackGeometry(points), [points])
-  const shownPoints = useMemo(
+  // Fitted to this track: the markings may come from another date's drive.
+  const trackCorrection = useMemo(
     () =>
       geo && gpsCorrection
-        ? correctedPoints(points, geo, gpsCorrection)
-        : points,
+        ? refitTies(points, geo, gpsCorrection)
+        : gpsCorrection,
     [geo, points, gpsCorrection],
+  )
+  const shownPoints = useMemo(
+    () =>
+      geo && trackCorrection
+        ? correctedPoints(points, geo, trackCorrection)
+        : points,
+    [geo, points, trackCorrection],
   )
   const loadedRef = useRef(false)
   const dirtyRef = useRef(false)
@@ -734,7 +743,7 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
       // A corrected track: its msgs_synced.csv with the corrected positions,
       // for the stitch to place plots by (the rover's own file is kept).
       let correctedPath: string | null = null
-      const corrected = gpsCorrection && !isEmptyCorrection(gpsCorrection)
+      const corrected = trackCorrection && !isEmptyCorrection(trackCorrection)
       if (corrected && track.msgsSyncedPath) {
         const res = await fetch(
           apiUrl(
@@ -766,7 +775,7 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
           ...(correctedPath ? { correctedMsgsSyncedPath: correctedPath } : {}),
         },
         ...(layout.lanes > 1 ? { layout } : {}),
-        ...(corrected ? { gps_correction: gpsCorrection } : {}),
+        ...(corrected ? { gps_correction: trackCorrection } : {}),
         ...(droneSource ? { drone_boundaries: droneSource } : {}),
       }
       return (await PlotGeometryService.apiPlotGeometryVersionsSaveSaveVersion({
@@ -1031,7 +1040,7 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
             points={points}
             lanes={layout.lanes}
             defaultDirection={mostCommonDirection(plots)}
-            initialCorrection={gpsCorrection}
+            initialCorrection={trackCorrection}
             initialSource={droneSource}
             hasPlots={plots.some(isComplete)}
             frame={{ image: currentImage, url: frame.url }}

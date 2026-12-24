@@ -319,6 +319,12 @@ export interface FrameTie {
   image: string
   lat: number
   lon: number
+  /**
+   * Where the rest of the correction put the frame (refitTies). Markings are
+   * used again on other dates, whose drives don't have this frame: there the
+   * tie holds from this spot.
+   */
+  track?: { lat: number; lon: number }
 }
 
 export const isEmptyCorrection = (c: TrackCorrection | null | undefined) =>
@@ -896,26 +902,35 @@ export function trackGeometry(points: TrackPoint[]): TrackGeometry | null {
   return { frame, located, xy, passes: passesOf(xy) }
 }
 
-/** Each tie in metres, on the track as `c` corrects it; null = not a frame here. */
+/**
+ * Each tie in metres, where the correction without its along-bed part puts
+ * it. On another drive its frame is missing and the kept spot is used; null
+ * without one.
+ */
 function locateTies(
   points: TrackPoint[],
   geo: TrackGeometry,
   c: TrackCorrection,
 ): (Tie | null)[] {
   const at = new Map(geo.located.map((i, k) => [points[i].image, k]))
-  const moved = applyTrackCorrection(geo.xy, geo.passes, c)
+  const { along_m: _, ...rest } = c
+  const moved = applyTrackCorrection(geo.xy, geo.passes, rest)
   return (c.ties ?? []).map((t) => {
     const k = at.get(t.image)
-    return k === undefined
-      ? null
-      : { track: moved[k], map: geo.frame.toM(t.lon, t.lat) }
+    const track =
+      k !== undefined
+        ? moved[k]
+        : t.track && geo.frame.toM(t.track.lon, t.track.lat)
+    return track ? { track, map: geo.frame.toM(t.lon, t.lat) } : null
   })
 }
 
 /**
  * along_m fitted again from the correction's ties, on the track as the rest
  * of the correction now has it. Called after any other part changes, so the
- * ties keep holding. Without ties the correction is returned as it was.
+ * ties keep holding, and when a saved correction meets a track: along_m is
+ * measured from the track's own first frame, which is another place on
+ * another drive. Without ties the correction is returned as it was.
  */
 export function refitTies(
   points: TrackPoint[],
@@ -928,12 +943,20 @@ export function refitTies(
     const { ties: _none, ...bare } = rest
     return bare
   }
-  const ties = locateTies(points, geo, rest).filter((t): t is Tie => t !== null)
-  return ties.length ? tieAlong(geo.passes, ties, rest) : c
+  const located = locateTies(points, geo, rest)
+  const found = located.filter((t): t is Tie => t !== null)
+  if (!found.length) return c
+  const ties = c.ties.map((t, i): FrameTie => {
+    const l = located[i]
+    if (!l) return t
+    const { lat, lon } = geo.frame.toDeg(l.track)
+    return { ...t, track: { lat: +lat.toFixed(9), lon: +lon.toFixed(9) } }
+  })
+  return tieAlong(geo.passes, found, { ...rest, ties })
 }
 
 export interface TieReport {
-  /** Per tie, metres along the beds it is still off; null = not a frame here. */
+  /** Per tie, metres along the beds it is still off; null = place not known. */
   off: (number | null)[]
   /** Different places along the beds. From 3 on, `off` says something. */
   places: number
@@ -950,15 +973,15 @@ export function tieReport(
   c: TrackCorrection,
 ): TieReport {
   const u = fieldDirection(geo.passes)
-  const { along_m: _, ...rest } = c
-  const s = locateTies(points, geo, rest)
-    .flatMap((t) => (t ? [dot(t.track, u)] : []))
-    .sort((a, b) => a - b)
+  const ties = locateTies(points, geo, c).map(
+    (t) => t && { s: dot(t.track, u), map: dot(t.map, u) },
+  )
+  const s = ties.flatMap((t) => (t ? [t.s] : [])).sort((a, b) => a - b)
   const track = geo.passes.flatMap((p) => p.idx.map((i) => dot(geo.xy[i], u)))
   const places = placesOf(s)
   return {
-    off: locateTies(points, geo, c).map((t) =>
-      t ? dot(t.map, u) - dot(t.track, u) : null,
+    off: ties.map((t) =>
+      t ? t.map - t.s - alongShiftAt(c.along_m ?? [], t.s) : null,
     ),
     places,
     shape: (["shift", "stretch", "bend", "S-bend"] as const)[tieDegree(places)],

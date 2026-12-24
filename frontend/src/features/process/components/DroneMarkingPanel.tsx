@@ -555,7 +555,7 @@ export function DroneMarkingPanel({
   const mapClick = (p: LatLon) => {
     if (!geo) return
     if (placing) {
-      if (!frame.image) return
+      if (!frame.image || !frameAt.has(frame.image)) return
       setTies([
         ...(ties ?? []).filter((t) => t.image !== frame.image),
         { image: frame.image, ...p },
@@ -570,9 +570,11 @@ export function DroneMarkingPanel({
     }
   }
   const stepFrame = (d: number) => {
-    const i = points.findIndex((p) => p.image === frame.image)
-    const next = points[Math.min(points.length - 1, Math.max(0, i + d))]
-    if (i >= 0 && next) onFrame(next.image)
+    // Only frames with a GPS position can be matched.
+    const at = geo?.located ?? []
+    const k = at.findIndex((i) => points[i].image === frame.image)
+    if (k < 0) return
+    onFrame(points[at[Math.min(at.length - 1, Math.max(0, k + d))]].image)
   }
   const bedStep = nowFit?.spacing_m || 1
 
@@ -861,7 +863,11 @@ export function DroneMarkingPanel({
                     >
                       <button
                         type="button"
-                        title={`Show ${t.image}`}
+                        title={
+                          frameAt.has(t.image)
+                            ? `Show ${t.image}`
+                            : "Matched on another drive"
+                        }
                         onClick={() => onFrame(t.image)}
                       >
                         {i + 1}

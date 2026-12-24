@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   applyTrackCorrection,
   correctedMsgsCsv,
+  correctedPoints,
   dronePlots,
   estimateOffsets,
   LocalFrame,
@@ -335,7 +336,7 @@ describe("plot marking from drone boundaries", () => {
       expect(miss(s, c, 18)).toBeLessThan(0.05)
 
       c = snapTrack(s.pts, s.geo, s.plots, c)
-      expect(c.ties).toEqual(ties)
+      expect(c.ties).toMatchObject(ties)
       expect(miss(s, c, 18)).toBeLessThan(0.05)
       const fit = trackFit(
         applyTrackCorrection(s.geo.xy, s.geo.passes, c),
@@ -374,7 +375,7 @@ describe("plot marking from drone boundaries", () => {
       })
     })
 
-    it("matches on another track are kept but not fitted", () => {
+    it("a match with no known place on this track is kept but not fitted", () => {
       const s = setup()
       const c: TrackCorrection = {
         along_m: [[0, 0.5]],
@@ -382,6 +383,49 @@ describe("plot marking from drone boundaries", () => {
       }
       expect(refitTies(s.pts, s.geo, c)).toEqual(c)
       expect(tieReport(s.pts, s.geo, c).off).toEqual([null])
+    })
+
+    it("holds on another day's drive, which starts elsewhere or goes the other way", () => {
+      const s = setup()
+      const ties = [0, 6, 12, 18, 23].map((y) => match(s.pts, y))
+      const saved = JSON.parse(
+        JSON.stringify(refitTies(s.pts, s.geo, { ties })),
+      ) as TrackCorrection
+      const later = s.pts.map((p) => ({ ...p, image: `later-${p.image}` }))
+      for (const pts of [later, later.slice(60), [...later].reverse()]) {
+        const geo = trackGeometry(pts)!
+        const c = refitTies(pts, geo, saved)
+        const out = correctedPoints(pts, geo, c)
+        const errs = pts.map((p, i) => {
+          const y = frame.toM(p.lon as number, p.lat as number)[1] - 0.3
+          const q = out[i]
+          return Math.abs(
+            frame.toM(q.lon as number, q.lat as number)[1] - short(y),
+          )
+        })
+        expect(Math.max(...errs)).toBeLessThan(0.05)
+        const { off, places } = tieReport(pts, geo, c)
+        expect(places).toBe(5)
+        for (const o of off) expect(Math.abs(o ?? 9)).toBeLessThan(0.05)
+        // one more match there adds to them, and does not replace them
+        const more = refitTies(pts, geo, {
+          ...c,
+          ties: [
+            ...(c.ties ?? []),
+            {
+              image: pts[80].image,
+              ...frame.toDeg([
+                0,
+                short(
+                  frame.toM(pts[80].lon as number, pts[80].lat as number)[1] -
+                    0.3,
+                ),
+              ]),
+            },
+          ],
+        })
+        expect(tieReport(pts, geo, more).shape).toBe("bend")
+      }
     })
 
     it("shows which match is wrong and how much of the track they cover", () => {
