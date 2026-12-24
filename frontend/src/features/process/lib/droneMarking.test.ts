@@ -9,6 +9,7 @@ import {
   markFromDrone,
   passesOf,
   snapToBeds,
+  tieAlong,
   trackFit,
   trackGeometry,
   type XY,
@@ -189,5 +190,105 @@ describe("plot marking from drone boundaries", () => {
       "rgb-1.jpg,38.400000000,-121.600000000,North,38.5,-121.7",
     )
     expect(rows[2]).toBe("rgb-2.jpg,38.6,-121.8,North,38.6,-121.8")
+  })
+
+  describe("along-bed ties", () => {
+    const pass = (y0 = 0, y1 = 60) =>
+      passesOf(
+        Array.from(
+          { length: 301 },
+          (_, i): XY => [0, y0 + ((y1 - y0) * i) / 300],
+        ),
+      )
+    const tiesFor = (ys: number[], map: (y: number) => number) =>
+      ys.map((y) => ({ track: [0, y] as XY, map: [0, map(y)] as XY }))
+    const every = (step: number) =>
+      Array.from({ length: Math.floor(60 / step) + 1 }, (_, i) => i * step)
+    /** Largest error over the pass, metres. */
+    const worst = (ys: number[], map: (y: number) => number) => {
+      const p = pass()
+      const c = tieAlong(p, tiesFor(ys, map))
+      const xy = every(1).map((y): XY => [0, y])
+      const all = [{ ...p[0], idx: xy.map((_, i) => i) }]
+      const out = applyTrackCorrection(xy, all, c)
+      return Math.max(...out.map((q, i) => Math.abs(q[1] - map(xy[i][1]))))
+    }
+
+    it("one tie shifts, two stretch", () => {
+      expect(worst([20], (y) => y + 1.3)).toBeLessThan(0.01)
+      // the ends beyond the ties follow the same stretch
+      expect(worst([15, 45], (y) => 0.83 * y + 2)).toBeLessThan(0.01)
+    })
+
+    it("follows a map that is short and bent", () => {
+      const map = (y: number) =>
+        0.83 * y + 2 + 0.6 * Math.sin((y / 60) * Math.PI)
+      expect(worst([0, 60], map)).toBeGreaterThan(0.5) // a stretch is not enough
+      expect(worst(every(5), map)).toBeLessThan(0.05)
+    })
+
+    it("does the same for passes driven either way", () => {
+      const map = (y: number) => 0.9 * y - 1
+      for (const p of [pass(), pass(60, 0)]) {
+        const c = tieAlong(p, tiesFor([10, 50], map))
+        const xy: XY[] = p[0].idx.map((i) => [
+          0,
+          p[0].u[1] > 0 ? i / 5 : 60 - i / 5,
+        ])
+        const out = applyTrackCorrection(xy, p, c)
+        out.forEach((q, i) => {
+          expect(q[1]).toBeCloseTo(map(xy[i][1]), 2)
+        })
+      }
+    })
+
+    it("marks plots right on a short map, where snapping to beds does not", () => {
+      const pts = drive()
+      const geo = trackGeometry(pts)!
+      // the drone map: the same field, 17% short and 1 m off
+      const short = (y: number) => 0.83 * y + 1
+      const fc = field()
+      for (const f of fc.features) {
+        const g = f.geometry as GeoJSON.Polygon
+        g.coordinates[0] = g.coordinates[0].map(([lon, lat]) => {
+          const [x, y] = frame.toM(lon, lat)
+          const q = frame.toDeg([x, short(y)])
+          return [q.lon, q.lat]
+        })
+      }
+      const plots = dronePlots(fc, geo.frame)
+      const at = (y: number): XY => {
+        const { lon, lat } = frame.toDeg([0, y])
+        return geo.frame.toM(lon, lat)
+      }
+      const ties = [0, 11, 23].map((y) => ({ track: at(y), map: at(short(y)) }))
+      const frames = (moved: XY[]) => {
+        const m = markFromDrone(
+          pts,
+          geo.located,
+          moved,
+          geo.passes,
+          plots,
+          "down",
+        )
+        const s = m.selections.find((q) => q.boundary?.label === "1-6")
+        return s
+          ? [s.start_image, s.end_image].map((n) => Number(n?.slice(4, 10)))
+          : [999, 999]
+      }
+      const truth = [110, 125] // plot 1-6: y = 20 to 23, 0.2 m a frame from -2
+      const snapped = snapToBeds(geo.xy, geo.passes, plots)
+      const before = frames(applyTrackCorrection(geo.xy, geo.passes, snapped))
+      expect(Math.abs(before[0] - truth[0])).toBeGreaterThan(5)
+      const tied = tieAlong(geo.passes, ties, snapped)
+      const after = frames(applyTrackCorrection(geo.xy, geo.passes, tied))
+      expect(Math.abs(after[0] - truth[0])).toBeLessThanOrEqual(1)
+      expect(Math.abs(after[1] - truth[1])).toBeLessThanOrEqual(1)
+    })
+
+    it("no ties leaves the correction as it was", () => {
+      const base = { shift_m: [1, 2] as XY }
+      expect(tieAlong(pass(), [], base)).toEqual(base)
+    })
   })
 })
