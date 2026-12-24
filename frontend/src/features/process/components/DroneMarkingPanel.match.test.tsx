@@ -7,7 +7,10 @@ import {
   LocalFrame,
   type TrackCorrection,
 } from "@/features/process/lib/droneMarking"
-import type { TrackPoint } from "@/features/process/lib/groundTrack"
+import type {
+  PlotSelection,
+  TrackPoint,
+} from "@/features/process/lib/groundTrack"
 
 // Leaflet draws lines only where it finds SVG, which it asks jsdom by this.
 vi.hoisted(() => {
@@ -69,7 +72,8 @@ const scope = {
 }
 
 let saved: TrackCorrection | null = null
-function Editor() {
+let marks: PlotSelection[] = []
+function Editor({ direction = "down" }: { direction?: string }) {
   const [c, setC] = useState<TrackCorrection | null>(null)
   const [image, setImage] = useState<string | null>(points[0].image)
   saved = c
@@ -78,12 +82,14 @@ function Editor() {
       scope={scope}
       points={points}
       lanes={1}
-      defaultDirection="down"
+      defaultDirection={direction}
       initialCorrection={c}
       hasPlots={false}
       frame={{ image, url: null }}
       onFrame={setImage}
-      onMarked={() => {}}
+      onMarked={(s) => {
+        marks = s
+      }}
       onCorrection={setC}
     />
   )
@@ -151,5 +157,35 @@ describe("matching points along the beds", () => {
     expect(screen.getByTestId("dm-ties")).not.toHaveTextContent(
       "no orthomosaic here",
     )
+  })
+})
+
+describe("stitch direction", () => {
+  const mark = async (direction: string) => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Editor direction={direction} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByTestId("dm-toggle"))
+    const button = await screen.findByTestId("dm-mark")
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+  }
+
+  it("warns when none was picked and leaves it empty, so saving asks", async () => {
+    await mark("")
+    expect(screen.getByTestId("dm-no-direction")).toBeInTheDocument()
+    expect(screen.getByTestId("dm-direction")).toHaveTextContent(
+      "Select direction",
+    )
+    expect(marks).toHaveLength(4)
+    expect(marks.every((m) => m.direction === "")).toBe(true)
+  })
+
+  it("uses the direction the plots already have", async () => {
+    await mark("right")
+    expect(screen.queryByTestId("dm-no-direction")).toBeNull()
+    expect(marks.every((m) => m.direction === "right")).toBe(true)
   })
 })

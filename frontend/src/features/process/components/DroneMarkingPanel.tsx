@@ -432,7 +432,7 @@ export function DroneMarkingPanel({
     setCorrection(next)
     onCorrection(next)
   }
-  const [direction, setDirection] = useState(defaultDirection || "down")
+  const [direction, setDirection] = useState(defaultDirection)
   useEffect(() => {
     if (defaultDirection) setDirection(defaultDirection)
   }, [defaultDirection])
@@ -657,14 +657,23 @@ export function DroneMarkingPanel({
               </SelectContent>
             </Select>
             <span className="ml-2">Stitch direction</span>
-            <Select value={direction} onValueChange={setDirection}>
+            <Select
+              value={direction || "__none__"}
+              onValueChange={(v) => setDirection(v === "__none__" ? "" : v)}
+            >
               <SelectTrigger
-                className="h-7 w-24 text-xs"
+                className={`h-7 text-xs ${direction ? "w-24" : "w-44 text-amber-600"}`}
                 data-testid="dm-direction"
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem
+                  value="__none__"
+                  className="text-muted-foreground text-xs"
+                >
+                  — Select direction —
+                </SelectItem>
                 {["down", "up", "left", "right"].map((d) => (
                   <SelectItem key={d} value={d} className="text-xs capitalize">
                     {d}
@@ -944,6 +953,17 @@ export function DroneMarkingPanel({
               {marked
                 ? `${marked.selections.length} plots on this track (of ${marked.near} drone plots near it)${marked.repeated.length ? `; ${marked.repeated.length} crossed on two passes, the longer kept` : ""}. Each plot is the frames inside its drone boundary. They replace the markings in the editor to review; nothing is saved until you save.`
                 : "Loading the drone plots…"}
+              {marked && !direction && (
+                <span
+                  className="mt-1 flex items-start gap-1.5 text-amber-600"
+                  data-testid="dm-no-direction"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  No stitch direction picked. These plots would be stitched
+                  top-to-bottom ("Down"), which may not match how the rover
+                  moved.
+                </span>
+              )}
             </p>
             <Button
               size="sm"
