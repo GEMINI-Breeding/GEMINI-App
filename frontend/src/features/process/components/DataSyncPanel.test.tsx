@@ -9,11 +9,11 @@ vi.mock("@/client", () => ({
 
 import { DataSyncPanel } from "./DataSyncPanel"
 
-const show = (r: unknown) => {
+const show = (r: unknown, aerial = false) => {
   result = r
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <DataSyncPanel jobId="j1" status="completed" />
+      <DataSyncPanel jobId="j1" status="completed" aerial={aerial} />
     </QueryClientProvider>,
   )
 }
@@ -43,5 +43,43 @@ describe("DataSyncPanel altitude notice", () => {
     show({ ...base, altitude: { estimated: 0, missing: 0 } })
     await screen.findByTestId("data-sync-summary")
     expect(screen.queryByTestId("data-sync-altitude")).toBeNull()
+  })
+})
+
+describe("DataSyncPanel flight log note", () => {
+  const photoGps = {
+    ...base,
+    datasets: { "Raw/x/Images/": { images: 10, exif: 10 } },
+  }
+
+  it("asks for the flight log when a drone run used the photos' own GPS", async () => {
+    show(photoGps, true)
+    expect(await screen.findByTestId("data-sync-photo-gps")).toHaveTextContent(
+      "upload the drone's flight log as GPS Logs, then run Data Sync again.",
+    )
+  })
+
+  it.each([
+    ["a log was read", { ...base, gps_logs: { "flight.bin": 900 } }, true],
+    [
+      "a log was read but some photos kept their own GPS",
+      { ...photoGps, gps_logs: { "flight.bin": 900 } },
+      true,
+    ],
+    [
+      "an older job counted log fixes",
+      { ...photoGps, platform_log_fixes: 9 },
+      true,
+    ],
+    [
+      "another sensor's track was used",
+      { ...photoGps, mode: "cross_sensor" },
+      true,
+    ],
+    ["it is a ground run", photoGps, false],
+  ])("says nothing when %s", async (_, r, aerial) => {
+    show(r, aerial)
+    await screen.findByTestId("data-sync-summary")
+    expect(screen.queryByTestId("data-sync-photo-gps")).toBeNull()
   })
 })

@@ -71,6 +71,11 @@ export function gpsLogs(files: FileMetadata[], scope: AerialScope): string[] {
     .sort()
 }
 
+/** Why a drone flight with a phone on it needs its log: a phone repeats and
+ * drifts its position in flight, and the map takes its length from them. */
+export const PHONE_GPS_NOTE =
+  "If the camera is a phone, its GPS can be metres off in flight and make the map too short: upload the drone's flight log as GPS Logs"
+
 /** The camera clock's zone choices: hours ahead of UTC, or automatic. */
 const CLOCK_ZONES = [
   -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 5.5, 6, 7, 8, 9,
@@ -92,12 +97,15 @@ export interface DataSyncChoice {
 export function DataSyncDialog({
   open,
   scope,
+  aerial = false,
   busy,
   onClose,
   onStart,
 }: {
   open: boolean
   scope: AerialScope | null
+  /** A drone run: its map is built from these positions. */
+  aerial?: boolean
   busy: boolean
   onClose: () => void
   onStart: (choice: DataSyncChoice) => void
@@ -170,6 +178,7 @@ export function DataSyncDialog({
               ) : (
                 <span className="text-muted-foreground">
                   No GPS log for these photos: their own GPS is used.
+                  {aerial && ` ${PHONE_GPS_NOTE} first.`}
                 </span>
               )}
             </p>

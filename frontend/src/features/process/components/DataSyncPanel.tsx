@@ -6,6 +6,7 @@
 import { useQuery } from "@tanstack/react-query"
 
 import { JobsService } from "@/client"
+import { PHONE_GPS_NOTE } from "@/features/process/components/DataSyncDialog"
 
 const SOURCE_LABELS: Record<string, string> = {
   exif: "own EXIF GPS",
@@ -39,12 +40,15 @@ export function DataSyncPanel({
   jobId,
   status,
   imageCount,
+  aerial = false,
 }: {
   jobId: string | undefined
   /** The step's status — refetch once the job has finished. */
   status: string
   /** The run's images, for a finished sync whose job record is gone. */
   imageCount?: number
+  /** A drone run: its map is built from these positions. */
+  aerial?: boolean
 }) {
   const job = useQuery({
     queryKey: ["job", jobId, "data-sync-result", status],
@@ -67,6 +71,12 @@ export function DataSyncPanel({
       </p>
     )
   }
+  // Positions straight from the photos, with no log read.
+  const photoGpsOnly =
+    result.mode !== "cross_sensor" &&
+    !result.platform_log_fixes &&
+    !Object.keys(result.gps_logs ?? {}).length &&
+    Object.values(result.datasets).some((counts) => counts.exif > 0)
   return (
     <div className="space-y-1 text-xs" data-testid="data-sync-results">
       <p data-testid="data-sync-summary">
@@ -88,6 +98,11 @@ export function DataSyncPanel({
         <p className="text-amber-600">
           Not read as a GPS log (no times and positions found):{" "}
           {result.gps_logs_unread.join(", ")}
+        </p>
+      ) : null}
+      {aerial && photoGpsOnly ? (
+        <p className="text-muted-foreground" data-testid="data-sync-photo-gps">
+          No GPS log was used. {PHONE_GPS_NOTE}, then run Data Sync again.
         </p>
       ) : null}
       {Object.values(result.clock_shift ?? {}).map((c, i) => (
