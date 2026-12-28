@@ -1,7 +1,7 @@
 /**
  * Canopy − air temperature as a trait: the plots' canopy temperature against
  * a weather station's air temperature at each flight's time. Shown in the
- * trait-extraction step and in Analyze → Weather; weather data can be
+ * trait-extraction step and in Files → View → Weather; weather data can be
  * uploaded from here when there is none yet.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -207,7 +207,7 @@ export function CanopyAirCard({
           ref={input}
           type="file"
           multiple
-          accept=".dat,.csv,.txt"
+          accept=".dat,.csv,.txt,.xlsx,.xls"
           className="hidden"
           onChange={(e) => void onFiles(e.target.files)}
         />
