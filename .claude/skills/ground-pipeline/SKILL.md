@@ -50,6 +50,12 @@ With no GPS at all:
 
 ## Plot images: the stitch or the raw frames
 
+Which device made the data decides the path: `ground_device` with the date's
+`Raw/…/{date}/{platform}/` prefix says whether it is an Amiga log (needs
+Extraction), a phone rig (each frame's JSON gives its position) or a camera
+with or without GPS, and suggests `plot_images_from`. Phone rigs and Amiga
+logs: raw frames. A camera without GPS: skill `plot-photos`.
+
 Either source works for a rover or a handheld pass, once the plots are marked:
 
 - Stitched plots: `stitch`, then `associate_plots` (needs boundaries).
@@ -135,3 +141,23 @@ person expects, and each pass's length (metres) the bed length.
 
 Per step: counts (files, jobs, passes, plots), failures with ids, and the
 saved marking version and stitch output folder.
+
+
+## When the rover GPS is off
+
+When the whole track wanders (no RTK: beds unevenly spaced, plots of
+neighbouring beds overlapping), straighten it in one go instead of bed by bed:
+
+```json
+{"tool": "straighten_gps", "args": {"stitch_prefix": "<…/AgRowStitch_vN/>"}}
+```
+
+It will not run until the person answers two questions: how the field was
+driven (`pattern`: `serpentine` = every pass a new bed, `there_and_back`, or
+`auto` = find out) and the number of the bed it started on (`start_bed`). Ask
+them; never answer for them. Also ask if beds were left out (`beds_left_out`)
+when it reports a wide gap. It reports overlaps and plots nearer another bed
+before and after, and GPS jumps; show that, then call again with `save: true`
+(and `save_lines: true` to keep the lines for other dates of the field; another
+date uses them with `use_saved_lines: true`, start bed still asked). The Plot
+boundaries panel "Straighten the GPS" does the same.
