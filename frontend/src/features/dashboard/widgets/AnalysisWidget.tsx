@@ -26,6 +26,8 @@ import { HeritabilityPanel } from "@/features/analyze/components/HeritabilityPan
 import { ManovaTable } from "@/features/analyze/components/ManovaTable"
 import { PcaBiplot } from "@/features/analyze/components/PcaBiplot"
 import { SpatialHeatmap } from "@/features/analyze/components/SpatialHeatmap"
+import { h2Band } from "@/features/analyze/lib/h2Band"
+import { seasonOf } from "@/features/analyze/lib/mapDate"
 import {
   type CorrelationResponse,
   fetchCorrelation,
@@ -50,7 +52,7 @@ import { readJson } from "@/features/training/lib/data"
 import { CHART_PRIMARY, chartActiveDot, chartTooltip } from "@/lib/chartTheme"
 import { timeAxis } from "@/lib/timeAxis"
 import { traitLabel } from "@/lib/traitName"
-import { shortTraitLabel } from "@/lib/traitSources"
+import { modelLabel, shortTraitLabel, splitTrait } from "@/lib/traitSources"
 import { useTraitRecords } from "../hooks/useTraitData"
 import type { AnalysisConfig } from "../types"
 
@@ -64,7 +66,7 @@ export function experimentRecords(
   return (records ?? []).filter(
     (r) =>
       r.experiment === experiment &&
-      (!season || r.date.startsWith(season)) &&
+      (!season || seasonOf(r) === season) &&
       (!site || r.location === site),
   )
 }
@@ -104,8 +106,9 @@ function request(
   }
 }
 
-/** Season (year) of a record: its collection date's year. */
-export const seasonOf = (r: TraitRecord) => r.date.slice(0, 4)
+/** A record's season: the name it was filed under (a winter crop spans two
+ *  years), else its year. */
+export { seasonOf }
 
 /** A season and population ("crop group") holding trait data. */
 export interface Group {
@@ -656,20 +659,7 @@ function Heritability({
   )
 }
 
-/** Heritability bands, for reading at a glance. */
-export function h2Band(h2: number): { label: string; className: string } {
-  if (h2 >= 0.5)
-    return {
-      label: "high",
-      className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-    }
-  if (h2 >= 0.2)
-    return {
-      label: "moderate",
-      className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-    }
-  return { label: "low", className: "bg-muted text-muted-foreground" }
-}
+export { h2Band }
 
 /** One small tile per trait: its heritability as a number, a bar and a
  *  band (high / moderate / low), the most genetic first. A trait estimated
@@ -732,9 +722,34 @@ function HeritabilityTiles({
                   style={{ width: `${Math.max(2, Math.min(1, r.h2) * 100)}%` }}
                 />
               </div>
-              <p className="truncate text-[11px] text-foreground">
-                {traitLabel(r.t)}
-              </p>
+              {(() => {
+                // Name, then its source on its own line: several flower
+                // counts differ only in the model, which truncation hid.
+                const cut = r.t.indexOf(" · ")
+                const head = cut > 0 ? r.t.slice(0, cut) : r.t
+                const tail =
+                  cut > 0
+                    ? r.t
+                        .slice(cut)
+                        .replace(/ · calibrated to .*$/, " · calibrated")
+                    : ""
+                const sp = splitTrait(head)
+                return sp ? (
+                  <>
+                    <p className="truncate text-[11px] text-foreground">
+                      {sp.base}
+                    </p>
+                    <p className="line-clamp-2 text-[10px] leading-tight opacity-80">
+                      {modelLabel(sp.model)}
+                      {tail}
+                    </p>
+                  </>
+                ) : (
+                  <p className="truncate text-[11px] text-foreground">
+                    {traitLabel(r.t)}
+                  </p>
+                )
+              })()}
             </Tag>
           )
         })}

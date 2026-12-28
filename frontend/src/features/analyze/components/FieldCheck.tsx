@@ -34,14 +34,18 @@ import { Button } from "@/components/ui/button"
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
 import { idAsString } from "@/features/admin/lib/ids"
+import { analyzedColumns } from "@/features/files/lib/referenceUses"
 import { chartTooltip } from "@/lib/chartTheme"
 import { traitLabel } from "@/lib/traitName"
-import { useReferenceDatasets } from "../hooks/useScopeReference"
+import { sheetSeason, useReferenceDatasets } from "../hooks/useScopeReference"
+import { useSeasonSheets } from "../hooks/useSeasonSheets"
 import {
   type FieldCheckStatus,
   fetchTraitCheck,
@@ -53,6 +57,7 @@ import {
   type TraitCheckRequest,
   type TraitCheckResponse,
 } from "../lib/multivariate"
+import { isSeasonColumn } from "../lib/traitQuality"
 
 const DATE_COLORS = [
   "#2563eb",
@@ -183,15 +188,19 @@ export function FieldCheck({
   seasonNames,
   siteNames,
   populations,
+  onSeasonCurve,
 }: {
   traitName: string
   experimentNames: string[]
   seasonNames: string[]
   siteNames: string[]
   populations?: string[]
+  /** Opens the season-curve step, where a season value is best compared. */
+  onSeasonCurve?: () => void
 }) {
   const qc = useQueryClient()
   const datasets = useReferenceDatasets()
+  const inSeason = useSeasonSheets(experimentNames, seasonNames)
   // Field data uploaded as trait records (yield, days to flowering) counts too.
   const catalog = useQuery({
     queryKey: ["multivariate-catalog"],
@@ -225,7 +234,22 @@ export function FieldCheck({
       date: string | null
       score: number
       trait?: string
+      /** One value per plot for the whole season (yield, days to flowering). */
+      season?: boolean
+      /** Field measurements (reference sheets): also saved as a trait? */
+      use?: "analyzed + check" | "check only"
     }[] = []
+    // Reference columns in scope, and those also uploaded as traits: the
+    // trait copy of a "Both" column is listed once, as the field measurement.
+    const refs = (datasets.data ?? []).filter(
+      (d) =>
+        same(d.experiment, experimentNames) &&
+        same(d.location, siteNames) &&
+        inSeason(d.dataset_date, sheetSeason(d)),
+    )
+    const alsoTraits = new Set(
+      refs.flatMap((d) => [...analyzedColumns(d), ...(d.trait_columns ?? [])]),
+    )
     // Other traits recorded in this scope; a trait recorded on one day
     // only is a season measurement.
     const days = new Map<string, Set<string>>()
@@ -246,6 +270,7 @@ export function FieldCheck({
       }
     }
     for (const [t, ds] of days) {
+      if (alsoTraits.has(t)) continue
       out.push({
         key: `trait|${t}`,
         datasetId: "",
@@ -254,20 +279,27 @@ export function FieldCheck({
         date: ds.size === 1 ? null : `${ds.size} dates`,
         score: overlap(traitLabel(traitName), t),
         trait: t,
+        season: ds.size === 1,
       })
     }
-    for (const d of datasets.data ?? []) {
-      if (!same(d.experiment, experimentNames) || !same(d.location, siteNames))
-        continue
+    for (const d of refs) {
+      const analyzed = new Set(analyzedColumns(d))
       for (const c of d.trait_columns ?? []) {
+        // A "Both" column checked against itself: the same uploaded values.
+        if (c === traitName && analyzed.has(c)) continue
         const id = idAsString(d.id)
+        // A season column keeps no date: its sheet's date is when it was entered.
+        const season = !d.dataset_date || isSeasonColumn(c)
         out.push({
           key: `${id}|${c}`,
           datasetId: id,
           dataset: d.name ?? "",
           column: c,
-          date: d.dataset_date ?? null,
+          date: season ? null : (d.dataset_date ?? null),
           score: overlap(traitLabel(traitName), c),
+          season,
+          use:
+            analyzed.has(c) || days.has(c) ? "analyzed + check" : "check only",
         })
       }
     }
@@ -279,6 +311,7 @@ export function FieldCheck({
     )
   }, [
     datasets.data,
+    inSeason,
     catalog.data,
     experimentNames,
     seasonNames,
@@ -298,6 +331,7 @@ export function FieldCheck({
       : {
           reference_dataset_id: chosen?.datasetId ?? "",
           reference_column: chosen?.column ?? "",
+          ...(chosen?.season ? { season_value: true } : {}),
         }),
     mode,
     experiment_names: experimentNames.length ? experimentNames : undefined,
@@ -386,17 +420,44 @@ export function FieldCheck({
             <span className="text-muted-foreground text-xs">
               Field measurement
             </span>
-            <Select value={pick ?? ""} onValueChange={setPick}>
+            <Select
+              value={pick ?? ""}
+              onValueChange={(k) => {
+                setPick(k)
+                // A season value is a different quantity: only "related" fits.
+                if (options.find((o) => o.key === k)?.season) setMode("related")
+              }}
+            >
               <SelectTrigger className="w-96" data-testid="field-check-column">
                 <SelectValue placeholder="Pick a reference column" />
               </SelectTrigger>
               <SelectContent>
-                {options.map((o) => (
-                  <SelectItem key={o.key} value={o.key}>
-                    {o.column} · {o.dataset}
-                    {o.date ? ` · ${o.date.slice(0, 10)}` : " · season"}
-                  </SelectItem>
-                ))}
+                {[
+                  {
+                    label: "Field measurements",
+                    items: options.filter((o) => !o.trait),
+                  },
+                  {
+                    label: "Traits in the app",
+                    items: options.filter((o) => o.trait),
+                  },
+                ]
+                  .filter((g) => g.items.length > 0)
+                  .map((g) => (
+                    <SelectGroup key={g.label}>
+                      <SelectLabel>{g.label}</SelectLabel>
+                      {g.items.map((o) => (
+                        <SelectItem key={o.key} value={o.key}>
+                          {o.column}
+                          {o.trait
+                            ? ""
+                            : ` · ${o.date ? o.dataset.replace(` · ${o.date.slice(0, 10)}`, "") : o.dataset}`}
+                          {o.date ? ` · ${o.date.slice(0, 10)}` : " · season"}
+                          {o.use ? ` · ${o.use}` : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  ))}
               </SelectContent>
             </Select>
           </div>
@@ -442,6 +503,30 @@ export function FieldCheck({
         </div>
       )}
 
+      {chosen?.season && (
+        <p
+          className="text-muted-foreground text-xs"
+          data-testid="field-check-season-note"
+        >
+          {chosen.column} is one value per plot for the season, so it is set
+          against every flight: the flights that follow it best show when the
+          images read it.
+          {onSeasonCurve && (
+            <>
+              {" "}
+              To see which curve number (peak, onset, area) follows it, use{" "}
+              <button
+                type="button"
+                className="text-primary underline"
+                onClick={onSeasonCurve}
+              >
+                2 · Season curve
+              </button>
+              .
+            </>
+          )}
+        </p>
+      )}
       {run.error && (
         <p className="text-destructive text-sm">{String(run.error)}</p>
       )}

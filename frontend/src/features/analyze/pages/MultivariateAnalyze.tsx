@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { Pin } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import {
   type ExperimentOutput,
@@ -19,6 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useTraitRecords } from "@/features/dashboard/hooks/useTraitData"
 import { pinWidget } from "@/features/dashboard/store"
 import { correlationSentence } from "@/features/dashboard/widgets/AnalysisWidget"
+import { useAerialScopeContext } from "@/features/process/components/AerialScopePicker"
 import useAuth from "@/hooks/useAuth"
 import { rowsToCsv } from "@/lib/figureExport"
 import { traitLabel } from "@/lib/traitName"
@@ -67,6 +68,32 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
   const [seasons, setSeasons] = useState<Set<string>>(new Set())
   const [sites, setSites] = useState<Set<string>>(new Set())
   const [populations, setPopulations] = useState<Set<string>>(new Set())
+  // Open on the scope the rest of the app is on (once; then the filters
+  // here are the person's).
+  const appScope = useAerialScopeContext()
+  const seeded = useRef(false)
+  useEffect(() => {
+    const loaded =
+      appScope.experimentName &&
+      (!appScope.seasonId || appScope.seasonName) &&
+      (!appScope.siteId || appScope.siteName) &&
+      (!appScope.populationId || appScope.populationName)
+    if (seeded.current || !loaded) return
+    seeded.current = true
+    setExperiments(new Set([appScope.experimentName]))
+    if (appScope.seasonName) setSeasons(new Set([appScope.seasonName]))
+    if (appScope.siteName) setSites(new Set([appScope.siteName]))
+    if (appScope.populationName)
+      setPopulations(new Set([appScope.populationName]))
+  }, [
+    appScope.experimentName,
+    appScope.seasonId,
+    appScope.siteId,
+    appScope.populationId,
+    appScope.seasonName,
+    appScope.siteName,
+    appScope.populationName,
+  ])
   // Time-aggregation defaults to "mean" — it's a no-op when each plot has
   // one record, and Mean is the right answer when there are several.
   // (Surfacing the dropdown only when needed is a follow-up.)

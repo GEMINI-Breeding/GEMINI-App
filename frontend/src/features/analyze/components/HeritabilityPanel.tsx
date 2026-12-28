@@ -1,6 +1,6 @@
 import { type CSSProperties, useMemo, useState } from "react"
-
 import { traitLabel } from "@/lib/traitName"
+import { h2Band } from "../lib/h2Band"
 import type {
   HeritabilityResponse,
   HeritabilityPanel as HPanel,
@@ -50,9 +50,14 @@ function HeritabilityPanelBody({ response }: Props) {
   return (
     <section className="flex flex-col gap-6" data-testid="mv-heritability">
       <p className="text-xs text-muted-foreground">
-        Broad-sense H² per (trait, env) via REML. H² = σ²_g / (σ²_g + σ²_e /
-        mean reps). Per-env only — across-env decomposition is not produced from
-        this fit.
+        How much of the variation between plots is genetic, one estimate per
+        season, site or treatment.{" "}
+        <span
+          className="cursor-help underline decoration-dotted"
+          title="Broad-sense H² by REML: H² = σ²g / (σ²g + σ²e / r), r = plots per genotype. Each environment is fitted on its own; the split across environments is in Compare plantings."
+        >
+          ⓘ
+        </span>
       </p>
       {[...byTrait.entries()].map(([trait, panels]) => (
         <div key={trait} className="flex flex-col gap-3">
@@ -90,11 +95,21 @@ function Card({ panel }: { panel: HPanel }) {
       {hasH2 && (
         <>
           <div className="text-2xl font-semibold tabular-nums">
-            H² = {(panel.h2 as number).toFixed(3)}
+            <span className="capitalize">
+              {h2Band(panel.h2 as number).label}
+            </span>{" "}
+            <span className="text-base font-normal">
+              (H² {(panel.h2 as number).toFixed(2)})
+            </span>
           </div>
-          <div className="text-xs">
-            σ²_g = {fmt(panel.var_g)} · σ²_e = {fmt(panel.var_e)}
-          </div>
+          <details className="text-xs">
+            <summary className="cursor-pointer text-muted-foreground">
+              Variance parts
+            </summary>
+            σ²g = {fmt(panel.var_g)} · σ²e = {fmt(panel.var_e)} · r ={" "}
+            {panel.mean_reps.toFixed(1)}
+            {panel.design_terms?.includes("block") ? " · blocks fitted" : ""}
+          </details>
           {panel.grand_mean != null && (
             <div
               className="text-xs tabular-nums"
@@ -110,11 +125,25 @@ function Card({ panel }: { panel: HPanel }) {
           className="text-xs whitespace-pre-line break-words"
           data-testid="mv-h2-card-warning"
         >
-          {panel.message}
+          {plainMessage(panel.message)}
         </div>
       )}
     </div>
   )
+}
+
+/** The fit's notes in plain words (the backend's are written for analysts). */
+export function plainMessage(m: string): string {
+  return m
+    .split("\n")
+    .map((line) =>
+      /^REML failed/.test(line)
+        ? /zero boundary/.test(line)
+          ? "The standard fit did not converge. The simpler estimate finds no genetic variation here."
+          : "The standard fit did not converge; this is the simpler (method-of-moments) estimate. Treat it as approximate."
+        : line,
+    )
+    .join("\n")
 }
 
 function fmt(v: number | null): string {

@@ -22,9 +22,13 @@ import {
 import { traitLabel } from "@/lib/traitName"
 import { FieldCheck } from "../components/FieldCheck"
 import { useTraitStatus } from "../components/FieldCheckBadge"
+import { PlatformCheck } from "../components/PlatformCheck"
+import { RoverDronePositions } from "../components/RoverDronePositions"
 import { SeasonCurve } from "../components/SeasonCurve"
 import { useReferenceDatasets } from "../hooks/useScopeReference"
 import { useScopeTraits } from "../hooks/useScopeTraits"
+import { useSeasonSheets } from "../hooks/useSeasonSheets"
+import { useUrlScope } from "../hooks/useUrlScope"
 import {
   type FieldData,
   fieldDataIn,
@@ -34,6 +38,7 @@ import {
   type QualityStep,
   type QualityTarget,
   qualityTargets,
+  seasonGroups,
   seasonSource,
 } from "../lib/traitQuality"
 
@@ -158,21 +163,36 @@ function TraitList({
                     </button>
                   </li>
                 ))}
-                {t.seasonTraits.map((c) => (
-                  <li key={c}>
-                    <button
-                      type="button"
-                      className={`w-full truncate rounded px-1 py-0.5 text-left text-xs ${
-                        c === selected
-                          ? "bg-muted font-medium"
-                          : "text-muted-foreground hover:bg-muted"
-                      }`}
-                      onClick={() => onPick(c)}
-                      title={c}
-                      data-testid={`quality-season-${c}`}
+                {seasonGroups(t.name, t.seasonTraits).map(([curve, items]) => (
+                  <li key={curve}>
+                    <details
+                      open={items.some(([c]) => c === selected)}
+                      data-testid={`quality-season-group-${curve}`}
                     >
-                      {traitLabel(c).replace(`${traitLabel(t.name)} · `, "")}
-                    </button>
+                      <summary className="text-muted-foreground hover:bg-muted cursor-pointer truncate rounded px-1 py-0.5 text-xs">
+                        {curve} · {items.length} saved number
+                        {items.length === 1 ? "" : "s"}
+                      </summary>
+                      <ul className="ml-3">
+                        {items.map(([c, label]) => (
+                          <li key={c}>
+                            <button
+                              type="button"
+                              className={`w-full truncate rounded px-1 py-0.5 text-left text-xs ${
+                                c === selected
+                                  ? "bg-muted font-medium"
+                                  : "text-muted-foreground hover:bg-muted"
+                              }`}
+                              onClick={() => onPick(c)}
+                              title={c}
+                              data-testid={`quality-season-${c}`}
+                            >
+                              {label}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
                   </li>
                 ))}
               </ul>
@@ -194,9 +214,14 @@ export function TraitQuality({ traits }: { traits: TraitOutput[] }) {
     span?: string
   }
   const ctx = useAerialScopeContext()
+  useUrlScope(ctx)
   const { dates: inScope } = useScopeTraits(ctx)
   const statuses = useTraitStatus().data
   const sheets = useReferenceDatasets().data ?? []
+  const inSeason = useSeasonSheets(
+    ctx.experimentName ? [ctx.experimentName] : [],
+    ctx.seasonName ? [ctx.seasonName] : [],
+  )
   const catalog = useQuery({
     queryKey: ["multivariate-catalog"],
     staleTime: 5 * 60_000,
@@ -204,6 +229,7 @@ export function TraitQuality({ traits }: { traits: TraitOutput[] }) {
       ((await MultivariateAnalysisService.apiMultivariateAnalysisCatalogCatalog()) ??
         []) as {
         experiment_name?: string | null
+        season_name?: string | null
         site_name?: string | null
         collection_date: string
         trait_names: string[]
@@ -217,15 +243,29 @@ export function TraitQuality({ traits }: { traits: TraitOutput[] }) {
   const data = useMemo(
     () =>
       fieldDataIn(
-        { experiment: ctx.experimentName, site: ctx.siteName },
+        {
+          experiment: ctx.experimentName,
+          season: ctx.seasonName,
+          site: ctx.siteName,
+        },
         sheets,
         catalog.data ?? [],
         statuses,
         new Set(
           traits.filter((t) => seasonSource(t)).map((t) => t.trait_name ?? ""),
         ),
+        inSeason,
       ),
-    [ctx.experimentName, ctx.siteName, sheets, catalog.data, statuses, traits],
+    [
+      ctx.experimentName,
+      ctx.seasonName,
+      ctx.siteName,
+      sheets,
+      catalog.data,
+      statuses,
+      traits,
+      inSeason,
+    ],
   )
 
   // The picked trait: from the address, else the first one to work on.
@@ -311,7 +351,7 @@ export function TraitQuality({ traits }: { traits: TraitOutput[] }) {
                   data-testid="quality-child-note"
                 >
                   Made from {traitLabel(target.name)}. Check it against field
-                  data: a season trait against one value per plot (pick
+                  data: a curve trait against one value per plot (pick
                   "Something related"); a calibrated copy against the field
                   counts it was calibrated to.
                 </p>
@@ -326,37 +366,64 @@ export function TraitQuality({ traits }: { traits: TraitOutput[] }) {
                 )
               )}
             </div>
-            {!isChild && (
-              <div
-                className="bg-muted inline-flex rounded-md p-1"
-                role="tablist"
-              >
-                {(
-                  [
-                    ["check", "1 · Check against field"],
-                    ["curve", "2 · Season curve"],
-                  ] as const
-                ).map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    role="tab"
-                    aria-selected={step === k}
-                    onClick={() => go({ step: k })}
-                    className={`rounded px-3 py-1 text-sm ${step === k ? "bg-background shadow-sm" : "text-muted-foreground"}`}
-                    data-testid={`quality-step-${k}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+            {!isChild && target && (
+              <JourneyStrip
+                target={target}
+                step={step}
+                otherSeasons={
+                  new Set(
+                    (catalog.data ?? [])
+                      .filter(
+                        (r) =>
+                          r.experiment_name === ctx.experimentName &&
+                          r.season_name !== ctx.seasonName &&
+                          r.trait_names.includes(target.name),
+                      )
+                      .map((r) => r.season_name),
+                  ).size
+                }
+                onStep={(k) => go({ step: k })}
+                onOpen={(where) =>
+                  navigate({
+                    to: "/analyze",
+                    search: {
+                      experiment: ctx.experimentName || undefined,
+                      season: ctx.seasonName || undefined,
+                      site: ctx.siteName || undefined,
+                      population: ctx.populationName || undefined,
+                      ...(where === "compare"
+                        ? { area: "compare" as const }
+                        : {
+                            view: "single" as const,
+                            trait: target.name,
+                            ...(where === "use"
+                              ? { chart: "heritability" as const }
+                              : {}),
+                          }),
+                    },
+                  })
+                }
+              />
             )}
             {step === "check" ? (
-              <FieldCheck
-                key={`check-${selectedName}`}
-                traitName={selectedName}
-                {...scope}
-              />
+              <>
+                <FieldCheck
+                  key={`check-${selectedName}`}
+                  traitName={selectedName}
+                  {...scope}
+                  onSeasonCurve={() => go({ step: "curve" })}
+                />
+                <PlatformCheck traitName={selectedName} {...scope} />
+                <RoverDronePositions
+                  experimentName={ctx.experimentName}
+                  seasonName={ctx.seasonName}
+                  siteName={ctx.siteName}
+                  populationName={ctx.populationName}
+                  dates={[
+                    ...new Set([...inScope.values()].flatMap((d) => [...d])),
+                  ]}
+                />
+              </>
             ) : (
               <SeasonCurve
                 key={`curve-${selectedName}-${search.fit ?? ""}`}
@@ -369,5 +436,112 @@ export function TraitQuality({ traits }: { traits: TraitOutput[] }) {
         )}
       </div>
     </div>
+  )
+}
+
+/**
+ * Where the trait stands, as one strip of links: measured, checked against
+ * field data, a curve through the season, compared across plantings, used.
+ * Every step can be opened first; each says in a few words what it holds.
+ */
+function JourneyStrip({
+  target,
+  step,
+  otherSeasons,
+  onStep,
+  onOpen,
+}: {
+  target: QualityTarget
+  step: QualityStep
+  otherSeasons: number
+  onStep: (k: QualityStep) => void
+  onOpen: (where: "measured" | "compare" | "use") => void
+}) {
+  const checked =
+    target.state === "calibrated"
+      ? "calibrated copy saved"
+      : target.state === "checked"
+        ? "checked"
+        : target.state === "acknowledged"
+          ? "no field data: noted"
+          : "not checked yet"
+  const items: {
+    key: string
+    title: string
+    note: string
+    done: boolean
+    here: boolean
+    onClick: () => void
+  }[] = [
+    {
+      key: "measured",
+      title: "Measured",
+      note: `${target.dates} date${target.dates === 1 ? "" : "s"}`,
+      done: target.dates > 0,
+      here: false,
+      onClick: () => onOpen("measured"),
+    },
+    {
+      key: "check",
+      title: "Checked against field",
+      note: checked,
+      done: target.state === "checked" || target.state === "calibrated",
+      here: step === "check",
+      onClick: () => onStep("check"),
+    },
+    {
+      key: "curve",
+      title: "Season curve",
+      note: target.seasonTraits.length
+        ? `${target.seasonTraits.length} curve traits saved`
+        : "none fitted",
+      done: target.seasonTraits.length > 0,
+      here: step === "curve",
+      onClick: () => onStep("curve"),
+    },
+    {
+      key: "compare",
+      title: "Compare plantings",
+      note: otherSeasons
+        ? `${otherSeasons} other season${otherSeasons === 1 ? "" : "s"} measured it`
+        : "other seasons, sites or treatments",
+      done: false,
+      here: false,
+      onClick: () => onOpen("compare"),
+    },
+    {
+      key: "use",
+      title: "Use",
+      note: "heritability · GWAS",
+      done: false,
+      here: false,
+      onClick: () => onOpen("use"),
+    },
+  ]
+  return (
+    <nav
+      className="flex flex-wrap items-stretch gap-1 text-xs"
+      aria-label="Trait journey"
+      data-testid="trait-journey"
+    >
+      {items.map((it, i) => (
+        <div key={it.key} className="flex items-center gap-1">
+          {i > 0 && <span className="text-muted-foreground">›</span>}
+          <button
+            type="button"
+            onClick={it.onClick}
+            aria-current={it.here ? "step" : undefined}
+            className={`rounded-md border px-2 py-1 text-left ${it.here ? "border-primary bg-primary/5" : "hover:bg-muted"}`}
+            data-testid={`journey-${it.key}`}
+          >
+            <div className="font-medium">
+              {it.done ? "✓ " : it.here ? "● " : ""}
+              {i + 1} · {it.title}
+            </div>
+            <div className="text-muted-foreground">{it.note}</div>
+          </button>
+        </div>
+      ))}
+    </nav>
   )
 }

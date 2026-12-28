@@ -177,6 +177,7 @@ export function AnalyzeTable() {
   const [sortDir, setSortDir] = useState<SortDir>("asc")
   const refQuery = useScopeReference({
     experiment: ctx.experimentName,
+    season: ctx.seasonName,
     location: ctx.siteName,
     population: ctx.populationName,
   })
@@ -358,7 +359,7 @@ export function AnalyzeTable() {
             {refSources.length > 0 && (
               <label
                 htmlFor="analyze-table-show-ref-cb"
-                className={`flex cursor-pointer items-center gap-1.5 text-sm ${REF_TEXT}`}
+                className="flex cursor-pointer items-center gap-1.5 text-sm"
               >
                 <Checkbox
                   id="analyze-table-show-ref-cb"
@@ -366,8 +367,10 @@ export function AnalyzeTable() {
                   onCheckedChange={(c) => setShowRef(c === true)}
                   data-testid="analyze-table-show-ref"
                 />
-                Reference data (
-                {refSources.map((r) => r.dataset.name).join(", ")})
+                <span title={refSources.map((r) => r.dataset.name).join("\n")}>
+                  Field data ({refSources.length} sheet
+                  {refSources.length === 1 ? "" : "s"})
+                </span>
               </label>
             )}
           </div>
@@ -410,7 +413,7 @@ export function AnalyzeTable() {
                 data-testid="analyze-table-query"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="plot:12  acc:CB27  date:2022-07  — or any text"
+                placeholder="plot:12  acc:CB27  date:07-27  — or any text"
               />
             </div>
             <Button

@@ -607,10 +607,10 @@ export function GenotypeTrends({
                   span: method === "loess" ? String(span) : undefined,
                 })}
                 className="text-primary text-xs underline-offset-2 hover:underline"
-                title="Fit this smoothing per plot in Trait quality and save the curve, peak and timing as season traits."
+                title="Fit this smoothing per plot in Improve a trait and save the curve, peak and timing as curve traits."
                 data-testid="genotype-smoothing-fit"
               >
-                Fit and save as season traits →
+                Fit and save as curve traits →
               </Link>
             )}
           </div>

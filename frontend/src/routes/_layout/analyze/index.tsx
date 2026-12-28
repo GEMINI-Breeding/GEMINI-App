@@ -5,7 +5,7 @@ import { AnalyzeDashboard } from "@/features/analyze/pages/AnalyzeDashboard"
 
 const analyzeSearchSchema = z.object({
   view: z
-    .enum(["table", "query", "single", "multi", "map", "weather"])
+    .enum(["table", "query", "single", "seasons", "multi", "map", "weather"])
     .optional()
     .catch(undefined),
   /** Single trait opened from a link: the trait (by name), the chart and the scope.
@@ -25,8 +25,8 @@ const analyzeSearchSchema = z.object({
     // A link from a newer or older app names a chart this one may not
     // have: open the default chart rather than an error page.
     .catch(undefined),
-  /** Analyze's two areas: looking at traits (default) or improving them. */
-  area: z.enum(["quality"]).optional().catch(undefined),
+  /** Analyze's areas: Explore (default), Improve a trait, Compare plantings. */
+  area: z.enum(["quality", "compare"]).optional().catch(undefined),
   /** Trait quality's step for the picked trait. */
   step: z.enum(["check", "curve"]).optional().catch(undefined),
   /** Season curve opened from a genotype chart: its smoother and span. */

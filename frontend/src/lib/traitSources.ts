@@ -176,8 +176,17 @@ export function setModelLabels(next: Labels) {
   for (const l of labelListeners) l()
 }
 
-/** A model's readable name, else its stored one. */
-export const modelLabel = (model: string) => labels[model] ?? model
+/** A model's readable name, else its stored one; an ID with a number stamp
+ *  in front ("1797451839512-cowpea-flower-all-labels-classifier") reads as
+ *  words ("Cowpea flower all labels classifier"). */
+export const modelLabel = (model: string) => labels[model] ?? tidyModelId(model)
+
+function tidyModelId(model: string): string {
+  const m = /^\d{10,}[-_](.+)$/.exec(model)
+  if (!m || /\s/.test(m[1])) return model
+  const words = m[1].replace(/[-_]+/g, " ").trim()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
 
 /** The labels, re-rendering when one changes. */
 export function useModelLabels(): Labels {

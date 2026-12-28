@@ -1,29 +1,37 @@
 import { useQuery } from "@tanstack/react-query"
-import { useNavigate, useSearch } from "@tanstack/react-router"
+import { Navigate, useNavigate, useSearch } from "@tanstack/react-router"
 import { type TraitOutput, TraitsService } from "@/client"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AnalyzeMap } from "./AnalyzeMap"
 import { AnalyzeQuery } from "./AnalyzeQuery"
 import { AnalyzeTable } from "./AnalyzeTable"
-import { AnalyzeWeather } from "./AnalyzeWeather"
+import { ComparePlantings } from "./ComparePlantings"
 import { MultivariateAnalyze } from "./MultivariateAnalyze"
 import { SingleTrait } from "./SingleTrait"
 import { TraitQuality } from "./TraitQuality"
 
-type View = "table" | "query" | "single" | "multi" | "map" | "weather"
+type View = "table" | "query" | "single" | "multi" | "map"
 
 export function AnalyzeDashboard() {
   const navigate = useNavigate()
   const search = useSearch({ from: "/_layout/analyze/" })
   // The table first; a link to a trait opens that trait.
-  const view: View = search.view ?? (search.trait ? "single" : "table")
-  // Old links to the two charts that moved open Trait quality.
+  const view: View =
+    search.view && search.view !== "weather" && search.view !== "seasons"
+      ? search.view
+      : search.trait
+        ? "single"
+        : "table"
+  // Old links to the two charts that moved open Improve a trait; old
+  // "view=seasons" links open Compare plantings.
   const area =
     search.area === "quality" ||
     search.chart === "field-check" ||
     search.chart === "season-curve"
       ? "quality"
-      : "traits"
+      : search.area === "compare" || search.view === "seasons"
+        ? "compare"
+        : "traits"
 
   const traitsQuery = useQuery({
     queryKey: ["analyze", "traits"],
@@ -32,6 +40,10 @@ export function AnalyzeDashboard() {
   })
   const traits: TraitOutput[] = (traitsQuery.data as TraitOutput[] | null) ?? []
   const link = search.trait ? search : null
+
+  // Weather moved to Files → View; old links (bookmarks, the agent) go there.
+  if (search.view === "weather")
+    return <Navigate to="/files" search={{ section: "view", tab: "weather" }} />
 
   return (
     <div
@@ -53,11 +65,16 @@ export function AnalyzeDashboard() {
       >
         {(
           [
-            ["traits", "Traits", "Look at traits: tables, charts, maps"],
+            ["traits", "Explore", "Look at traits: tables, charts, maps"],
             [
               "quality",
-              "Trait quality",
-              "Check traits against field data, calibrate them, fit season curves",
+              "Improve a trait",
+              "Check traits against field data, calibrate them, fit curves through the season",
+            ],
+            [
+              "compare",
+              "Compare plantings",
+              "One trait across seasons, sites, crops or treatments, genotype by genotype",
             ],
           ] as const
         ).map(([k, label, hint]) => (
@@ -80,7 +97,11 @@ export function AnalyzeDashboard() {
                   trait: search.trait,
                   ...(k === "quality"
                     ? { area: "quality" as const }
-                    : { view: search.trait ? ("single" as const) : undefined }),
+                    : k === "compare"
+                      ? { area: "compare" as const }
+                      : {
+                          view: search.trait ? ("single" as const) : undefined,
+                        }),
                 },
               })
             }
@@ -94,6 +115,8 @@ export function AnalyzeDashboard() {
 
       {area === "quality" ? (
         <TraitQuality traits={traits} />
+      ) : area === "compare" ? (
+        <ComparePlantings />
       ) : (
         <Tabs
           value={view}
@@ -121,9 +144,6 @@ export function AnalyzeDashboard() {
             <TabsTrigger value="map" data-testid="analyze-tab-map">
               Map
             </TabsTrigger>
-            <TabsTrigger value="weather" data-testid="analyze-tab-weather">
-              Weather
-            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="table" className="mt-6">
@@ -147,9 +167,6 @@ export function AnalyzeDashboard() {
           </TabsContent>
           <TabsContent value="map" className="mt-6">
             <AnalyzeMap />
-          </TabsContent>
-          <TabsContent value="weather" className="mt-6">
-            <AnalyzeWeather traits={traits} />
           </TabsContent>
         </Tabs>
       )}

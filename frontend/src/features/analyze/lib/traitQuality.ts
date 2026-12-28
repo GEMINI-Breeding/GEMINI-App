@@ -1,3 +1,4 @@
+import { traitLabel } from "@/lib/traitName"
 /**
  * Trait quality: which traits can be improved, what has been done to each,
  * and what field data there is to improve them with.
@@ -133,10 +134,12 @@ interface RefSheet {
   location?: string | null
   dataset_date?: string | null
   trait_columns?: string[]
+  dataset_info?: unknown
 }
 
 interface CatalogRow {
   experiment_name?: string | null
+  season_name?: string | null
   site_name?: string | null
   collection_date: string
   trait_names: string[]
@@ -164,17 +167,33 @@ const same = (a?: string | null, b?: string | null) =>
  * too: on one date only, they are season values.
  */
 export function fieldDataIn(
-  scope: { experiment?: string | null; site?: string | null },
+  scope: {
+    experiment?: string | null
+    season?: string | null
+    site?: string | null
+  },
   sheets: RefSheet[],
   catalog: CatalogRow[],
   statuses: Map<string, TraitStatus> | undefined,
   /** Traits made in the app (season traits): not field data. */
   made: Set<string> = new Set(),
+  /** Whether a sheet's date falls in the season (sheets carry no season). */
+  inSeason: (
+    date: string | null | undefined,
+    sheetSeason?: string | null,
+  ) => boolean = () => true,
 ): FieldData {
   const dated: FieldColumn[] = []
   const perSeason: FieldColumn[] = []
   for (const d of sheets) {
-    if (!same(d.experiment, scope.experiment) || !same(d.location, scope.site))
+    if (
+      !same(d.experiment, scope.experiment) ||
+      !same(d.location, scope.site) ||
+      !inSeason(
+        d.dataset_date,
+        (d.dataset_info as { season?: string } | null | undefined)?.season,
+      )
+    )
       continue
     for (const c of d.trait_columns ?? []) {
       const col = {
@@ -190,6 +209,7 @@ export function fieldDataIn(
   for (const e of catalog) {
     if (
       !same(e.experiment_name, scope.experiment) ||
+      !same(e.season_name, scope.season) ||
       !same(e.site_name, scope.site)
     )
       continue
@@ -273,4 +293,25 @@ export function presetForSmoother(method: string, span?: number): CurvePreset {
     default:
       return {}
   }
+}
+
+/**
+ * A trait's saved season numbers, grouped by the curve they came from:
+ * "X · Logistic · Peak" sits under "Logistic" as "Peak".
+ */
+export function seasonGroups(
+  parent: string,
+  names: string[],
+): [string, [string, string][]][] {
+  const by = new Map<string, [string, string][]>()
+  for (const c of names) {
+    const rest = c.startsWith(`${parent} · `)
+      ? c.slice(parent.length + 3)
+      : traitLabel(c).replace(`${traitLabel(parent)} · `, "")
+    const cut = rest.lastIndexOf(" · ")
+    const curve = cut > 0 ? rest.slice(0, cut) : "Season"
+    const label = cut > 0 ? rest.slice(cut + 3) : rest
+    by.set(curve, [...(by.get(curve) ?? []), [c, label]])
+  }
+  return [...by]
 }

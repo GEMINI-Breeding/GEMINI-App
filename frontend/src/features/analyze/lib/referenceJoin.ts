@@ -18,7 +18,11 @@ export interface RefDataset {
   experiment?: string | null
   location?: string | null
   population?: string | null
+  /** The sheet's measurement date, if it has one. */
+  date?: string | null
   trait_columns: string[]
+  /** The season it was uploaded to, when the upload named one. */
+  season?: string | null
 }
 
 export interface RefPlot {
@@ -122,4 +126,51 @@ export function attachReference(
     ),
     columns,
   }
+}
+
+/**
+ * Whether a field sheet belongs to a season. A sheet uploaded to a season
+ * (whole-season values with no date included) belongs to that one only.
+ * Otherwise its date decides: inside the season's start and end when it was
+ * given a range, else from a month before planting to a year after it, else
+ * the year the season's name gives. Older undated sheets with no season keep
+ * every season.
+ */
+export function sheetInSeason(
+  date: string | null | undefined,
+  season: {
+    name: string
+    planting?: string | null
+    start?: string | null
+    end?: string | null
+  },
+  sheetSeason?: string | null,
+): boolean {
+  if (sheetSeason) return sheetSeason === season.name
+  const day = date?.slice(0, 10)
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return true
+  const t = Date.parse(day)
+  const from = season.start ? Date.parse(season.start.slice(0, 10)) : Number.NaN
+  const to = season.end ? Date.parse(season.end.slice(0, 10)) : Number.NaN
+  const planted = season.planting
+    ? Date.parse(season.planting.slice(0, 10))
+    : Number.NaN
+  const year = season.name.match(/\b(19|20)\d{2}\b/)?.[0]
+  // A range is trusted only when it is plausible: it covers the planting (or
+  // starts within a month of it) and touches the year the name gives. A
+  // season saved with default dates (the day it was made) would otherwise
+  // hide every sheet of the summer.
+  const rangeOk =
+    Number.isFinite(from) &&
+    Number.isFinite(to) &&
+    to - from >= 864e5 &&
+    (!Number.isFinite(planted) ||
+      (planted >= from - 31 * 864e5 && planted <= to)) &&
+    (!year ||
+      (new Date(from).getUTCFullYear() <= Number(year) &&
+        new Date(to).getUTCFullYear() >= Number(year)))
+  if (rangeOk) return t >= from && t <= to
+  if (Number.isFinite(planted))
+    return t >= planted - 31 * 864e5 && t < planted + 365 * 864e5
+  return year ? day.startsWith(year) : true
 }

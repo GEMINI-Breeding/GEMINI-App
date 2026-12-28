@@ -18,6 +18,10 @@ export interface MultivariateRequest {
   collapse_replicates?: boolean
   /** A row per plot per collection date (rows carry collection_date). */
   per_date?: boolean
+  /** Heritability: fit the field design's blocks when plots carry them (default on). */
+  design_blocks?: boolean
+  /** Keep a trait measured from rover and drone apart ("trait (Rover)"). */
+  split_platforms?: boolean
 }
 
 export interface MatrixRow {
@@ -187,6 +191,8 @@ export interface HeritabilityPanel {
     | "insufficient_data"
   blups: BLUP[]
   message?: string | null
+  /** Design terms fitted beside genotype: ["block"], or none (one-way). */
+  design_terms?: string[]
 }
 
 export interface HeritabilityResponse {
@@ -315,6 +321,8 @@ export interface TraitCheckRequest {
   site_names?: string[]
   populations?: string[]
   max_days?: number
+  /** One value per plot for the season: pair with every flight, ignoring the sheet's date. */
+  season_value?: boolean
 }
 
 export interface TraitCheckBlock {
