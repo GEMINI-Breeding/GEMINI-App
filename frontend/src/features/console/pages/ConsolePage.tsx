@@ -144,7 +144,8 @@ export function ConsolePage() {
     })
   }
 
-  const backendUrl = OpenAPI.BASE || "(empty — backend URL not injected)"
+  // Same-origin (empty base) is the normal case: nothing worth showing.
+  const backendUrl = OpenAPI.BASE || ""
 
   return (
     <div className="flex flex-col h-[calc(100vh-10rem)] gap-3">
@@ -176,12 +177,14 @@ export function ConsolePage() {
               + this computer
             </span>
           )}
-          <span
-            className="text-xs text-zinc-500 font-mono truncate max-w-xs"
-            title={backendUrl}
-          >
-            {backendUrl}
-          </span>
+          {backendUrl && (
+            <span
+              className="text-xs text-zinc-500 font-mono truncate max-w-xs"
+              title={backendUrl}
+            >
+              {backendUrl}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <select

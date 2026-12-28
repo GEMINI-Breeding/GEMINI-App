@@ -129,12 +129,29 @@ describe("installAuthInterceptors()", () => {
     expect(typeof onRejected).toBe("function")
     const err = {
       response: { status: 401 },
-      config: { url: "/api/jobs/all" },
+      config: {
+        url: "/api/jobs/all",
+        headers: { Authorization: "Bearer a-token" },
+      },
     } as unknown as AxiosError
     await expect(Promise.resolve().then(() => onRejected!(err))).rejects.toBe(
       err,
     )
     expect(getToken()).toBe("")
+  })
+
+  it("keeps a new session when a request sent before sign-in comes back 401", async () => {
+    installAuthInterceptors()
+    for (const headers of [{}, { Authorization: "Bearer old-token" }]) {
+      const err = {
+        response: { status: 401 },
+        config: { url: "/api/traits/all", headers },
+      } as unknown as AxiosError
+      await expect(Promise.resolve().then(() => onRejected!(err))).rejects.toBe(
+        err,
+      )
+      expect(getToken()).toBe("a-token")
+    }
   })
 
   it("does NOT log out on a 401 from the login endpoint itself", async () => {

@@ -732,6 +732,16 @@ export const agentApi = {
       tell_the_person?: string
       saved_version?: number | null
     }>("/automark", post({ run: runId })),
+  /** Vegetation fraction on each plot image of a ground run, saved as a trait. */
+  vegetationFraction: (imagesPrefix: string) =>
+    call<{
+      plots: number
+      mean: number
+      min: number
+      max: number
+      stored?: unknown
+      tell_the_person?: string
+    }>("/vegetation_fraction", post({ images_prefix: imagesPrefix })),
   /** What the person has said about a run (field design, orientation, …). */
   facts: (runId: string) =>
     call<{ facts: Record<string, unknown> }>(`/facts/${runId}`),
