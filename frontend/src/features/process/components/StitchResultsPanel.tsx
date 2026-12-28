@@ -50,6 +50,7 @@ export function StitchResultsPanel({
   files,
   scope,
   onRestitch,
+  onTryFew,
   restitching = false,
 }: {
   files: FileMetadata[]
@@ -57,6 +58,8 @@ export function StitchResultsPanel({
   /** Re-stitch these plots with these setting overrides (a new version). */
   onRestitch?: (plotIds: number[], settings: Record<string, number>) => void
   restitching?: boolean
+  /** Stitch the first three plots only, to check the settings. */
+  onTryFew?: () => void
 }) {
   const versions = useMemo(
     () => (scope ? stitchVersions(files, scope) : []),
@@ -83,7 +86,29 @@ export function StitchResultsPanel({
     staleTime: Number.POSITIVE_INFINITY,
   })
 
-  if (!v) return null
+  if (!v)
+    return onTryFew ? (
+      <div
+        className="flex flex-wrap items-center gap-2 rounded border px-3 py-2 text-xs"
+        data-testid="stitch-try-few"
+      >
+        <span className="text-muted-foreground min-w-0 flex-1">
+          Not stitched yet. Try the settings on three plots first (a few
+          minutes), look at the mosaics, then stitch them all. A plot counted as
+          stitched only means a mosaic was made: look before trusting it.
+        </span>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7"
+          disabled={restitching}
+          onClick={onTryFew}
+          data-testid="stitch-try-few-run"
+        >
+          Try 3 plots
+        </Button>
+      </div>
+    ) : null
   const pages = Math.ceil(v.plotImages.length / PER_PAGE)
   const shownPlots = v.plotImages.slice(page * PER_PAGE, (page + 1) * PER_PAGE)
   const failed = Object.entries(manifest.data?.failed_plots ?? {})

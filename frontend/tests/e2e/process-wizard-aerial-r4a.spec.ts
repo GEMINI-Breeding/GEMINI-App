@@ -298,7 +298,7 @@ test.describe("R4a: aerial wizard happy path", () => {
     await expect(boundaryRow).toHaveAttribute("data-status", "ready")
     await boundaryRow.getByRole("button", { name: /open tool/i }).click()
     await expect(
-      page.getByRole("heading", { name: /plot boundary prep/i }),
+      page.getByRole("heading", { name: /plot boundaries/i }),
     ).toBeVisible()
     await expect(page.getByTestId("boundary-rows")).toBeVisible()
     await expect(page.getByTestId("boundary-cols")).toBeVisible()

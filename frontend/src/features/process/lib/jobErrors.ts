@@ -45,7 +45,7 @@ export function humanizeJobError(
     if (/plot-boundaries\//i.test(obj) || /boundary/i.test(details)) {
       return {
         headline: "Plot-boundary file is missing from storage.",
-        hint: "Open Plot Boundary Prep, draw or generate boundaries, save a new version, then retry trait extraction.",
+        hint: "Open Plot boundaries, draw or generate boundaries, save a new version, then retry trait extraction.",
         details,
       }
     }
@@ -180,7 +180,7 @@ export function humanizeJobError(
         : stepKey === "stitching"
           ? "Stitching"
           : stepKey === "inference"
-            ? "Inference"
+            ? "Models"
             : "This step"
   return {
     headline: `${stepName} failed.`,

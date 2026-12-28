@@ -79,6 +79,15 @@ export function plotsFromGeojson(
     const props: Record<string, unknown> = Object.fromEntries(
       Object.entries(src).filter(([k]) => !OURS.has(k) && !k.startsWith("_")),
     )
+    // A `block` with no editor `blockId` is the field design's (a replicate): keep it.
+    if (
+      props.design_block === undefined &&
+      src.blockId === undefined &&
+      src.block !== undefined &&
+      src.block !== null &&
+      src.block !== ""
+    )
+      props.design_block = src.block
     for (const key of ["plot", "row", "col"] as const) {
       if (props[key] === undefined) {
         const v = pick(src, NAMES[key])

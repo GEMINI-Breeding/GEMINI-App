@@ -22,6 +22,8 @@ export interface GpsCorrections {
   beds?: Record<string, BedCorrection>
   /** Which bed each stitched plot is in. */
   plot_bed?: Record<string, string>
+  /** Set by Straighten the GPS (lib/gpsStraighten): its answers and fitted lines. */
+  straighten?: Record<string, unknown>
 }
 
 const M_PER_DEG_LAT = 111_320

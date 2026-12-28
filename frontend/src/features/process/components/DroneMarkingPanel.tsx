@@ -11,8 +11,10 @@
  * then load into the editor to review and save like any other; the
  * correction is saved with them and the stitch uses the corrected GPS.
  */
+
 import { useQuery } from "@tanstack/react-query"
 import L from "leaflet"
+import { loadDateMarking } from "@/features/process/lib/markingStore"
 import "leaflet/dist/leaflet.css"
 import {
   AlertTriangle,
@@ -58,7 +60,6 @@ import {
   type XY,
 } from "@/features/process/lib/droneMarking"
 import {
-  type PlotMarkingSnapshot,
   type PlotSelection,
   plotMarkingsDirectory,
   type TrackPoint,
@@ -690,19 +691,15 @@ export function MarkedFromDroneNote({
   onUse: (source: DroneSource) => void
 }) {
   const marking = useQuery({
-    queryKey: ["plot-markings", plotMarkingsDirectory(scope), "active"],
+    queryKey: [
+      "plot-markings",
+      plotMarkingsDirectory(scope),
+      scope.date,
+      scope.platform,
+      "active",
+    ],
     enabled: scope.platform.toLowerCase() !== "drone",
-    queryFn: async () => {
-      try {
-        const res =
-          (await PlotGeometryService.apiPlotGeometryVersionsLoadLoadVersion({
-            requestBody: { directory: plotMarkingsDirectory(scope) },
-          })) as { state_snapshot?: PlotMarkingSnapshot }
-        return res.state_snapshot ?? null
-      } catch {
-        return null
-      }
-    },
+    queryFn: async () => loadDateMarking(scope),
   })
   const src = marking.data?.drone_boundaries
   if (!src) return null

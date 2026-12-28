@@ -12,7 +12,7 @@
  *   complete  every step is done (or skipped)
  *   new       nothing done yet
  */
-import type { Run } from "./runStore"
+import { NOT_NEEDED_BY_PATH, type Run } from "./runStore"
 
 // Step order and names; mirror GROUND_STEPS / AERIAL_STEPS in RunDetail.tsx.
 // Optional aerial steps (image review, GCPs) are left out: they never hold a
@@ -24,7 +24,8 @@ export const RUN_STEPS: Record<"ground" | "aerial", [string, string][]> = {
     ["stitching", "Stitching"],
     ["plot_boundary_prep", "Plot boundaries"],
     ["associate_boundaries", "Plot images"],
-    ["inference", "Inference"],
+    ["trait_extraction", "Trait extraction"],
+    ["inference", "Models"],
   ],
   aerial: [
     ["data_sync", "Data sync"],
@@ -32,7 +33,7 @@ export const RUN_STEPS: Record<"ground" | "aerial", [string, string][]> = {
     ["plot_boundary_prep", "Plot boundaries"],
     ["split_orthomosaic", "Plot images"],
     ["trait_extraction", "Trait extraction"],
-    ["inference", "Inference"],
+    ["inference", "Models"],
   ],
 }
 
@@ -57,6 +58,12 @@ export const RUN_STAGES: Record<"ground" | "aerial", Stage[]> = {
       short: "Bounds",
     },
     { key: "associate_boundaries", label: "Plot images", short: "Plot imgs" },
+    {
+      key: "trait_extraction",
+      label: "Trait extraction",
+      short: "Traits",
+      optional: true,
+    },
     { key: "inference", label: "Models", short: "Models", optional: true },
   ],
   aerial: [
@@ -119,16 +126,21 @@ export function runState(
       return { tag: "queued", detail: `${running[1]} queued` }
     return { tag: "running", detail: `${running[1]} running` }
   }
-  const failed = steps.find(([k]) => st(k) === "failed")
+  // A step before the furthest one done was not needed: the plot images
+  // came another way (raw frames, one photo per plot, imported stitches).
+  const skip = notNeededSteps(run, type)
+  const failed = steps.find(([k]) => st(k) === "failed" && !skip.has(k))
   if (failed) return { tag: "failed", detail: `${failed[1]} failed` }
   // Optional stages (plot images, models) never hold a run back: a run whose
   // traits are extracted is complete; the next optional one is offered.
   const optional = new Set(
     RUN_STAGES[type].filter((x) => x.optional).map((x) => x.key),
   )
-  const next = steps.find(([k]) => !DONE.has(st(k)) && !optional.has(k))
+  const next = steps.find(
+    ([k]) => !DONE.has(st(k)) && !optional.has(k) && !skip.has(k),
+  )
   if (!next) {
-    const more = steps.find(([k]) => !DONE.has(st(k)))
+    const more = steps.find(([k]) => !DONE.has(st(k)) && !skip.has(k))
     return {
       tag: "complete",
       detail: more ? `Done · ${more[1]} optional` : "All steps done",
@@ -139,6 +151,34 @@ export function runState(
     tag: started ? "waiting" : "new",
     detail: `Next: ${next[1]}`,
   }
+}
+
+/**
+ * Steps a run did not need: every step before the furthest one done that
+ * is itself not done (pending, or failed and gone around). A rover run whose
+ * plot images came from the raw frames needs no stitch; photos with one plot
+ * each need no marking; a run from imported stitches needs no marking.
+ */
+export function notNeededSteps(
+  run: Run,
+  type: "ground" | "aerial",
+): Set<string> {
+  // Aerial runs have one path; their optional steps stay offered.
+  if (type === "aerial") return new Set()
+  const keys = RUN_STAGES[type].map((x) => x.key)
+  const st = (k: string) => run.steps[k]?.status ?? "pending"
+  let furthest = -1
+  keys.forEach((k, i) => {
+    if (DONE.has(st(k))) furthest = i
+  })
+  const out = new Set<string>()
+  keys.forEach((k, i) => {
+    if (i < furthest && !DONE.has(st(k)) && st(k) !== "running") out.add(k)
+  })
+  // The way to plot images the person chose leaves some steps out.
+  for (const k of run.plotPath ? NOT_NEEDED_BY_PATH[run.plotPath] : [])
+    if (!DONE.has(st(k)) && st(k) !== "running") out.add(k)
+  return out
 }
 
 export const TAG_LABEL: Record<RunTag, string> = {

@@ -202,7 +202,7 @@ async function openGcpStep(page: import("@playwright/test").Page) {
   })
   await gcpRow.getByRole("button", { name: /open tool/i }).click()
   await expect(
-    page.getByRole("heading", { name: /^gcp selection$/i }),
+    page.getByRole("heading", { name: /^ground control points$/i }),
   ).toBeVisible()
   return gcpRow
 }

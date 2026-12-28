@@ -72,11 +72,14 @@ import {
   trackGeometry,
 } from "@/features/process/lib/droneMarking"
 import {
+  bigMoves,
+  dateMarkingsDirectory,
   type FrameLayout,
   frameCountOutliers,
   isComplete,
   laneName,
   lanePlotId,
+  markingIsForDate,
   type PlotMarkingSnapshot,
   type PlotSelection,
   plotMarkingsDirectory,
@@ -475,7 +478,9 @@ function PlotStrip({
             ? "outline outline-1 outline-orange-400"
             : p.review === "ok"
               ? "outline outline-1 outline-sky-500"
-              : ""
+              : p.checked_earlier
+                ? "outline-dashed outline-1 outline-sky-500/60"
+                : ""
         return (
           <button
             type="button"
@@ -484,7 +489,7 @@ function PlotStrip({
             className={`min-w-0 flex-1 rounded-[1px] transition-all hover:opacity-80 ${colour} ${ring} ${
               i === current ? "h-3 ring-2 ring-primary" : "h-1.5"
             }`}
-            title={`Plot ${p.plot_id}${isComplete(p) ? "" : " · not marked"}${odd === "short" ? " · few frames for a plot" : odd === "long" ? " · many frames for a plot" : ""}${warn ? " · needs a look" : ""}${p.review === "ok" ? " · checked" : p.review === "corrected" ? " · corrected" : ""}`}
+            title={`Plot ${p.plot_id}${isComplete(p) ? "" : " · not marked"}${odd === "short" ? " · few frames for a plot" : odd === "long" ? " · many frames for a plot" : ""}${warn ? " · needs a look" : ""}${p.review === "ok" ? " · checked" : p.review === "corrected" ? " · corrected" : p.checked_earlier ? " · checked on an earlier date" : ""}${p.moved_m != null ? ` · moved ${p.moved_m} m by GPS` : ""}`}
             aria-label={`Plot ${p.plot_id}`}
           />
         )
@@ -496,7 +501,10 @@ function PlotStrip({
 export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
   const { showErrorToast, showSuccessToast } = useCustomToast()
   const queryClient = useQueryClient()
-  const directory = scope ? plotMarkingsDirectory(scope) : ""
+  // This date's own markings; the population's latest is where a new date
+  // starts from (carried over onto this track, every plot unchecked).
+  const directory = scope ? dateMarkingsDirectory(scope) : ""
+  const popDirectory = scope ? plotMarkingsDirectory(scope) : ""
 
   const {
     tracks,
@@ -522,11 +530,24 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
     enabled: isLoggedIn() && Boolean(directory),
   })
 
+  const popVersions = useQuery<VersionRow[]>({
+    queryKey: ["plot-markings", popDirectory],
+    queryFn: async () =>
+      ((await PlotGeometryService.apiPlotGeometryVersionsListListVersions({
+        requestBody: { directory: popDirectory },
+      })) as unknown as VersionRow[]) ?? [],
+    enabled: isLoggedIn() && Boolean(popDirectory),
+  })
+
   const [plots, setPlots] = useState<PlotSelection[]>([emptyPlot(1)])
   // Plots per frame (two when each frame shows one plot above another).
   const [layout, setLayout] = useState<FrameLayout>(SINGLE_LANE)
   const [activeVersion, setActiveVersion] = useState<number | null>(null)
   const [translatedBanner, setTranslatedBanner] = useState(false)
+  const [carriedInfo, setCarriedInfo] = useState<{
+    from: string | null
+    offsetM: number | null
+  } | null>(null)
   // The raw GPS moved onto the drone beds, and the drone plots marked from.
   const [gpsCorrection, setGpsCorrection] = useState<TrackCorrection | null>(
     null,
@@ -549,42 +570,122 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
   }, [])
 
   const loadVersion = useCallback(
-    async (version: number | undefined) => {
+    async (version: number | undefined, from?: "population") => {
       try {
         const res =
           (await PlotGeometryService.apiPlotGeometryVersionsLoadLoadVersion({
-            requestBody: { directory, ...(version ? { version } : {}) },
+            requestBody: {
+              directory: from ? popDirectory : directory,
+              ...(version ? { version } : {}),
+            },
           })) as { version: number; state_snapshot: PlotMarkingSnapshot }
         const saved = res.state_snapshot?.selections ?? []
-        const { selections, translated } = translateMarkings(
+        const { selections, translated, offsetM } = translateMarkings(
           saved,
           imageSet,
           points,
         )
-        setPlots(selections.length ? selections : [emptyPlot(1)])
+        // Carried over from another date: nothing on this date is checked.
+        const carried =
+          from === "population" &&
+          !markingIsForDate(
+            res.state_snapshot,
+            scope?.date ?? "",
+            scope?.platform,
+          )
+        // Earlier checks are kept as "checked earlier" (shown hollow).
+        const shown = carried
+          ? selections.map((p) => ({
+              ...p,
+              review: undefined,
+              checked_earlier: Boolean(p.review) || p.checked_earlier,
+            }))
+          : selections
+        setCarriedInfo(
+          carried
+            ? {
+                from:
+                  /\/(\d{4}-\d{2}-\d{2})\//.exec(
+                    res.state_snapshot?.track?.imagesPrefix ?? "",
+                  )?.[1] ?? null,
+                offsetM,
+              }
+            : null,
+        )
+        setPlots(shown.length ? shown : [emptyPlot(1)])
         setLayout(res.state_snapshot?.layout ?? SINGLE_LANE)
-        setGpsCorrection(res.state_snapshot?.gps_correction ?? null)
+        setGpsCorrection(
+          carried ? null : (res.state_snapshot?.gps_correction ?? null),
+        )
         setDroneSource(res.state_snapshot?.drone_boundaries ?? null)
         setDroneNote(null)
-        setActiveVersion(res.version)
-        setTranslatedBanner(translated)
+        // Saved to this date's own folder as its first version.
+        setActiveVersion(from ? null : res.version)
+        setTranslatedBanner(translated || carried)
         dirtyRef.current = false
       } catch {
         showErrorToast("Couldn't load that plot-marking version")
       }
     },
-    [directory, imageSet, points, showErrorToast],
+    [
+      directory,
+      popDirectory,
+      scope?.date,
+      scope?.platform,
+      imageSet,
+      points,
+      showErrorToast,
+    ],
   )
 
-  // Start from the active version once the track (for GPS remapping) is in.
+  // Start from this date's active version once the track (for GPS
+  // remapping) is in; a date with none starts from the population's.
   useEffect(() => {
     if (loadedRef.current || !versions.isSuccess || images.length === 0) return
-    if (!trackReady) return
+    if (!trackReady || !popVersions.isFetched) return
     loadedRef.current = true
-    if ((versions.data ?? []).length > 0) void loadVersion(undefined)
+    if ((versions.data ?? []).length > 0) {
+      void loadVersion(undefined)
+      return
+    }
+    const pop = popVersions.data ?? []
+    if (pop.length === 0) return
+    // Markings were once kept per population, each date's save a version:
+    // this date's own (checks kept) if one is there, else the latest
+    // (carried over, unchecked).
+    void (async () => {
+      for (const v of [...pop]
+        .sort((a, b) => b.version - a.version)
+        .slice(0, 30)) {
+        try {
+          const res =
+            (await PlotGeometryService.apiPlotGeometryVersionsLoadLoadVersion({
+              requestBody: { directory: popDirectory, version: v.version },
+            })) as { state_snapshot?: PlotMarkingSnapshot }
+          if (
+            markingIsForDate(
+              res.state_snapshot ?? null,
+              scope?.date ?? "",
+              scope?.platform,
+            )
+          ) {
+            void loadVersion(v.version, "population")
+            return
+          }
+        } catch {
+          // try the next
+        }
+      }
+      void loadVersion(undefined, "population")
+    })()
   }, [
     versions.isSuccess,
     versions.data,
+    popVersions.isFetched,
+    popVersions.data,
+    popDirectory,
+    scope?.date,
+    scope?.platform,
     images.length,
     trackReady,
     loadVersion,
@@ -650,6 +751,11 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
     },
     [plots, images],
   )
+  const movedFar = useMemo(
+    () =>
+      translatedBanner ? bigMoves(plots).filter((i) => !plots[i].review) : [],
+    [translatedBanner, plots],
+  )
   /** "Looks right": mark reviewed, then the next plot nobody has checked. */
   const approve = useCallback(() => {
     edit((ps) =>
@@ -657,9 +763,13 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
         i === plotPage ? { ...p, review: p.review ?? "ok" } : p,
       ),
     )
+    // Plots GPS moved more than half a plot come first.
+    const moved = bigMoves(plots).find(
+      (i) => i !== plotPage && !plots[i].review,
+    )
     const after = plots.findIndex((p, i) => i > plotPage && !p.review)
     const before = plots.findIndex((p, i) => i < plotPage && !p.review)
-    const nextIdx = after >= 0 ? after : before
+    const nextIdx = moved ?? (after >= 0 ? after : before)
     if (nextIdx >= 0) goToPlot(nextIdx)
   }, [edit, plots, plotPage, goToPlot])
   const markStart = useCallback(() => {
@@ -769,14 +879,37 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
         ...(corrected ? { gps_correction: gpsCorrection } : {}),
         ...(droneSource ? { drone_boundaries: droneSource } : {}),
       }
-      return (await PlotGeometryService.apiPlotGeometryVersionsSaveSaveVersion({
-        requestBody: {
-          directory,
-          state_snapshot: snapshot as unknown as Record<string, unknown>,
-          ...(opts.name ? { name: opts.name } : {}),
-          ...(!opts.asNew && activeVersion ? { version: activeVersion } : {}),
-        },
-      })) as { version: number }
+      const saved =
+        (await PlotGeometryService.apiPlotGeometryVersionsSaveSaveVersion({
+          requestBody: {
+            directory,
+            state_snapshot: snapshot as unknown as Record<string, unknown>,
+            ...(opts.name ? { name: opts.name } : {}),
+            ...(!opts.asNew && activeVersion ? { version: activeVersion } : {}),
+          },
+        })) as { version: number }
+      // Where the next new date starts from: a copy kept for the population
+      // on this date's first save (later corrections stay with this date).
+      // Not from a date older than the newest copy kept there: marking an
+      // earlier date later must not make new dates start from it.
+      const newestKept = (popVersions.data ?? [])
+        .map((v) => /from (\d{4}-\d{2}-\d{2})/.exec(v.name ?? "")?.[1])
+        .filter((d): d is string => Boolean(d))
+        .sort()
+        .pop()
+      if (
+        !activeVersion &&
+        popDirectory &&
+        !(newestKept && scope?.date && scope.date < newestKept)
+      )
+        await PlotGeometryService.apiPlotGeometryVersionsSaveSaveVersion({
+          requestBody: {
+            directory: popDirectory,
+            state_snapshot: snapshot as unknown as Record<string, unknown>,
+            name: `from ${scope?.date ?? "a date"}`,
+          },
+        }).catch(() => undefined)
+      return saved
     },
     onSuccess: (res, opts) => {
       dirtyRef.current = false
@@ -784,6 +917,9 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
       setTranslatedBanner(false)
       setPlots((ps) => ps.map((p) => ({ ...p, translated: undefined })))
       queryClient.invalidateQueries({ queryKey: ["plot-markings", directory] })
+      queryClient.invalidateQueries({
+        queryKey: ["plot-markings", popDirectory],
+      })
       setStepState(
         run.id,
         "plot_marking",
@@ -1081,9 +1217,30 @@ export function PlotMarker({ run, scope, onCancel }: PlotMarkerProps) {
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-yellow-600" />
             <span className="flex-1">
-              These plot markings were made on another track and have been moved
-              to the nearest frames here by GPS. Check each plot's start and
-              end, then save to keep them.
+              These plot markings were made on another track
+              {carriedInfo?.from ? ` (${carriedInfo.from})` : ""} and have been
+              moved to the nearest frames here by GPS
+              {carriedInfo?.offsetM != null
+                ? `, typically ${carriedInfo.offsetM.toFixed(1)} m`
+                : ""}
+              . Nothing is checked on this date yet (earlier checks show
+              hollow).{" "}
+              {movedFar.length > 0 ? (
+                <>
+                  {movedFar.length} plot{movedFar.length === 1 ? "" : "s"} moved
+                  more than half a plot:{" "}
+                  <button
+                    type="button"
+                    className="font-medium underline"
+                    data-testid="pm-check-moved"
+                    onClick={() => goToPlot(movedFar[0])}
+                  >
+                    check those first
+                  </button>
+                  .{" "}
+                </>
+              ) : null}
+              Check each plot's start and end, then save to keep them.
             </span>
             <button type="button" onClick={() => setTranslatedBanner(false)}>
               <X className="h-3.5 w-3.5" />

@@ -14,7 +14,7 @@ const facts = (over: Partial<DateFacts> = {}): DateFacts => ({
   boundaries: true,
   orthos: 2,
   cameras: false,
-  images: { ortho: false, straightened: false, crops: false },
+  images: { ortho: false, straightened: false, crops: false, tiles: false },
   traits: false,
   inferred: [],
   ...over,
@@ -38,7 +38,7 @@ describe("planning a step across dates", () => {
 
   it("skips what is done unless asked to re-run", () => {
     const f = facts({
-      images: { ortho: true, straightened: false, crops: false },
+      images: { ortho: true, straightened: false, crops: false, tiles: false },
       traits: true,
       inferred: ["Panicles"],
     })
@@ -68,7 +68,7 @@ describe("planning a step across dates", () => {
 
   it("uses raw frames when preferred and present", () => {
     const f = facts({
-      images: { ortho: false, straightened: true, crops: true },
+      images: { ortho: false, straightened: true, crops: true, tiles: false },
     })
     const p = planDate(f, opts({ steps: new Set(["inference"]) }))
     expect(p.inference).toEqual({ kind: "ready" })
@@ -98,7 +98,12 @@ describe("planning a step across dates", () => {
       "drought",
     )
     expect(f.cameras).toBe(true)
-    expect(f.images).toEqual({ ortho: false, straightened: true, crops: false })
+    expect(f.images).toEqual({
+      ortho: false,
+      straightened: true,
+      crops: false,
+      tiles: false,
+    })
   })
 })
 
@@ -106,7 +111,7 @@ describe("several models per crop", () => {
   it("runs the ones not yet run on a date, and is done when all have", () => {
     const o = opts({ modelsFor: () => ["Panicles", "Leaves"] })
     const f = facts({
-      images: { ortho: true, straightened: false, crops: false },
+      images: { ortho: true, straightened: false, crops: false, tiles: false },
       inferred: ["Panicles"],
     })
     expect(modelsToRun(f, o)).toEqual(["Leaves"])
@@ -117,5 +122,63 @@ describe("several models per crop", () => {
       "Panicles",
       "Leaves",
     ])
+  })
+})
+
+describe("ground dates across a season", () => {
+  const ground = (
+    markings: "own" | "carried" | "none" | "lanes",
+    over: Partial<DateFacts> = {},
+  ) => facts({ population: "Sorghum", ground: { markings }, ...over })
+  const g = opts({
+    steps: new Set([
+      "quick_ortho",
+      "plot_images",
+      "trait_extraction",
+      "inference",
+    ]),
+    plotSource: "frames",
+    sources: ["tiles", "straightened"],
+  })
+
+  it("makes plot images from the date's own markings, then counts on the tiles", () => {
+    const p = planDate(ground("own"), g)
+    expect(p.quick_ortho).toEqual({ kind: "off" })
+    expect(p.trait_extraction).toEqual({ kind: "off" })
+    expect(p.plot_images).toEqual({ kind: "ready" })
+    expect(p.inference).toEqual({ kind: "after", step: "plot_images" })
+  })
+
+  it("asks for a check of carried-over markings, and for markings at all", () => {
+    expect(planDate(ground("carried"), g).plot_images.kind).toBe("needs")
+    expect(planDate(ground("none"), g).plot_images).toEqual({
+      kind: "needs",
+      reason: "plot markings",
+    })
+    expect(planDate(ground("lanes"), g).plot_images.kind).toBe("needs")
+  })
+
+  it("is done where the tiles exist; counts need no boundaries (the frames name the plots)", () => {
+    const done = ground("own", {
+      images: { ortho: false, straightened: true, crops: false, tiles: true },
+    })
+    expect(planDate(done, g).plot_images).toEqual({ kind: "done" })
+    expect(planDate(done, g).inference).toEqual({ kind: "ready" })
+    expect(planDate({ ...done, boundaries: false }, g).inference).toEqual({
+      kind: "ready",
+    })
+  })
+
+  it("reads the tiles a ground track's frames make", () => {
+    const ff = folderFacts(
+      [
+        {
+          object_name:
+            "Processed/x/PlotFrames/tiles/plot_3_accession_A_tile01.jpg",
+        } as never,
+      ],
+      "",
+    )
+    expect(ff.images.tiles).toBe(true)
   })
 })

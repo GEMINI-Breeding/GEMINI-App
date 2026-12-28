@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router"
 /**
  * InferenceTaskView — one inference or labeling task with the whole screen
  * to itself: a model's results, or checking and labeling from them, or
@@ -293,6 +294,23 @@ export function InferenceTaskView({
             )
           })}
         </ol>
+      )}
+      {startWith !== "validate" && (
+        <p
+          className="text-muted-foreground text-xs"
+          data-testid="inference-track-link"
+        >
+          Counting one object across several dates? The{" "}
+          <Link
+            to="/training"
+            search={{ tab: "validate" }}
+            className="text-primary underline-offset-2 hover:underline"
+          >
+            counting track in Training
+          </Link>{" "}
+          (Validate → Model health → Improve → Model check) checks the model on
+          every date.
+        </p>
       )}
 
       {task.mode === "blank" ? (

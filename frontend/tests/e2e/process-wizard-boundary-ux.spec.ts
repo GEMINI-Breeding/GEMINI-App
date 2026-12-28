@@ -113,7 +113,7 @@ test.describe("Plot Boundary Prep — UX behaviors", () => {
     )
 
     await expect(
-      page.getByRole("heading", { name: /plot boundary prep/i }),
+      page.getByRole("heading", { name: /plot boundaries/i }),
     ).toBeVisible()
 
     // ── 5. NumberField: clearing and negative typing. ───────────────────
@@ -366,7 +366,7 @@ test.describe("Plot Boundary Prep — UX behaviors", () => {
       `/process/${wsId}/tool?runId=${runId}&step=plot_boundary_prep`,
     )
     await expect(
-      page.getByRole("heading", { name: /plot boundary prep/i }),
+      page.getByRole("heading", { name: /plot boundaries/i }),
     ).toBeVisible()
 
     // ── 5. Draw an outer rectangle (same synthetic-draw path as above). ─

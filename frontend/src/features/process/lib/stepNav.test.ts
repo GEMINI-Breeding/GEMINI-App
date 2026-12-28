@@ -8,8 +8,8 @@ import {
 } from "@/features/process/lib/stepNav"
 
 const STEPS: NavStep[] = [
-  { key: "data_sync", label: "Data Sync", kind: "compute" },
-  { key: "image_review", label: "Image Exclusion", kind: "optional" },
+  { key: "data_sync", label: "Data sync", kind: "compute" },
+  { key: "image_review", label: "Review images", kind: "optional" },
   { key: "orthomosaic", label: "Orthomosaic", kind: "compute" },
   { key: "plot_boundary_prep", label: "Boundaries", kind: "interactive" },
   {

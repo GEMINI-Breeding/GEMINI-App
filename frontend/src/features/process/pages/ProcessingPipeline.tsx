@@ -67,6 +67,12 @@ import {
 } from "@/features/process/lib/inferenceModels"
 import { useKnownModels } from "@/features/process/lib/knownModels"
 import {
+  ODM_PRESET_LIST,
+  type OdmPreset,
+  type PresetInfo,
+  presetInfo,
+} from "@/features/process/lib/odmPresets"
+import {
   createPipeline,
   updatePipeline,
   usePipeline,
@@ -126,8 +132,9 @@ const PLATFORM_PRESETS: Record<
   },
 }
 
+// The Amiga preset: what the re-stitch advice and the agent assume too.
 const DEFAULT_AGROWSTITCH_PARAMS: AgrowstitchParams = {
-  forward_limit: 8,
+  forward_limit: 4,
   max_reprojection_error: 1.0,
   crop_rules: [],
   batch_size: 10,
@@ -171,7 +178,7 @@ const PARAM_RECS: Record<
 const GROUND_DEFAULT_CONFIG = {
   device: "cpu" as "cpu" | "gpu" | "multiprocessing",
   num_cpu: 0,
-  platform: "custom" as GroundPlatform,
+  platform: "amiga" as GroundPlatform,
   agrowstitch_params: DEFAULT_AGROWSTITCH_PARAMS,
   custom_agrowstitch_options: "",
 }
@@ -181,51 +188,6 @@ const GROUND_DEFAULT_CONFIG = {
 // keep in sync if you tweak the worker side. The pipeline-level pick is
 // the *default* used by every Run; users can still override per-run on
 // the orthomosaic step in RunDetail.
-type OdmPreset =
-  | "Draft"
-  | "Standard"
-  | "High Quality"
-  | "Ultra"
-  | "Detailed map"
-  | "Plant height"
-  | "Quick (boundaries + raw frames)"
-  | "Custom"
-
-const ODM_PRESETS: Record<OdmPreset, { label: string; desc: string }> = {
-  Draft: {
-    label: "Draft",
-    desc: "Fastest, lowest quality — good for quick previews (5 cm/px, pc-quality lowest, feature-quality low).",
-  },
-  Standard: {
-    label: "Standard",
-    desc: "Balanced speed and quality — recommended for most surveys (3 cm/px, pc-quality medium, feature-quality high).",
-  },
-  "High Quality": {
-    label: "High Quality",
-    desc: "Slower but detailed — suitable for final deliverables (2 cm/px, pc-quality high, feature-quality ultra).",
-  },
-  Ultra: {
-    label: "Ultra",
-    desc: "Maximum quality, very slow — use for critical analysis (1 cm/px, pc-quality ultra, feature-quality ultra).",
-  },
-  "Detailed map": {
-    label: "Detailed map",
-    desc: "Fine map, light 3D — 1 cm/px orthophoto for plant counts and plot images; matching, point cloud and mesh kept light, no textured 3D model. Fits where Ultra runs out of memory.",
-  },
-  "Plant height": {
-    label: "Plant height",
-    desc: "For canopy height — a dense point cloud and a 2 cm surface model (DSM), which height is read from, with a 2 cm orthophoto. Needs some bare soil in or near each plot.",
-  },
-  "Quick (boundaries + raw frames)": {
-    label: "Quick (boundaries + raw frames)",
-    desc: "Quick map for placing plot boundaries and picking raw frames per plot — 5 cm/px from the sparse reconstruction (no dense point cloud, so wind-blown plants do not smear it); fast. Use when the full orthomosaic falls apart in wind.",
-  },
-  Custom: {
-    label: "Custom",
-    desc: "Pass raw NodeODM CLI flags below.",
-  },
-}
-
 const AERIAL_DEFAULT_CONFIG = {
   reconstruction_quality: "Standard" as OdmPreset,
   custom_odm_options: "",
@@ -553,35 +515,78 @@ export function ProcessingPipeline() {
                     Pre-fills the orthomosaic step's quality dropdown for every
                     Run on this pipeline. You can still override per-run.
                   </p>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    {(
-                      Object.entries(ODM_PRESETS) as [
-                        OdmPreset,
-                        (typeof ODM_PRESETS)[OdmPreset],
-                      ][]
-                    ).map(([key, preset]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() =>
-                          setAerialConfig({
-                            ...aerialConfig,
-                            reconstruction_quality: key,
-                          })
-                        }
-                        className={`text-left rounded-lg border p-3 transition-colors ${
-                          aerialConfig.reconstruction_quality === key
-                            ? "border-primary bg-primary/5"
-                            : "border-border hover:border-primary/50"
-                        }`}
-                      >
-                        <p className="text-sm font-medium">{preset.label}</p>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                          {preset.desc}
-                        </p>
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {ODM_PRESET_LIST.filter((p) => p.main).map(
+                      (p: PresetInfo) => (
+                        <button
+                          key={p.value}
+                          type="button"
+                          data-testid={`pipeline-preset-${p.label}`}
+                          onClick={() =>
+                            setAerialConfig({
+                              ...aerialConfig,
+                              reconstruction_quality: p.value,
+                            })
+                          }
+                          className={`text-left rounded-lg border p-3 transition-colors ${
+                            aerialConfig.reconstruction_quality === p.value
+                              ? "border-primary bg-primary/5"
+                              : "border-border hover:border-primary/50"
+                          }`}
+                        >
+                          <p className="text-sm font-medium">{p.label}</p>
+                          {p.meta && (
+                            <p className="text-muted-foreground text-xs">
+                              {p.meta}
+                            </p>
+                          )}
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            {p.hint}
+                          </p>
+                        </button>
+                      ),
+                    )}
                   </div>
+                  <details
+                    className="text-sm"
+                    open={!presetInfo(aerialConfig.reconstruction_quality).main}
+                  >
+                    <summary className="text-muted-foreground cursor-pointer text-xs">
+                      More presets
+                    </summary>
+                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {ODM_PRESET_LIST.filter((p) => !p.main).map(
+                        (p: PresetInfo) => (
+                          <button
+                            key={p.value}
+                            type="button"
+                            data-testid={`pipeline-preset-${p.label}`}
+                            onClick={() =>
+                              setAerialConfig({
+                                ...aerialConfig,
+                                reconstruction_quality: p.value,
+                              })
+                            }
+                            className={`text-left rounded-lg border p-3 transition-colors ${
+                              aerialConfig.reconstruction_quality === p.value
+                                ? "border-primary bg-primary/5"
+                                : "border-border hover:border-primary/50"
+                            }`}
+                          >
+                            <p className="text-sm font-medium">{p.label}</p>
+                            {p.meta && (
+                              <p className="text-muted-foreground text-xs">
+                                {p.meta}
+                              </p>
+                            )}
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                              {p.hint}
+                            </p>
+                          </button>
+                        ),
+                      )}
+                    </div>
+                  </details>
                 </div>
 
                 {aerialConfig.reconstruction_quality === "Custom" && (
@@ -736,7 +741,7 @@ export function ProcessingPipeline() {
                     <div className="flex items-baseline justify-between gap-2">
                       <Label>
                         Look-ahead Frames
-                        <InfoTooltip text="How many images ahead to search for matching features. Higher values help when images have less overlap or when the robot moves quickly. Range: 3–8." />
+                        <InfoTooltip text="How many images ahead each image is matched with. Raise it for a slow rover (lots of overlap between frames); lower it when frames overlap little or matches fail. Amiga: 4. Range: 3–8." />
                       </Label>
                       <span className="text-[11px] text-muted-foreground shrink-0">
                         {PARAM_RECS.forward_limit}
@@ -1032,7 +1037,7 @@ export function ProcessingPipeline() {
                         </span>
                         <span className="font-medium">
                           {
-                            ODM_PRESETS[aerialConfig.reconstruction_quality]
+                            presetInfo(aerialConfig.reconstruction_quality)
                               .label
                           }
                         </span>

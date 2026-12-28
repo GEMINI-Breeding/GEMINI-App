@@ -23,19 +23,28 @@ export const STEP_LABELS: Record<BatchStep, string> = {
   quick_ortho: "Quick orthomosaic",
   plot_images: "Plot images",
   trait_extraction: "Trait extraction",
-  inference: "Inference",
+  inference: "Models",
 }
 
 /** Where inference reads plot images from, in the order to try them. */
-export type ImageSource = "ortho" | "straightened" | "crops"
+export type ImageSource = "ortho" | "straightened" | "crops" | "tiles"
 
 export const SOURCE_LABELS: Record<ImageSource, string> = {
   ortho: "Plot images from the orthomosaic",
   straightened: "Raw frames, top-down",
   crops: "Raw frame crops",
+  tiles: "Rover frames without overlap",
 }
 
 export const DEFAULT_SOURCES: ImageSource[] = ["ortho", "straightened", "crops"]
+
+/** A rover or handheld track counts on its frames that do not overlap. */
+export const GROUND_SOURCES: ImageSource[] = ["tiles", "straightened"]
+
+/** The steps a batch offers: ground runs make plot images from their markings. */
+export function stepsFor(ground: boolean): BatchStep[] {
+  return ground ? ["plot_images", "inference"] : BATCH_STEPS
+}
 
 /** What one date (run) has, read from its folder and records. */
 export interface DateFacts {
@@ -54,6 +63,13 @@ export interface DateFacts {
   traits: boolean
   /** Count labels of models already run on this date. */
   inferred: string[]
+  /**
+   * A rover or handheld run: this date's plot markings, which its plot
+   * images come from. "own": saved for this date; "carried": copied from
+   * another date and not checked here; "lanes": several plots per frame
+   * (stitched plots only).
+   */
+  ground?: { markings: "own" | "carried" | "none" | "lanes" }
 }
 
 export interface BatchOptions {
@@ -96,6 +112,7 @@ export function planCell(
   earlier: Partial<Record<BatchStep, CellState>> = {},
 ): CellState {
   if (!o.steps.has(step)) return { kind: "off" }
+  if (f.ground) return planGround(step, f, o, earlier)
   const willRun = (s: BatchStep) => {
     const c = earlier[s]
     return c?.kind === "ready" || c?.kind === "after"
@@ -141,6 +158,52 @@ export function planCell(
   }
 }
 
+/** A ground date: plot images from its own markings, then models on them. */
+function planGround(
+  step: BatchStep,
+  f: DateFacts,
+  o: BatchOptions,
+  earlier: Partial<Record<BatchStep, CellState>>,
+): CellState {
+  const m = f.ground?.markings ?? "none"
+  if (step === "plot_images") {
+    if ((f.images.tiles || f.images.straightened) && !o.rerun)
+      return { kind: "done" }
+    if (m === "none") return { kind: "needs", reason: "plot markings" }
+    if (m === "carried")
+      return {
+        kind: "needs",
+        reason: "a check of the plot markings carried over from another date",
+      }
+    if (m === "lanes")
+      return { kind: "needs", reason: "stitching (several plots per frame)" }
+    return { kind: "ready" }
+  }
+  if (step === "inference") {
+    if (!o.modelsFor(f.population).length)
+      return {
+        kind: "needs",
+        reason: `a model for ${f.population || "this crop"}`,
+      }
+    if (!modelsToRun(f, o).length) return { kind: "done" }
+    // Counts reach Analyze through the boundaries (row and column per plot).
+    // (A ground date's raw-frame plots carry their names in the frames'
+    // manifest, so boundaries are not needed there.)
+    const c = earlier.plot_images
+    for (const s of o.sources) {
+      if (f.images[s]) return { kind: "ready" }
+      if (
+        (c?.kind === "ready" || c?.kind === "after") &&
+        s !== "ortho" &&
+        s !== "crops"
+      )
+        return { kind: "after", step: "plot_images" }
+    }
+    return { kind: "needs", reason: "plot images" }
+  }
+  return { kind: "off" }
+}
+
 /** The crop's models still to run on this date (all of them on a re-run). */
 export function modelsToRun(f: DateFacts, o: BatchOptions): string[] {
   const all = o.modelsFor(f.population)
@@ -174,10 +237,11 @@ export function folderFacts(
         new RegExp(`${esc}straightened/plot_[^/]+\\.(png|jpe?g)$`, "i"),
       ),
       crops: has(new RegExp(`${esc}crops/plot_[^/]+\\.(png|jpe?g)$`, "i")),
+      tiles: has(new RegExp(`${esc}tiles/plot_[^/]+\\.(png|jpe?g)$`, "i")),
     },
   }
 }
 
 /** The names a date's facts are read from: the server sends just these. */
 export const FACTS_MATCH =
-  "/odm_(orthophoto|dsm|cameras)[^/]*$|/PlotImages/plot_[^/]+_accession_[^/]+\\.png$|/PlotFrames/(.+/)?straightened/plot_[^/]+\\.png$|/PlotFrames/(.+/)?crops/plot_[^/]+_frame1_[^/]+\\.jpg$|/traits/[^/]+\\.geojson$"
+  "/odm_(orthophoto|dsm|cameras)[^/]*$|/PlotImages/plot_[^/]+_accession_[^/]+\\.png$|/PlotFrames/(.+/)?straightened/plot_[^/]+\\.(png|jpe?g)$|/PlotFrames/(.+/)?crops/plot_[^/]+_frame1_[^/]+\\.jpg$|/PlotFrames/(.+/)?tiles/plot_[^/]+_tile01\\.(png|jpe?g)$|/traits/[^/]+\\.geojson$"

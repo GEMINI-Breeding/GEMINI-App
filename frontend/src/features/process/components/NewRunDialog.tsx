@@ -89,7 +89,10 @@ export function NewRunDialog({
   const runs = useRuns(pipeline.id)
 
   const acceptedUploads = useMemo(
-    () => uploads.filter((u) => pipelineKindAccepts(pipeline.type, u.dataType)),
+    () =>
+      uploads.filter((u) =>
+        pipelineKindAccepts(pipeline.type, u.dataType, u.platform),
+      ),
     [uploads, pipeline.type],
   )
 

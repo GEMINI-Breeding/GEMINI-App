@@ -15,7 +15,7 @@ const STEPS: NavStep[] = [
   },
   {
     key: "inference",
-    label: "Inference",
+    label: "Models",
     kind: "interactive",
     needs: ["split_orthomosaic"],
   },
@@ -40,6 +40,15 @@ function nav(
 }
 
 describe("StepNavigator next arrow", () => {
+  it("passes over steps the run leaves out", () => {
+    nav("plot_boundary_prep", {
+      plot_boundary_prep: "completed",
+      split_orthomosaic: "skipped",
+      trait_extraction: "ready",
+    })
+    expect(screen.getByTestId("step-next")).toHaveTextContent("Next: Traits")
+  })
+
   it("goes on to trait extraction without making the plot images first", () => {
     nav("split_orthomosaic", {
       plot_boundary_prep: "completed",

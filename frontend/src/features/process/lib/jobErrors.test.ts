@@ -31,7 +31,7 @@ describe("humanizeJobError", () => {
   it("recognizes missing plot-boundary file", () => {
     const r = humanizeJobError("trait_extraction", NO_BOUNDARY)
     expect(r.headline).toMatch(/plot-boundary file is missing/i)
-    expect(r.hint).toMatch(/plot boundary prep/i)
+    expect(r.hint).toMatch(/plot boundaries/i)
     expect(r.details).toBe(NO_BOUNDARY)
   })
 

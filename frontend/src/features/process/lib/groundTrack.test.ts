@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { FileMetadata } from "@/client"
 import {
+  bigMoves,
   findGroundTracks,
   frameCountOutliers,
   nextStitchPrefix,
@@ -147,6 +148,34 @@ describe("markings and GPS", () => {
       end_image: "rgb-2.jpg",
       translated: true,
     })
+  })
+
+  it("says how far GPS moved each carried-over plot and which moved more than half a plot", () => {
+    const other = [
+      sel({
+        start_image: "rgb-OLD-A.jpg",
+        start_lat: 38.50001, // ~1 m from rgb-1
+        start_lon: -121.7,
+        end_image: "rgb-2.jpg",
+      }),
+    ]
+    const out = translateMarkings(
+      other,
+      new Set(track.map((p) => p.image)),
+      track,
+    )
+    expect(out.selections[0].moved_m).toBeCloseTo(1.1, 0)
+    expect(out.offsetM).toBeCloseTo(1.1, 0)
+    // Plots 10 m long (half = 5 m): one moved 6 m, one 1 m.
+    const plot = (m: number) =>
+      sel({
+        start_lat: 38.5,
+        start_lon: -121.7,
+        end_lat: 38.50009,
+        end_lon: -121.7,
+        moved_m: m,
+      })
+    expect(bigMoves([plot(6), plot(1), plot(0.5)])).toEqual([0])
   })
 
   it("leaves a marker alone when nothing is within 50 m", () => {
