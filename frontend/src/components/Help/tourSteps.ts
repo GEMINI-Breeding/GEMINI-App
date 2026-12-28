@@ -41,7 +41,7 @@ export const TOUR_SECTIONS: Record<string, TourSection> = {
         id: "files-data-type",
         title: "1. Select a File Type",
         description:
-          "Always pick a data type first — Images, Amiga Logs, Orthomosaic, Reference Data, etc. The form fields and allowed file extensions update automatically based on your selection.",
+          "Always pick a data type first — Images, Amiga Logs, Orthomosaic, Field Measurements, etc. The form fields and allowed file extensions update automatically based on your selection.",
         selector: '[data-onboarding="files-data-type-selector"]',
         route: "/files",
       },
@@ -149,12 +149,12 @@ export const TOUR_SECTIONS: Record<string, TourSection> = {
         id: "run-steps",
         title: "The Processing Steps",
         description:
-          "One step at a time: the card shows the step to do next. Pick any step from the list at the top (each shows its status), or use the arrows beside the card. A step unlocks once what it needs is done (Initial Trait Extraction needs only the orthomosaic and plot boundaries, not the plot images); hover a locked arrow to see what is left. A run that starts from an uploaded orthomosaic skips the drone-image steps.",
+          "One step at a time: the card shows the step to do next. Pick any step from the list at the top (each shows its status), or use the arrows beside the card. A step unlocks once what it needs is done (Trait extraction needs only the orthomosaic and plot boundaries, not the plot images); hover a locked arrow to see what is left. A run that starts from an uploaded orthomosaic skips the drone-image steps.",
         selector: '[data-onboarding="run-steps"]',
       },
       {
         id: "run-image-review",
-        title: "Image Exclusion and GCPs",
+        title: "Review images and ground control points",
         description:
           "Optional first steps for raw drone images: leave out blurry or off-field images, and mark ground control points for more accurate positions.",
         selector: '[data-testid="step-row-image_review"]',
@@ -194,7 +194,7 @@ export const TOUR_SECTIONS: Record<string, TourSection> = {
       },
       {
         id: "run-inference",
-        title: "Inference",
+        title: "Models",
         description:
           "Runs a trained model on the plot images, for example to count or detect plant organs, and stores its results as traits too.",
         selector: '[data-testid="step-row-inference"]',
@@ -413,11 +413,11 @@ export const TOUR_SECTIONS: Record<string, TourSection> = {
 }
 
 TOUR_SECTIONS["/process/plot-boundary-prep"] = {
-  label: "Plot Boundary Prep",
+  label: "Plot boundaries",
   steps: [
     {
       id: "pbp-overview",
-      title: "Plot Boundary Prep",
+      title: "Plot boundaries",
       description:
         "Put one outline on the orthomosaic for every plot, then save them as a version. Plot images and traits are cut from the active version. The arrow beside the title goes back to the run.",
       selector: '[data-testid="boundary-title"]',
@@ -489,11 +489,11 @@ TOUR_SECTIONS["/process/plot-boundary-prep"] = {
 }
 
 TOUR_SECTIONS["/process/plot-marking"] = {
-  label: "Plot Marking",
+  label: "Plot marking",
   steps: [
     {
       id: "pm-intro",
-      title: "Plot Marking",
+      title: "Plot marking",
       description:
         "Each plot is a stretch of the rover's track between a start frame and an end frame. Mark them here (or let the app mark the whole track), check them, then save: stitching joins each plot's frames into one image.",
       selector: null,
@@ -598,7 +598,7 @@ TOUR_SECTIONS["/process/plot-marking"] = {
 }
 
 TOUR_SECTIONS["/process/gcp"] = {
-  label: "GCP Selection",
+  label: "Ground control points",
   steps: [
     {
       id: "gcp-intro",
@@ -659,7 +659,7 @@ TOUR_SECTIONS["/process/gcp"] = {
 }
 
 TOUR_SECTIONS["/process/image-review"] = {
-  label: "Image Exclusion",
+  label: "Review images",
   steps: [
     {
       id: "ir-map",
@@ -685,7 +685,7 @@ TOUR_SECTIONS["/process/image-review"] = {
 }
 
 TOUR_SECTIONS["/process/inference"] = {
-  label: "Inference",
+  label: "Models",
   steps: [
     {
       id: "inf-results",

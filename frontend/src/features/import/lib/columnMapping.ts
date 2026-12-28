@@ -137,25 +137,33 @@ export function isPristine(config: SheetMapping): boolean {
  * optional: when unmapped, records are saved with NULL plot fields and
  * won't join to plot polygons on the map.
  */
-export function isSheetConfigValid(config: SheetMapping): boolean {
-  if (config.skipped) return true
+/** What a sheet's mapping still lacks, in plain words; empty when it is complete. */
+export function sheetConfigProblems(config: SheetMapping): string[] {
+  if (config.skipped) return []
+  const out: string[] = []
   const enabledTraits = config.traitColumns.filter((tc) => tc.enabled)
-  if (enabledTraits.length === 0) return false
-  if (!enabledTraits.every((tc) => tc.traitName.trim() !== "")) return false
-  if (!config.metadataColumns.every((mc) => mc.label.trim() !== "")) {
-    return false
-  }
-  if (config.seasonMode === "fixed" && !config.seasonName.trim()) return false
-  if (config.seasonMode === "column" && !config.seasonColumn) return false
-  if (config.siteMode === "fixed" && !config.siteName.trim()) return false
-  if (config.siteMode === "column" && !config.siteColumn) return false
-  if (config.collectionDateMode === "fixed" && !config.collectionDate) {
-    return false
-  }
-  if (config.collectionDateMode === "column" && !config.collectionDateColumn) {
-    return false
-  }
-  return true
+  if (enabledTraits.length === 0) out.push("tick at least one trait column")
+  else if (!enabledTraits.every((tc) => tc.traitName.trim() !== ""))
+    out.push("name every ticked trait")
+  if (!config.metadataColumns.every((mc) => mc.label.trim() !== ""))
+    out.push("label every extra metadata column")
+  if (config.seasonMode === "fixed" && !config.seasonName.trim())
+    out.push("the season")
+  if (config.seasonMode === "column" && !config.seasonColumn)
+    out.push("the season column")
+  if (config.siteMode === "fixed" && !config.siteName.trim())
+    out.push("the site")
+  if (config.siteMode === "column" && !config.siteColumn)
+    out.push("the site column")
+  if (config.collectionDateMode === "fixed" && !config.collectionDate)
+    out.push("the measurement date")
+  if (config.collectionDateMode === "column" && !config.collectionDateColumn)
+    out.push("the date column")
+  return out
+}
+
+export function isSheetConfigValid(config: SheetMapping): boolean {
+  return sheetConfigProblems(config).length === 0
 }
 
 /** Set of column headers that are "in use" — picked for plot, germplasm,

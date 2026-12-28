@@ -72,7 +72,10 @@ export interface DetectionResult {
   detectedDates: string[]
   suggestedDataFormat: string
   suggestedSensorType: string | null
+  /** One of the app's platforms: Drone, Rover or Handheld. */
   suggestedPlatform: string | null
+  /** The device seen in the files (Amiga, DJI), which picks the extraction. */
+  suggestedDevice?: string | null
   suggestedExperimentName: string | null
   suggestedSiteName: string | null
   dataCategories: DataCategory[]
@@ -496,6 +499,11 @@ export async function detectFiles(
   const dates = new Set<string>()
   let hasDJI = false
   let hasAmiga = false
+  // The phone camera rig (iPhone with FLIR and depth; on a rover or a drone):
+  // rgb_jpg/, flir_jpg/, depth_tiff/ and a meta_json/ file per frame with
+  // its GPS, which Data sync reads in place of EXIF.
+  let hasPhoneRig = false
+  let rigOn: "Rover" | "Drone" | null = null
   let hasImages = false
   let hasGenomicExt = false
   let hasPlinkExt = false
@@ -518,6 +526,11 @@ export async function detectFiles(
 
     if (DJI_PATTERN.test(file.name)) hasDJI = true
     if (AMIGA_PATTERN.test(path)) hasAmiga = true
+    if (/(^|\/)(meta_json|rgb_jpg)\//i.test(path)) {
+      hasPhoneRig = true
+      if (/(^|\/)(rover|amiga[^/]*)\//i.test(path)) rigOn = "Rover"
+      else if (/(^|\/)drone\//i.test(path)) rigOn = rigOn ?? "Drone"
+    }
     if (IMAGE_EXTENSIONS.has(ext)) hasImages = true
     if (GENOMIC_EXTENSIONS.has(ext)) hasGenomicExt = true
     if (PLINK_EXTENSIONS.has(ext)) hasPlinkExt = true
@@ -689,11 +702,18 @@ export async function detectFiles(
 
   let suggestedSensorType: string | null = null
   let suggestedPlatform: string | null = null
+  const suggestedDevice: string | null = hasPhoneRig
+    ? "phone rig, GPS from meta_json"
+    : hasAmiga
+      ? "Amiga"
+      : hasDJI
+        ? "DJI"
+        : null
   let suggestedDataFormat: string
 
   if (hasThermal) {
     suggestedSensorType = "Thermal Camera"
-    suggestedPlatform = hasAmiga ? "Amiga Robot" : hasDJI ? "DJI Drone" : null
+    suggestedPlatform = hasAmiga ? "Rover" : hasDJI ? "Drone" : null
     // Format reflects what's actually on disk so downstream "data type"
     // chips render something meaningful. JPEG = FLIR One Pro–class, TIFF =
     // Boson-class raw.
@@ -706,11 +726,11 @@ export async function detectFiles(
         : "Thermal"
   } else if (hasDJI) {
     suggestedSensorType = "RGB Camera"
-    suggestedPlatform = "DJI Drone"
+    suggestedPlatform = "Drone"
     suggestedDataFormat = "JPEG"
   } else if (hasAmiga) {
     suggestedSensorType = "Multi-sensor"
-    suggestedPlatform = "Amiga Robot"
+    suggestedPlatform = "Rover"
     suggestedDataFormat = "Mixed"
   } else if (hasGenomic) {
     if (genomicShape?.format === "hapmap") suggestedDataFormat = "HapMap"
@@ -746,6 +766,9 @@ export async function detectFiles(
         null
       : null
 
+  // A phone rig's frames: the platform it rode on, from its folders.
+  if (hasPhoneRig && rigOn) suggestedPlatform = rigOn
+
   return {
     fileGroups,
     csvFiles: parsedCsvs,
@@ -755,6 +778,7 @@ export async function detectFiles(
     suggestedDataFormat,
     suggestedSensorType,
     suggestedPlatform,
+    suggestedDevice,
     suggestedExperimentName,
     suggestedSiteName,
     dataCategories: categories,

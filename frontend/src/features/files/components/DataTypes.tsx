@@ -30,6 +30,35 @@ export function DataTypes({ onChange, value }: DataTypesProps) {
     onChange?.(type)
   }
 
+  // Nothing picked yet: every type as a card with its hint, so the choice
+  // is visible without opening a menu.
+  if (!selectedFileType) {
+    return (
+      <div
+        className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2"
+        data-onboarding="files-data-type-selector"
+        data-testid="files-data-type-cards"
+      >
+        {fileTypes.map((type) => (
+          <button
+            key={type}
+            type="button"
+            data-testid={`files-type-card-${type}`}
+            onClick={() => handleSelect(type)}
+            className="hover:border-primary/60 hover:bg-primary/5 rounded-lg border p-3 text-left transition-colors"
+          >
+            <p className="text-sm font-medium">{type}</p>
+            {dataTypes[type]?.hint && (
+              <p className="text-muted-foreground mt-0.5 text-xs">
+                {dataTypes[type].hint}
+              </p>
+            )}
+          </button>
+        ))}
+      </div>
+    )
+  }
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -39,7 +68,7 @@ export function DataTypes({ onChange, value }: DataTypesProps) {
           data-testid="files-data-type-selector"
           className={`${dropdownWidth} justify-between`}
         >
-          {selectedFileType ?? "Select File Type"}
+          {selectedFileType}
           <ChevronDown className="ml-2 h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>

@@ -18,6 +18,7 @@ import {
   SENSOR_TYPES,
   sensorName,
 } from "@/features/files/lib/sensorKit"
+import { SeasonDates } from "./SeasonDates"
 
 function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10)
@@ -84,19 +85,18 @@ export function DataStructureForm({
   // The native <input type="date"> shows today's date in the picker even when
   // the underlying value is empty, so users think the field is set. Mirror
   // that into form state on first render so validation accepts it.
+  const dateOptional = Boolean(config?.optionalFields?.includes("date"))
+  // A "Whole season" choice left from another data type doesn't carry over
+  // to one that needs a date.
+  const wholeSeason = values.date_mode === "none"
   useEffect(() => {
-    if (hasDateField && values.date === undefined) {
+    if (!hasDateField || dateOptional) return
+    if (wholeSeason) onValueChange("date_mode", "")
+    if (!values.date && (wholeSeason || values.date === undefined))
       onValueChange("date", todayIsoDate())
-    }
-  }, [hasDateField, values.date, onValueChange])
+  }, [hasDateField, dateOptional, wholeSeason, values.date, onValueChange])
 
-  if (!fileType) {
-    return (
-      <div className="border-border bg-card rounded-lg border p-6">
-        <p className="text-muted-foreground">Please select a file type.</p>
-      </div>
-    )
-  }
+  if (!fileType) return null
 
   const experimentChoice: EntityChoice = scope.experiment ?? { kind: "none" }
   const experimentChosen =
@@ -121,29 +121,46 @@ export function DataStructureForm({
             return (
               <div key={field} className="space-y-1.5">
                 <Label htmlFor="date">
-                  Date<span className="ml-0.5 text-destructive">*</span>
+                  Date
+                  {!dateOptional && (
+                    <span className="ml-0.5 text-destructive">*</span>
+                  )}
                 </Label>
                 <div
                   className="inline-flex rounded-md border bg-muted p-0.5 text-xs"
                   data-testid="upload-date-mode"
                 >
-                  {(
-                    [
-                      ["files", "From the files"],
-                      ["", "One date"],
-                    ] as const
+                  {(dateOptional
+                    ? ([
+                        ["none", "Whole season (no date)"],
+                        ["", "One date"],
+                      ] as const)
+                    : ([
+                        ["files", "From the files"],
+                        ["", "One date"],
+                      ] as const)
                   ).map(([mode, text]) => (
                     <button
                       key={mode || "one"}
                       type="button"
-                      onClick={() => onValueChange("date_mode", mode)}
+                      data-testid={`upload-date-mode-${mode || "one"}`}
+                      onClick={() => {
+                        onValueChange("date_mode", mode)
+                        if (mode === "none") onValueChange("date", "")
+                      }}
                       className={`rounded px-2.5 py-1 ${(values.date_mode ?? "") === mode ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
                     >
                       {text}
                     </button>
                   ))}
                 </div>
-                {fromFiles ? (
+                {dateOptional && values.date_mode === "none" ? (
+                  <p className="text-muted-foreground text-xs">
+                    For values that hold for the whole season (days to
+                    flowering, yield): the sheet counts for the season it is
+                    uploaded to.
+                  </p>
+                ) : fromFiles ? (
                   <p className="text-muted-foreground text-xs">
                     Each file's date is read from its name (2023-06-15,
                     20230615, DJI_20230615…), else its folder's name, its photo
@@ -205,7 +222,7 @@ export function DataStructureForm({
           const disabled = requiresParent && !experimentChosen
           const opt = options[entity.scopeKey]
 
-          return (
+          const select = (
             <EntitySelectField
               matchExisting
               key={field}
@@ -232,6 +249,20 @@ export function DataStructureForm({
                       : undefined
               }
             />
+          )
+          if (field !== "season") return select
+          const exp = scope.experiment
+          const sea = scope.season
+          return (
+            <div key={field} className="space-y-1">
+              {select}
+              <SeasonDates
+                experimentId={exp?.kind === "existing" ? exp.id : null}
+                seasonId={sea?.kind === "existing" ? sea.id : null}
+                seasonName={sea?.kind === "new" ? sea.name : undefined}
+                date={values.date_mode === "files" ? undefined : values.date}
+              />
+            </div>
           )
         })}
 
@@ -266,8 +297,8 @@ export function DataStructureForm({
                   }}
                 />
                 <Label htmlFor="diurnal" className="font-normal">
-                  Diurnal data: this field was covered more than once on this
-                  date
+                  More than one pass: this field was covered more than once on
+                  this date
                 </Label>
               </div>
               {diurnal && (

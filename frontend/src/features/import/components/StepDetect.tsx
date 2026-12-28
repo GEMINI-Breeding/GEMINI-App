@@ -171,6 +171,9 @@ export function StepDetect({ onNext }: StepDetectProps) {
                         Suggested platform:{" "}
                         <span className="text-foreground font-medium">
                           {detection.suggestedPlatform}
+                          {detection.suggestedDevice
+                            ? ` (${detection.suggestedDevice})`
+                            : ""}
                         </span>
                       </p>
                     )}

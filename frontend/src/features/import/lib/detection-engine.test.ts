@@ -336,3 +336,23 @@ describe("formatFileSize", () => {
     expect(formatFileSize(2_147_483_648)).toMatch(/^2\.00 GB$/)
   })
 })
+
+describe("phone camera rig", () => {
+  it("names the rig and the platform it rode on", async () => {
+    const base = "2025-07-31/Rover/iPhone/2025_07_31"
+    const result = await detectFiles([
+      makeFile(
+        "x",
+        "250731_IMG_00169.jpg",
+        `${base}/rgb_jpg/250731_IMG_00169.jpg`,
+      ),
+      makeFile(
+        "{}",
+        "250731_IMG_00169.json",
+        `${base}/meta_json/250731_IMG_00169.json`,
+      ),
+    ])
+    expect(result.suggestedPlatform).toBe("Rover")
+    expect(result.suggestedDevice).toMatch(/phone rig/)
+  })
+})

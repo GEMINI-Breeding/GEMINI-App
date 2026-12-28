@@ -26,7 +26,10 @@ describe("platforms and sensors", () => {
   })
   it("knows the platforms and which makers build drones", () => {
     expect(platformOf("drone")).toBe("Drone")
-    expect(platformOf("Amiga")).toBeNull()
+    // Older folder and device names are read as their platform.
+    expect(platformOf("Amiga")).toBe("Rover")
+    expect(platformOf("Monopod")).toBe("Handheld")
+    expect(platformOf("Tractor")).toBeNull()
     expect(platformFromMaker("DJI")).toBe("Drone")
     expect(platformFromMaker("Canon")).toBeNull()
   })

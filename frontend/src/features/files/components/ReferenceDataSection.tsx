@@ -19,6 +19,11 @@ import { useReferenceDatasets } from "@/features/analyze/hooks/useScopeReference
 import useCustomToast from "@/hooks/useCustomToast"
 import { downloadViaBrowser } from "../lib/download"
 import { dayOf } from "../lib/experimentContents"
+import {
+  analyzedColumns,
+  copyReferenceToTraits,
+  fullyAnalyzed,
+} from "../lib/referenceUses"
 
 /** MinIO object holding the original upload, if the backend kept one. */
 export function originalObject(d: ReferenceDatasetOutput): string | null {
@@ -83,6 +88,26 @@ export function ReferenceDataSection() {
     })
   }
 
+  const [copying, setCopying] = useState<string | null>(null)
+  const onAlsoAnalyze = async (d: ReferenceDatasetOutput) => {
+    const id = idAsString(d.id)
+    setCopying(id)
+    try {
+      const got = await copyReferenceToTraits(d)
+      showSuccessToast(
+        `"${d.name}": ${got.records} values saved as ${got.traits} trait${got.traits === 1 ? "" : "s"}${got.skipped ? ` (${got.skipped} on plots not in the experiment left out)` : ""}. They now appear in Explore, heritability, Compare plantings and GWAS.`,
+      )
+      queryClient.invalidateQueries({ queryKey: ["multivariate-catalog"] })
+      queryClient.invalidateQueries({ queryKey: ["reference-data"] })
+    } catch (err) {
+      showErrorToastWithCopy(
+        err instanceof Error ? err.message : "Could not copy the sheet",
+      )
+    } finally {
+      setCopying(null)
+    }
+  }
+
   const onDownload = async (objectName: string) => {
     try {
       await downloadViaBrowser(objectName)
@@ -98,8 +123,10 @@ export function ReferenceDataSection() {
       <div>
         <h2 className="text-lg font-semibold">Reference data</h2>
         <p className="text-muted-foreground text-sm">
-          Hand measurements uploaded as Reference Data. They appear as extra
-          columns in Analyze → Table for the matching experiment and site.
+          Field measurements kept to check image traits against: Field data
+          columns in Analyze → Table, curve overlays, Field check and Calibrate.
+          "Check only" sheets stay out of analyses; "Also analyze" copies one
+          into traits.
         </p>
       </div>
       {all.length > 0 && (
@@ -124,7 +151,7 @@ export function ReferenceDataSection() {
         >
           {q
             ? "No reference datasets match."
-            : "No reference data yet. Upload it from Files → Upload → Reference Data."}
+            : "No reference data yet. Upload it from Files → Upload → Field Measurements."}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-md border">
@@ -139,6 +166,7 @@ export function ReferenceDataSection() {
                   "Date",
                   "Plots",
                   "Traits",
+                  "Use",
                   "",
                 ].map((h) => (
                   <th key={h} className="px-3 py-2 text-left font-medium">
@@ -171,6 +199,36 @@ export function ReferenceDataSection() {
                     </td>
                     <td className="px-3 py-2 text-xs">
                       {(d.trait_columns ?? []).join(", ") || "—"}
+                    </td>
+                    <td
+                      className="whitespace-nowrap px-3 py-2 text-xs"
+                      data-testid={`reference-data-use-${d.name}`}
+                    >
+                      {fullyAnalyzed(d) ? (
+                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-800">
+                          analyzed + check
+                        </span>
+                      ) : (
+                        <span className="flex items-center gap-2">
+                          <span className="rounded-full border px-2 py-0.5">
+                            {analyzedColumns(d).length
+                              ? `check · ${analyzedColumns(d).length} analyzed`
+                              : "check only"}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="link"
+                            className="h-auto p-0 text-xs"
+                            disabled={copying !== null}
+                            onClick={() => onAlsoAnalyze(d)}
+                            data-testid={`reference-data-also-analyze-${d.name}`}
+                          >
+                            {copying === idAsString(d.id)
+                              ? "Copying…"
+                              : "Also analyze"}
+                          </Button>
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       <div className="flex justify-end gap-1">

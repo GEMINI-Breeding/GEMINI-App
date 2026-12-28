@@ -97,6 +97,10 @@ export interface TraitColumn {
   /** A 0 in this column means "not measured" (combine moisture / test
    *  weight): those cells are skipped instead of saved as 0. */
   zeroIsMissing?: boolean
+  /** Field Measurements: analyze, check image traits against, or both.
+   *  Absent = both when the sheet has a plot column, else analyze
+   *  (see lib/columnUse). */
+  use?: "both" | "analyze" | "check"
 }
 
 export interface MetadataColumn {
