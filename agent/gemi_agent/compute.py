@@ -467,9 +467,22 @@ def _run(name: str, action: str, fn, background: bool) -> dict:
         return _last[name]
 
     if background:
-        threading.Thread(target=work, daemon=True).start()
+        t = threading.Thread(target=work, daemon=True)
+        _threads.append(t)
+        t.start()
         return {"name": name, "action": action, "started": True}
     return work()
+
+
+_threads: list = []
+
+
+def finish_background(timeout: float = 900.0) -> None:
+    """A one-off command (python -m gemi_agent <tool>) exits when the tool returns, which would
+    kill a worker start still running in the background: wait for those first."""
+    end = time.time() + timeout
+    for t in list(_threads):
+        t.join(max(0.0, end - time.time()))
 
 
 def start(name: str, where: Optional[str] = None, background: bool = True) -> dict:
@@ -552,9 +565,13 @@ def ensure_worker(job_type: str) -> Optional[dict]:
             if note["state"] != "running":
                 note["meaning"] = "the job waits until this worker is running; no action needed"
         elif prefs()["auto_start"]:
-            out = start(name, background=False)
-            note = {"worker": name, "state": "started for this job" if out["ok"] else "could not be started",
-                    "detail": out["message"]}
+            # In the background: submitting a worker is a trip to the cluster that can take
+            # minutes when its login node is slow, and the job is already in the queue, so the
+            # tool that submitted it must not wait for that (a run_inference call once sat
+            # 14 minutes here). The core also starts workers for waiting jobs by itself.
+            start(name, background=True)
+            note = {"worker": name, "state": "being started for this job",
+                    "meaning": "the job waits until this worker is running; no action needed"}
         else:
             note = {"worker": name, "state": row["state"],
                     "do": f'the job stays PENDING until you call start_process {{"name": "{name}"}}'}

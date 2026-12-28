@@ -560,7 +560,7 @@ def _marking_outputs(scope: dict, params: dict) -> dict:
     """What the Plot Marking step records when a person saves: where the
     markings are and which version is current."""
     directory = "Processed/" + "/".join(str(scope[k]) for k in ("year", "experiment", "location", "population")) \
-                + "/PlotMarkings"
+                + f"/PlotMarkings/{scope.get('date')}/{scope.get('platform')}"
     out: dict = {"directory": directory, "plots": len(params.get("plots") or [])}
     try:
         versions = client().versions(directory)
@@ -974,7 +974,7 @@ def register_models(args: dict) -> dict:
                           or m.get("roboflow_model_id") or m.get("weights_path") or m.get("source"),
                           "source": m.get("source")})
     return {"result": {"added": added, "note": "each model a run's inference jobs used is now in that run's "
-                                               "pipeline list (Inference tool), so it can be run again by hand"}}
+                                               "pipeline list (Models step), so it can be run again by hand"}}
 
 
 _app(regroup_runs, "Move runs out of the old 'Agent runs' workspace into their experiment's workspace on the "

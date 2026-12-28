@@ -38,12 +38,22 @@ its rows to plots by plot identity.
 
 Uploading needs choosing which column is which, so it is done on screen:
 
-1. Files → Upload → data type **Reference Data**.
-2. Pick experiment, site, population and the date the measurements were taken.
-3. Drop the file (CSV, TSV or Excel). Choose the sheet and header row if asked.
-4. Map columns: plot id (required), then row, column, accession/genotype;
-   everything else numeric becomes a trait. Mark columns to ignore.
-5. Upload. A match report shows how many rows matched existing plots.
+1. Files → Upload → data type **Field Measurements** (it replaced the
+   separate Trait Data and Reference Data types).
+2. Pick the experiment, then drop the file (CSV, TSV or Excel).
+3. Map columns: plot number, accession/genotype, the measured columns; then
+   when they were measured (one date, dates from a column, or whole season),
+   season, site and population.
+4. **How should each column be used?** per column: **Both** (default with a
+   plot column), **Analyze** (a trait: Explore, heritability, Compare
+   plantings, GWAS) or **Check only** (a reference sheet for Field check,
+   Calibrate, Table's Field data and curve overlays; kept out of analyses).
+   Without a plot column only Analyze is possible.
+5. Upload. Checked columns are saved as one reference sheet per date, with a
+   match report of how many plots matched.
+
+A sheet uploaded earlier as Reference Data can be copied into traits from
+Files → Manage → Reference data → **Also analyze**.
 
 ## Getting the file right (most problems are here)
 

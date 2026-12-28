@@ -24,7 +24,7 @@ from .tools import TOOLS, _tool
 
 STEPS = ("quick_ortho", "plot_images", "trait_extraction", "inference")
 STEP_TITLE = {"quick_ortho": "Quick orthomosaic", "plot_images": "Plot images",
-              "trait_extraction": "Trait extraction", "inference": "Inference"}
+              "trait_extraction": "Trait extraction", "inference": "Models"}
 CLAIM_S = 600
 KEEP_S = 7 * 86400
 QUICK = "Quick (boundaries + raw frames)"

@@ -638,7 +638,7 @@ def season_curve(args: dict) -> dict:
                          f"{_r(worst['field_mean'])}, curve {_r(worst['curve_mean'])}, {worst['plots']} plots).")
     if res.get("saved"):
         out["saved_traits"] = res["saved"]["traits"]
-        sentence += f" Saved {len(res['saved']['traits'])} season traits (one value per plot)."
+        sentence += f" Saved {len(res['saved']['traits'])} curve traits (one value per plot)."
     if args.get("compare_heritability"):
         h = client().post_json("/api/season_curves/heritability", {**body, "trait_name": trait})
         fs = h["flights_summary"]
@@ -661,7 +661,7 @@ def season_curve(args: dict) -> dict:
 _tool(season_curve, "Turn a trait measured on many flights (flower count, pod count, canopy cover, height) into a few "
       "numbers per plot for the season: optionally smooth each plot's points, fit a curve (logistic, Gompertz, Weibull, "
       "single peak, beta, double logistic…), and read peak, onset, fastest rise and area from it. With save, the "
-      "parameters and readouts become season traits (one value per plot) for heritability, correlation and GWAS. With "
+      "parameters and readouts become curve traits (one value per plot) for heritability, correlation and GWAS. With "
       "compare_heritability, H² on each flight is set beside H² of the saved curve traits.",
       {"experiment": {**_str, "description": "words naming the experiment"},
        "trait": {**_str, "description": "the trait, in words (\"pod count\")"},

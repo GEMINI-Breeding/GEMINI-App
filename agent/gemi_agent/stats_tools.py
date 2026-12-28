@@ -235,8 +235,38 @@ def _write_trait(scope: dict, trait: str, units: str, values: dict, label: str) 
     c = client()
     keys = ("year", "experiment", "location", "population", "date", "platform", "sensor")
     directory = "Processed/" + "/".join(str(scope[k]) for k in keys) + "/"
-    feats = ((c.load_version(directory).get("state_snapshot") or {}).get("boundaries") or {}).get("features") or []
+    try:
+        feats = ((c.load_version(directory).get("state_snapshot") or {}).get("boundaries") or {}).get("features") or []
+    except Exception:
+        feats = []
     by_plot = {str(f["properties"].get("plot")): f["properties"] for f in feats}
+    if not by_plot:
+        # A rover run's raw-frame plots have no boundaries of their own: the
+        # season's plots (from its field design or an earlier date) place them.
+        try:
+            from urllib.parse import urlencode
+
+            plots = c.get_json("/api/plots?" + urlencode({"experiment_name": scope["experiment"],
+                                                           "season_name": scope["year"],
+                                                           "site_name": scope["location"]})) or []
+        except Exception:
+            plots = []
+        pop = str(scope.get("population") or "")
+
+        def pop_of(q: dict) -> str:
+            nested = q.get("population") if isinstance(q.get("population"), dict) else {}
+            return str(q.get("population_name") or nested.get("population_name")
+                       or (q.get("plot_info") or {}).get("population") or "")
+
+        # Two populations at one site can share plot numbers: keep this population's plots
+        # (and plots that say no population), never another's.
+        for q in plots:
+            if q.get("plot_number") is None:
+                continue
+            if pop and pop_of(q) and pop_of(q) != pop:
+                continue
+            by_plot[str(q["plot_number"])] = {"plot": q["plot_number"], "row": q.get("plot_row_number") or 0,
+                                              "col": q.get("plot_column_number") or 0, "accession": None}
     records = []
     for plot, value in values.items():
         p = by_plot.get(str(plot))
@@ -245,7 +275,8 @@ def _write_trait(scope: dict, trait: str, units: str, values: dict, label: str) 
         acc = p.get("accession")
         records.append({"plot_number": int(p["plot"]), "plot_row_number": int(p["row"]),
                         "plot_column_number": int(p["col"]), "trait_value": float(value),
-                        "accession_name": None, "record_info": {"source": "agent", "accession_label": acc},
+                        "accession_name": None, "record_info": {"source": "agent", "accession_label": acc,
+                                        "platform": scope.get("platform")},
                         "timestamp": _time.strftime("%Y-%m-%dT%H:%M:%S")})
     if not records:
         raise ValueError("none of the plots matched the scope's active plot boundaries")
@@ -345,6 +376,8 @@ def vegetation_fraction(args: dict) -> dict:
     with ThreadPoolExecutor(8) as pool:
         values = dict(v for v in pool.map(one, names) if v)
     vals = list(values.values())
+    if not vals:
+        raise ValueError(f"no plot images (plot_<n>….png) in {prefix}: make the plot images first")
     out: dict[str, Any] = {"plots": len(vals), "mean": round(statistics.mean(vals), 3), "min": min(vals),
                            "max": max(vals), "lowest": sorted(values.items(), key=lambda kv: kv[1])[:5],
                            "highest": sorted(values.items(), key=lambda kv: -kv[1])[:5]}
