@@ -135,3 +135,19 @@ def test_first_tool_routing():
     assert first_tool("Run a GWAS of plant height")[0] == "gwas"
     assert first_tool("delete the hand counts") is None
     assert first_tool("What is running right now?") is None
+
+
+def test_browse_suggests_the_run_folder_for_a_guessed_prefix(monkeypatch):
+    from gemi_agent import app_tools
+
+    class Page:
+        def list_page(self, prefix, limit, offset):
+            return {"total_count": 0, "files": []}
+
+    scope = {"year": "2026", "experiment": "DEMO", "location": "Davis", "population": "Sorghum",
+             "date": "2026-08-21", "platform": "Drone", "sensor": "RGB"}
+    monkeypatch.setattr(app_tools, "client", lambda: Page())
+    monkeypatch.setattr(app_tools, "process_tab", lambda fn: [{"scope": scope}])
+    out = app_tools.browse({"prefix": "Processed/DEMO/Davis/2026-08-21/Drone/RGB/"})["result"]
+    assert out["did_you_mean"] == ["Processed/2026/DEMO/Davis/Sorghum/2026-08-21/Drone/RGB/"]
+    assert app_tools.browse({"prefix": "Processed/DEMO/Riverside/"})["result"].get("did_you_mean") is None

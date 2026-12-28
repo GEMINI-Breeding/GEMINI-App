@@ -128,6 +128,29 @@ def datasets(args: dict) -> dict:
     return {"result": {"experiment_id": exp["id"], "datasets": out}}
 
 
+def _run_prefixes_like(prefix: str) -> list[str]:
+    """Run folders whose scope holds every word of a guessed prefix (in any order), e.g.
+    'Processed/DEMO/Davis/2026-08-21/Drone/RGB' -> 'Processed/2026/DEMO/Davis/Sorghum/2026-08-21/Drone/RGB/'."""
+    parts = [p.lower() for p in prefix.strip("/").split("/") if p]
+    root = parts[0].capitalize() if parts and parts[0] in ("raw", "processed") else "Processed"
+    words = [p for p in parts if p not in ("raw", "processed")]
+    if not words:
+        return []
+    try:
+        runs = process_tab(lambda pr: pr.list())
+    except Exception:
+        return []
+    out: list[str] = []
+    for r in runs or []:
+        scope = r.get("scope") or {}
+        vals = [str(scope.get(k) or "") for k in SCOPE_KEYS]
+        if all(vals) and all(w in (v.lower() for v in vals) for w in words):
+            p = root + "/" + "/".join(vals) + "/"
+            if p not in out and p.rstrip("/") != prefix.strip("/"):
+                out.append(p)
+    return out[:3]
+
+
 def browse(args: dict) -> dict:
     """Objects under a storage prefix (one page; the listing is recursive)."""
     limit = int(args.get("limit") or 50)
@@ -146,6 +169,10 @@ def browse(args: dict) -> dict:
         else:
             out["note"] = ("nothing under this prefix. Do not guess prefixes: process_runs lists the runs, and the "
                            "pipeline tools find a run's data from `run` words (site and date).")
+            near = _run_prefixes_like(prefix)
+            if near:
+                out["did_you_mean"] = near
+                out["note"] = "nothing under this prefix, but a run's folder matches its words: browse " + near[0]
     found = next((n for n in names if "/predictions/" in n and n.endswith(".json")), None)
     if found:
         out["next"] = f"to see what a predictions file holds: inference_stats with predictions_path {found}"
