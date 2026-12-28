@@ -99,8 +99,8 @@ export function StudiesDashboard() {
           <h1 className="text-2xl font-bold tracking-tight">Genotyping</h1>
           <p className="text-muted-foreground">
             Marker data for your lines and genome-wide association (GWAS) of
-            measured traits against it; how heritable the traits are, and how
-            each genotype grew through the season.
+            measured traits against it. Heritability and season curves are in
+            Analyze.
           </p>
         </div>
         {view === "studies" && (

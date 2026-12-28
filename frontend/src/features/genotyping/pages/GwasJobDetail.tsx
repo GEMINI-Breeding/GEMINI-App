@@ -146,50 +146,6 @@ export function GwasJobDetail({ studyId, jobId }: GwasJobDetailProps) {
               <XCircle className="mr-2 h-4 w-4" /> Cancel
             </Button>
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="gwas-delete"
-            disabled={deleteJob.isPending}
-            onClick={async () => {
-              const label = traitLabel ?? `Job ${jobId.slice(0, 8)}…`
-              const ok = await confirm({
-                title: "Delete GWAS run?",
-                description: canCancel
-                  ? `This will cancel the in-progress run for "${label}" and permanently delete its job record + all MinIO artifacts (Manhattan, QQ, kinship, sumstats, etc). This cannot be undone.`
-                  : `This permanently deletes the run for "${label}" and all its MinIO artifacts. This cannot be undone.`,
-                confirmLabel: canCancel ? "Cancel and delete" : "Delete",
-                variant: "destructive",
-                action: async () => {
-                  if (canCancel) {
-                    try {
-                      await cancel.mutateAsync(jobId)
-                    } catch {
-                      // Worker may have raced ahead to terminal between
-                      // the click and the cancel call; fall through.
-                    }
-                  }
-                  await deleteJob.mutateAsync(jobId)
-                },
-              })
-              if (ok) {
-                showSuccessToast("GWAS run deleted")
-                // Back to the study's GWAS tab — the row's already
-                // gone from Recent Runs via the invalidate.
-                navigate({
-                  to: "/genotyping/$studyId",
-                  params: { studyId },
-                  search: {},
-                })
-              } else if (deleteJob.error) {
-                showErrorToast(
-                  deleteJob.error.message ?? "Failed to delete GWAS run",
-                )
-              }
-            }}
-          >
-            <Trash2 className="mr-2 h-4 w-4" /> Delete
-          </Button>
         </div>
       </div>
 
@@ -204,7 +160,6 @@ export function GwasJobDetail({ studyId, jobId }: GwasJobDetailProps) {
               {runEnvironment(job, scopeNames.data)} ·{" "}
               {result?.study_name ?? "GWAS"}
             </p>
-            <p className="text-muted-foreground/70 text-xs">Job {jobId}</p>
           </div>
 
           {/* Status + progress */}
@@ -277,9 +232,12 @@ export function GwasJobDetail({ studyId, jobId }: GwasJobDetailProps) {
                 <h3 className="text-muted-foreground mb-3 text-sm font-semibold uppercase tracking-wider">
                   Summary
                 </h3>
+                <p className="mb-3 text-sm" data-testid="gwas-plain-summary">
+                  {gwasSentence(result)}
+                </p>
                 <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
-                  <Stat label="Model" value={result.model ?? "—"} />
-                  <Stat label="Test" value={result.lmm_test ?? "—"} />
+                  <Stat label="Model" value={modelName(result.model)} />
+                  <Stat label="Test" value={testName(result.lmm_test)} />
                   <Stat
                     label="Variants (in → QC)"
                     value={`${result.n_variants_input ?? "?"} → ${result.n_variants_passed_qc ?? "?"}`}
@@ -294,24 +252,68 @@ export function GwasJobDetail({ studyId, jobId }: GwasJobDetailProps) {
                   />
                   <Stat
                     label="Genomic inflation λ"
-                    value={result.genomic_inflation_lambda?.toFixed(3) ?? "—"}
+                    value={
+                      result.genomic_inflation_lambda != null
+                        ? `${result.genomic_inflation_lambda.toFixed(2)} · ${lambdaWord(result.genomic_inflation_lambda)}`
+                        : "—"
+                    }
                   />
                   {result.n_bonferroni_sig != null && (
                     <Stat
-                      label={`Pass Bonferroni${result.bonferroni_threshold ? ` (p<${result.bonferroni_threshold.toExponential(2)})` : ""}`}
+                      label={`Strict (Bonferroni${result.bonferroni_threshold ? `, p<${result.bonferroni_threshold.toExponential(2)}` : ""})`}
                       value={String(result.n_bonferroni_sig)}
                     />
                   )}
                   <Stat
-                    label="Genome-wide hits (p<5e-8)"
+                    label="Genome-wide (p < 5e-8)"
                     value={String(result.n_genome_wide_sig ?? 0)}
                   />
                   <Stat
-                    label="Suggestive (p<1e-5)"
+                    label="Suggestive (p < 1e-5)"
                     value={String(result.n_suggestive ?? 0)}
                   />
                 </div>
               </section>
+
+              {result.top_hits && result.top_hits.length > 0 && (
+                <section className="rounded-md border p-4">
+                  <h3 className="text-muted-foreground mb-3 text-sm font-semibold uppercase tracking-wider">
+                    Strongest markers
+                  </h3>
+                  <div className="overflow-x-auto">
+                    <Table data-testid="gwas-top-hits-table">
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Variant</TableHead>
+                          <TableHead>Chr</TableHead>
+                          <TableHead>Pos</TableHead>
+                          <TableHead>p ({result.p_column ?? "wald"})</TableHead>
+                          <TableHead>β</TableHead>
+                          <TableHead>SE</TableHead>
+                          <TableHead>AF</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {result.top_hits.map((hit) => (
+                          <TableRow key={hit.rs}>
+                            <TableCell className="font-mono">
+                              {hit.rs}
+                            </TableCell>
+                            <TableCell>{hit.chr ?? "—"}</TableCell>
+                            <TableCell>{hit.pos ?? "—"}</TableCell>
+                            <TableCell className="font-mono">
+                              {hit.p.toExponential(2)}
+                            </TableCell>
+                            <TableCell>{hit.beta?.toFixed(3) ?? "—"}</TableCell>
+                            <TableCell>{hit.se?.toFixed(3) ?? "—"}</TableCell>
+                            <TableCell>{hit.af?.toFixed(3) ?? "—"}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </section>
+              )}
 
               {(manhattanSrc || qqSrc) && (
                 <section className="rounded-md border p-4">
@@ -437,46 +439,6 @@ export function GwasJobDetail({ studyId, jobId }: GwasJobDetailProps) {
                 </section>
               )}
 
-              {result.top_hits && result.top_hits.length > 0 && (
-                <section className="rounded-md border p-4">
-                  <h3 className="text-muted-foreground mb-3 text-sm font-semibold uppercase tracking-wider">
-                    Top hits
-                  </h3>
-                  <div className="overflow-x-auto">
-                    <Table data-testid="gwas-top-hits-table">
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Variant</TableHead>
-                          <TableHead>Chr</TableHead>
-                          <TableHead>Pos</TableHead>
-                          <TableHead>p ({result.p_column ?? "wald"})</TableHead>
-                          <TableHead>β</TableHead>
-                          <TableHead>SE</TableHead>
-                          <TableHead>AF</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {result.top_hits.map((hit) => (
-                          <TableRow key={hit.rs}>
-                            <TableCell className="font-mono">
-                              {hit.rs}
-                            </TableCell>
-                            <TableCell>{hit.chr ?? "—"}</TableCell>
-                            <TableCell>{hit.pos ?? "—"}</TableCell>
-                            <TableCell className="font-mono">
-                              {hit.p.toExponential(2)}
-                            </TableCell>
-                            <TableCell>{hit.beta?.toFixed(3) ?? "—"}</TableCell>
-                            <TableCell>{hit.se?.toFixed(3) ?? "—"}</TableCell>
-                            <TableCell>{hit.af?.toFixed(3) ?? "—"}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </section>
-              )}
-
               {result.artifacts && (
                 <section
                   className="rounded-md border p-4"
@@ -514,15 +476,63 @@ export function GwasJobDetail({ studyId, jobId }: GwasJobDetailProps) {
             </>
           )}
 
+          <div className="flex justify-end">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-destructive"
+              data-testid="gwas-delete"
+              disabled={deleteJob.isPending}
+              onClick={async () => {
+                const label = traitLabel ?? `Job ${jobId.slice(0, 8)}…`
+                const ok = await confirm({
+                  title: "Delete GWAS run?",
+                  description: canCancel
+                    ? `This will cancel the in-progress run for "${label}" and permanently delete its job record + all MinIO artifacts (Manhattan, QQ, kinship, sumstats, etc). This cannot be undone.`
+                    : `This permanently deletes the run for "${label}" and all its MinIO artifacts. This cannot be undone.`,
+                  confirmLabel: canCancel ? "Cancel and delete" : "Delete",
+                  variant: "destructive",
+                  action: async () => {
+                    if (canCancel) {
+                      try {
+                        await cancel.mutateAsync(jobId)
+                      } catch {
+                        // Worker may have raced ahead to terminal between
+                        // the click and the cancel call; fall through.
+                      }
+                    }
+                    await deleteJob.mutateAsync(jobId)
+                  },
+                })
+                if (ok) {
+                  showSuccessToast("GWAS run deleted")
+                  // Back to the study's GWAS tab — the row's already
+                  // gone from Recent Runs via the invalidate.
+                  navigate({
+                    to: "/genotyping/$studyId",
+                    params: { studyId },
+                    search: {},
+                  })
+                } else if (deleteJob.error) {
+                  showErrorToast(
+                    deleteJob.error.message ?? "Failed to delete GWAS run",
+                  )
+                }
+              }}
+            >
+              <Trash2 className="mr-2 h-4 w-4" /> Delete this run
+            </Button>
+          </div>
+
           {job.parameters && (
-            <section className="rounded-md border p-4">
-              <h3 className="text-muted-foreground mb-2 text-sm font-semibold uppercase tracking-wider">
+            <details className="rounded-md border p-4">
+              <summary className="text-muted-foreground cursor-pointer text-sm">
                 Parameters
-              </h3>
-              <pre className="whitespace-pre-wrap font-mono text-xs">
+              </summary>
+              <pre className="mt-2 whitespace-pre-wrap font-mono text-xs">
                 {JSON.stringify(job.parameters, null, 2)}
               </pre>
-            </section>
+            </details>
           )}
         </div>
       </div>
@@ -537,4 +547,58 @@ function Stat({ label, value }: { label: string; value: string }) {
       <p className="font-medium">{value}</p>
     </div>
   )
+}
+
+function modelName(m: string | null | undefined): string {
+  if (!m) return "—"
+  return (
+    {
+      lmm: "Linear mixed model",
+      mvlmm: "Multi-trait LMM",
+      bslmm: "Bayesian sparse LMM",
+    }[m.toLowerCase()] ?? m
+  )
+}
+
+function testName(t: string | null | undefined): string {
+  if (!t) return "—"
+  return (
+    { wald: "Wald", lrt: "Likelihood ratio", score: "Score", all: "All three" }[
+      t.toLowerCase()
+    ] ?? t
+  )
+}
+
+/** λ read in words: near 1 the p-values are trustworthy. */
+export function lambdaWord(l: number): string {
+  if (l < 0.9) return "deflated (too few small p-values)"
+  if (l > 1.1) return "inflated (structure may be left)"
+  return "well calibrated"
+}
+
+export function gwasSentence(r: {
+  n_bonferroni_sig?: number | null
+  n_suggestive?: number | null
+  bonferroni_threshold?: number | null
+  n_samples_passed_qc?: number | null
+}): string {
+  const strict = r.n_bonferroni_sig ?? 0
+  const sugg = r.n_suggestive ?? 0
+  const thr = r.bonferroni_threshold
+    ? ` (p < ${r.bonferroni_threshold.toExponential(1)})`
+    : ""
+  const head =
+    strict > 0
+      ? `${strict} marker${strict === 1 ? "" : "s"} pass${strict === 1 ? "es" : ""} the strict threshold${thr}`
+      : `No marker passes the strict threshold${thr}`
+  const tail =
+    sugg > strict
+      ? `; ${sugg} reach the suggestive level (p < 1e-5), worth a look but not proof.`
+      : "."
+  const lines = r.n_samples_passed_qc
+  const few =
+    lines != null && lines < 100
+      ? ` With ${lines} lines, only large effects can be found.`
+      : ""
+  return head + tail + few
 }

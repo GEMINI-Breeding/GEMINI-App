@@ -151,6 +151,7 @@ describe("GwasSubmitForm", () => {
     await pickExperimentAndDataset(user)
     await user.click(await screen.findByTestId("gwas-trait-checkbox-yield"))
     await user.click(await screen.findByTestId("gwas-trait-checkbox-height"))
+    await user.click(screen.getByTestId("gwas-advanced-toggle"))
     await user.selectOptions(screen.getByTestId("gwas-model-select"), "mvlmm")
 
     expect(
