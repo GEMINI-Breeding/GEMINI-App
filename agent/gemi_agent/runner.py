@@ -50,14 +50,14 @@ DEFAULTS = {"base_url": "http://127.0.0.1:8000/v1", "model": "gemma4", "api_key"
 
 HARNESS_PROFILES: dict[str, dict[str, Any]] = {
     "classic": {"route_skill": False, "follow_next": False, "nudge_budget": 1, "ask_lookup_nudge": False,
-                "complete_reply": False, "slot_hints": False},
+                "complete_reply": False, "slot_hints": False, "named_folder": False},
     # route_skill: hand the model the one stage guide that clearly fits the request before its first step.
     # follow_next: make a result's `next` calls that only wait or read (wait_jobs, inference_stats, ...).
     # nudge_budget: corrections per turn of the person. ask_lookup_nudge: catch "which experiment?"
     # asked instead of looking. complete_reply: add a result's tell_the_person and page links the reply left out.
     # slot_hints: state the experiment, site, population and date names recognised in the person's words.
     "guided": {"route_skill": True, "follow_next": True, "nudge_budget": 2, "ask_lookup_nudge": True,
-               "complete_reply": True, "slot_hints": True},
+               "complete_reply": True, "slot_hints": True, "named_folder": True},
 }
 # Calls the runner may make for the model when a result lists them under `next`: they only wait or read.
 AUTO_NEXT = {"wait_jobs", "wait_task", "inference_stats", "stitch_stats", "gwas_result", "job_detail"}
@@ -275,7 +275,7 @@ def native_tools(names: list[str]) -> list[dict]:
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 
 
-_GEMMA_CALL = re.compile(r"call:([A-Za-z_][A-Za-z0-9_]*)\s*[{(]")
+_GEMMA_CALL = re.compile(r"call:\s*([A-Za-z_][A-Za-z0-9_]*)\s*[{(]")
 _CALL_JSON = re.compile(r"call:\s*\{")
 _PY_LITERAL = re.compile(r"(?<=[:\[,\s])(None|True|False)(?=\s*[,}\]])")
 _BARE_KEY = re.compile(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:')
@@ -319,7 +319,7 @@ def _tool_for(person: str) -> Optional[str]:
 
 # Asking whether to do something, and requests that ask for something to be done.
 _ASKS_PERMISSION = re.compile(r"\b(would you like me to|do you want me to|shall i|should i|want me to|may i)\b[^?]{0,160}\?", re.I)
-_DO_THIS = re.compile(r"\b(start|continue|carry on|keep .{0,20}going|run|make|build|count|fit|mark|stitch|cut|process|"
+_DO_THIS = re.compile(r"\b(start|kick off|continue|carry on|keep .{0,20}going|run|make|build|count|fit|mark|stitch|cut|process|"
                       r"compute|check|go ahead|take .{0,20} as far)\b", re.I)
 # Requests whose action the person must confirm (approvals): asking is right there.
 _GATED = re.compile(r"\b(delete|remove|erase|shut .{0,20}down|end the .{0,20}session|cancel|overwrite|replace)\b", re.I)
@@ -556,6 +556,7 @@ class Run:
         self._turn_results: list[str] = []  # tool results since the person last spoke (to complete the reply)
         self._turn_calls: list[str] = []    # each call (name + arguments) since the person last spoke
         self._routed: Optional[str] = None  # the stage guide handed over for the latest message
+        self._first_tool: Optional[str] = None  # the tool the latest message names outright (route.first_tool)
         self._hinted_dates: list[str] = []  # dates of the runs named in the latest message's hint
         self.lock = threading.Lock()
         self.created = time.time()
@@ -647,7 +648,7 @@ class Run:
         if not self.title:
             self.title = text.strip().splitlines()[0][:80]
         if self.opt("route_skill") and not self._restricted:
-            from .route import route_skill
+            from .route import first_tool, route_skill
 
             try:
                 known = {x["name"] for x in TOOLS["skills"]["fn"]({})["result"]}
@@ -657,6 +658,15 @@ class Run:
             self._routed = sk
             if sk and sk not in self._skills_read:
                 self._hand_skill(sk, routed=True)
+            ft = first_tool(text, known)
+            self._first_tool = ft[0] if ft and ft[0] in TOOLS else None
+            if self._first_tool:
+                if self._first_tool not in self.names and not self._restricted:
+                    self.names = [n for n in TOOLS if n in self.names or n == self._first_tool]
+                    self.messages[0] = {"role": "system", "content": system_prompt(self.cfg, self.names, self.context)}
+                self.messages.append({"role": "user", "content": f"Skill to follow: for the next request, start with "
+                                      f"`{self._first_tool}` (see its description in the tool list)."})
+                self.messages.append({"role": "assistant", "content": "Understood."})
         content = text
         if self.opt("slot_hints") and self.client is not None:
             from .slots import hint, known_names, recognise, runs_hint
@@ -822,7 +832,7 @@ class Run:
                                           "HARNESS: You wrote a TOOL RESULT yourself. Only the app writes those. Make the "
                                           "real tool call now, as one JSON object."})
                     continue
-                first = _first_step_tool(self._routed) if self._routed else None
+                first = self._first_tool or (_first_step_tool(self._routed) if self._routed else None)
                 if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and first and "?" in text
                         and not any(c.startswith(first + " ") for c in self._turn_calls) and not _GATED.search(person)
                         and not (_UPLOAD_INTENT.search(person) and _ASKS_LABELS.search(text))):
@@ -830,13 +840,16 @@ class Run:
                     self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
                     self.messages.append({"role": "user", "content":
-                                          f"HARNESS: Step 1 of the {self._routed} steps is `{first}`. Call it now with the "
+                                          f"HARNESS: The first call for this request is `{first}`. Call it now with the "
                                           "person's own words for its arguments; if something is missing or unclear, its "
                                           "result says so, and then you can ask."})
                     continue
                 if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and len(self._hinted_dates) > 1
                         and _EACH.search(person)):
-                    untouched = [d for d in self._hinted_dates if not any(d in c for c in self._turn_calls)]
+                    acting = bool(_DO_THIS.search(person))      # "start ... each": a look does not count as work
+                    untouched = [d for d in self._hinted_dates
+                                 if not any(d in c and not (acting and c.split(" ", 1)[0] in _READ_ONLY)
+                                            for c in self._turn_calls)]
                     unsaid = [d for d in self._hinted_dates if d not in text and d[5:] not in text]
                     if untouched or unsaid:
                         # Asked about each of several runs: some were not touched, or not reported.
@@ -1026,6 +1039,13 @@ class Run:
                                          "a skill are not their data). Ask the person for: " + ", ".join(invented) +
                                          ". Do not guess and do not upload until they answer.", [], call_id)
                         continue
+                if name == "upload" and self.opt("named_folder"):
+                    other = self._other_folder(args.get("paths"))
+                    if other:
+                        self.event("tool", tool=name, args=args, error=f"the person named {other[1]}, not {other[0]}")
+                        self._tool_reply(name, f"NOT RUN. The person named the folder {other[1]!r}, not {other[0]!r}. "
+                                         f"Upload only {other[1]!r} unless they ask for {other[0]!r} by name.", [], call_id)
+                        continue
                 if name == "upload" and not args.get("dry_run"):
                     # Count first, send second: an upload that was not counted for the person runs as the count.
                     sig = json.dumps({k: args.get(k) for k in ("paths", "experiment", "site", "population", "date", "data_type",
@@ -1086,6 +1106,26 @@ class Run:
         except Exception:
             return []
         return [r["name"] for r in rows or [] if r["name"] not in self._rules_read]
+
+    def _other_folder(self, paths: Any) -> Optional[tuple[str, str]]:
+        """(folder sent, folder the person named) when an upload sends a folder the person never mentioned
+        while they named a sibling of it ("flight-0828" said, rover_0917 sent)."""
+        norm = lambda v: re.sub(r"[\s_\-]+", "", v.lower())       # noqa: E731
+        said = norm(" ".join(str(e.get("text") or "") for e in self.events if e["kind"] == "user"))
+        for p in paths if isinstance(paths, list) else [paths]:
+            if not p:
+                continue
+            pp = Path(str(p)).expanduser()
+            try:
+                if norm(pp.name) in said or not pp.parent.is_dir():
+                    continue
+                named = sorted(c.name for c in pp.parent.iterdir()
+                               if c.is_dir() and c.name != pp.name and len(norm(c.name)) >= 5 and norm(c.name) in said)
+            except OSError:
+                continue
+            if named:
+                return pp.name, named[0]
+        return None
 
     def _last_person_text(self) -> str:
         """What the person wrote in their latest message (without hints the runner added)."""
