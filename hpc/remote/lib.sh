@@ -256,7 +256,7 @@ worker_job_types() {
     stitch) echo "RUN_STITCH ASSOCIATE_BOUNDARIES" ;;
     odm) echo "RUN_ODM" ;;
     geo) echo "SPLIT_ORTHOMOSAIC CREATE_COG DATA_SYNC GROUND_PLOT_FRAMES" ;;
-    ml) echo "LOCATE_PLANTS EXTRACT_TRAITS" ;;
+    ml) echo "LOCATE_PLANTS EXTRACT_TRAITS TRAIN_MODEL" ;;
     gwas) echo "RUN_GWAS" ;;
     *) echo "" ;;
   esac
@@ -266,7 +266,7 @@ worker_job_types() {
 # those types, or "?" when the API cannot be asked (then nothing is stopped).
 open_jobs() {
   local base=$1; shift
-  GEMI_BASE="$base" GEMI_TYPES="$*" GEMI_SELF="${GEMI_SELF:-}" python3 - <<'PY' 2>/dev/null || echo "?"
+  GEMI_BASE="$base" GEMI_TYPES="$*" GEMI_SELF="${GEMI_SELF:-}" GEMI_PENDING_ONLY="${GEMI_PENDING_ONLY:-}" python3 - <<'PY' 2>/dev/null || echo "?"
 import json, os, urllib.request
 base, types = os.environ["GEMI_BASE"], os.environ["GEMI_TYPES"].split()
 def call(path, body=None, token=None):
@@ -282,12 +282,55 @@ tok = call("/api/users/login/access-token", {"email": os.environ["GEMINI_FIRST_S
 # copy is still busy.
 me = os.environ.get("GEMI_SELF", "")
 n = 0
-for status in ("PENDING", "RUNNING"):
+for status in (("PENDING",) if os.environ.get("GEMI_PENDING_ONLY") else ("PENDING", "RUNNING")):
     for t in types:
         rows = call(f"/api/jobs/all?limit=1000&status={status}&job_type={t}", token=tok) or []
         n += sum(1 for j in rows if status == "PENDING" or not me or j.get("worker_id") in (me, None))
 print(n)
 PY
+}
+
+# worker_dispatch <api base>: run from the core. Every minute, for each worker whose jobs are
+# waiting (PENDING) with no copy of that worker queued or running, submit one. Workers stop
+# themselves when idle (worker_idle_watch), and a job submitted after that (by a script, the
+# API, or the app with no agent service watching) would otherwise wait for someone to start
+# a worker by hand. GEMI_WORKER_DISPATCH=0 switches it off.
+worker_dispatch() {
+  local base=$1
+  [ "${GEMI_WORKER_DISPATCH:-1}" = 0 ] && { log "worker dispatch off (GEMI_WORKER_DISPATCH=0)"; return 0; }
+  command -v python3 >/dev/null 2>&1 || { log "worker dispatch off: no python3 on this node"; return 0; }
+  # A worker stopped on purpose (gemi-hpc stop <w>) leaves $RUN/hold-worker-<w>, removed by
+  # gemi-hpc worker <w>; "down" leaves $RUN/dispatch.hold for the moments before the core stops.
+  rm -f "$RUN/dispatch.hold"
+  ( set -a; source "$RUN/stack.env" 2>/dev/null; set +a
+    local w n now t k wait_s
+    while sleep 60; do
+      [ -f "$RUN/session.env" ] || break           # the core is stopping
+      [ -e "$RUN/dispatch.hold" ] && continue
+      for w in amiga stitch odm geo ml gwas; do
+        [ -e "$RUN/hold-worker-$w" ] && continue
+        if squeue -h -u "$USER" -n "$JOB_PREFIX-worker-$w" -o %i 2>/dev/null | grep -q .; then
+          eval "tries_$w=0"; continue               # one is queued or running: it started fine
+        fi
+        now=$(date +%s)
+        eval "t=\${last_$w:-0}; k=\${tries_$w:-0}"
+        # A worker that keeps failing to start is tried after 5, 10, 20, 40, 60 min, then left.
+        [ "$k" -ge 6 ] && continue
+        wait_s=$(( 300 * (1 << (k > 4 ? 4 : k)) )); [ "$wait_s" -gt 3600 ] && wait_s=3600
+        [ "$k" -eq 0 ] && wait_s=300
+        [ $((now - t)) -ge "$wait_s" ] || continue
+        n=$(GEMI_PENDING_ONLY=1 open_jobs "$base" $(worker_job_types "$w"))
+        [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || continue
+        eval "last_$w=$now; tries_$w=$((k + 1))"
+        if [ "$k" -ge 5 ]; then
+          log "worker dispatch: the $w worker did not stay up after $k tries; not trying again (start it by hand: gemi-hpc worker $w)"
+          continue
+        fi
+        log "worker dispatch: $n $w job(s) waiting and no $w worker: submitting one (try $((k + 1)))"
+        bash "$HPC/remote/submit-worker.sh" "$w" 2>&1 | tail -2 | sed 's/^/  /' >> "$LOGS/dispatch.log"
+      done
+    done ) &
+  DISPATCH_PID=$!
 }
 
 # worker_idle_watch <worker pid> <minutes> <job types...>: end the worker after

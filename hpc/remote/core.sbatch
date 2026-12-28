@@ -104,6 +104,7 @@ stop_all() {
   trap '' TERM INT
   log "stopping core (job $SLURM_JOB_ID)"
   rm -f "$RUN/session.env"
+  [ -n "${DISPATCH_PID:-}" ] && kill "$DISPATCH_PID" 2>/dev/null   # else the final wait never returns
   [ -n "${BK_PID:-}" ] && kill "$BK_PID" 2>/dev/null
   [ -n "${API_PID:-}" ] && kill -TERM "$API_PID" 2>/dev/null
   [ -n "${TITILER_PID:-}" ] && kill -TERM "$TITILER_PID" 2>/dev/null
@@ -274,6 +275,7 @@ EOF
 share_perms   # a shared session: the group reads what joining and their workers need
 rm -f "$RUN/share/start-request"
 log "core up: API http://$IP:$API_PORT (session.env written)"
+worker_dispatch "http://$IP:$API_PORT"
 
 # Stay up until a service dies or a signal arrives.
 wait -n "$PG_PID" "$MINIO_PID" "$REDIS_PID" "$API_PID"

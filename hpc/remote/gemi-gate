@@ -341,6 +341,7 @@ main() {
     down)
       nwords 0 0; audit STOP
       local ids core i
+      touch "$RUN/dispatch.hold"     # the core's worker dispatch starts nothing while it stops
       ids=$(squeue -h -u "$USER" -o '%i %j' | awk '$2 ~ /^gemi-worker-/ {print $1}')
       # shellcheck disable=SC2086
       [ -n "$ids" ] && scancel $ids
@@ -355,6 +356,7 @@ main() {
       nwords 1 1
       one_of "${words[0]}" amiga stitch geo ml odm gwas || refuse "unknown worker"
       audit SUBMIT
+      rm -f "$RUN/hold-worker-${words[0]}"
       GEMI_WORKER_TRY="$WHERE" bash "$HPC/remote/submit-worker.sh" "${words[0]}"
       ;;
     ingest-cancel)
@@ -379,6 +381,7 @@ main() {
       nwords 1 1
       one_of "${words[0]}" amiga stitch geo ml odm gwas || refuse "unknown worker"
       audit STOP
+      touch "$RUN/hold-worker-${words[0]}"   # the core's dispatch leaves it stopped
       scancel -u "$USER" -n "gemi-worker-${words[0]}"; echo "stopped worker ${words[0]}"
       ;;
     llm-up)
