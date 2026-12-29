@@ -4,7 +4,7 @@
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -18,6 +18,10 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { stationsKey } from "@/features/weather/hooks/useStations"
+import {
+  type FieldPoint,
+  fieldCoordinates,
+} from "@/features/weather/lib/fieldCoordinates"
 import {
   GRIDDED_COLUMNS,
   GRIDDED_STATION,
@@ -37,10 +41,17 @@ import { uploadFileChunked } from "@/lib/chunkedUpload"
 export function GriddedWeatherDialog({
   open,
   scope,
+  ids,
   onClose,
 }: {
   open: boolean
   scope: { year?: string; experiment?: string; site?: string }
+  /** Scope ids, for the field's position from its plot boundaries. */
+  ids?: {
+    experimentId?: string | null
+    seasonId?: string | null
+    siteId?: string | null
+  }
   onClose: () => void
 }) {
   const qc = useQueryClient()
@@ -55,6 +66,36 @@ export function GriddedWeatherDialog({
     const want = `${yr}-11-30`
     return want < latest ? want : latest
   })
+  // The field's position, filled in once from its plot boundaries or a
+  // photo's GPS; the person can still change it.
+  const [found, setFound] = useState<FieldPoint | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per opening and scope
+  useEffect(() => {
+    if (!open || lat || lon) return
+    let live = true
+    void fieldCoordinates({
+      ...ids,
+      season: scope.year,
+      experiment: scope.experiment,
+      site: scope.site,
+    }).then((p) => {
+      if (!live || !p) return
+      setFound(p)
+      setLat((v) => v || p.lat.toFixed(4))
+      setLon((v) => v || p.lon.toFixed(4))
+    })
+    return () => {
+      live = false
+    }
+  }, [
+    open,
+    ids?.experimentId,
+    ids?.seasonId,
+    ids?.siteId,
+    scope.year,
+    scope.experiment,
+    scope.site,
+  ])
   const [rows, setRows] = useState<TidyRow[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -143,6 +184,18 @@ export function GriddedWeatherDialog({
               data-testid="gridded-lon"
             />
           </div>
+          {found && (
+            <p
+              className="text-muted-foreground col-span-2 text-xs"
+              data-testid="gridded-found"
+            >
+              Filled in from the {found.source}
+              {found.source === "plot boundaries"
+                ? " (their middle)"
+                : " of one uploaded photo"}
+              ; change it if the field is elsewhere.
+            </p>
+          )}
           <div className="space-y-1">
             <span className="text-muted-foreground text-xs">From</span>
             <Input

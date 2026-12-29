@@ -258,6 +258,11 @@ export function AnalyzeWeather({ traits }: { traits: TraitOutput[] }) {
       <GriddedWeatherDialog
         open={gridOpen}
         scope={scope}
+        ids={{
+          experimentId: ctx.experimentId,
+          seasonId: ctx.seasonId,
+          siteId: ctx.siteId,
+        }}
         onClose={() => setGridOpen(false)}
       />
 
