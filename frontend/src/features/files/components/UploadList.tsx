@@ -115,6 +115,10 @@ interface UploadListProps {
   onSelectionChange?: (count: number) => void
   /** Text for the Upload button (default "Upload N file(s)"). */
   uploadLabel?: string
+  /** Files to start with (a Drop anything group). */
+  initialFiles?: File[]
+  /** Start the upload once the initial files are in. */
+  autoUpload?: boolean
 }
 
 /**
@@ -217,6 +221,8 @@ export function UploadList({
   disabledReason,
   hideUploadButton = false,
   uploadSignal = 0,
+  initialFiles,
+  autoUpload = false,
   onSelectionChange,
   uploadLabel,
 }: UploadListProps) {
@@ -289,6 +295,20 @@ export function UploadList({
   ).map((g) => ({ ...g, ...(folderEdits[g.folder] ?? {}) }))
   const labelClashes =
     batches.length > 1 ? duplicateLabels(batches) : ([] as string[])
+  // Two files with one name in one batch would land on the same storage
+  // path, the second replacing the first (IMG_0001.jpg in run1/ and run2/).
+  const nameClashes = useMemo(() => {
+    const out: string[] = []
+    for (const b of batches) {
+      const seen = new Map<string, string>()
+      for (const f of b.files) {
+        const other = seen.get(f.name)
+        if (other !== undefined && other !== folderOf(f)) out.push(f.name)
+        else seen.set(f.name, folderOf(f))
+      }
+    }
+    return [...new Set(out)]
+  }, [batches])
   const { showErrorToastWithCopy, showSuccessToast } = useCustomToast()
   const navigate = useNavigate()
   const { run } = useUploadQueue()
@@ -455,6 +475,17 @@ export function UploadList({
         rejectedNames: [],
         remediation:
           "These fields control which database entities the files associate with. Without them, the files would land in storage but be invisible from the rest of the app.",
+      })
+      return
+    }
+
+    if (nameClashes.length > 0) {
+      setRejection({
+        title: "Same file names in different folders",
+        description:
+          `${nameClashes.length} file name${nameClashes.length === 1 ? "" : "s"} (${nameClashes.slice(0, 3).join(", ")}${nameClashes.length > 3 ? ", …" : ""}) appear in more than one folder of this upload, so one copy would replace the other. ` +
+          "Say what the folders stand for (runs of the day or treatments) so each folder uploads as its own batch, or upload the folders one at a time.",
+        rejectedNames: nameClashes,
       })
       return
     }
@@ -866,6 +897,23 @@ export function UploadList({
       setResolveStatus(null)
     }
   }
+  // A Drop anything group: its files go in once, then upload if asked.
+  const seeded = useRef<File[] | null>(null)
+  const autoStarted = useRef(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per file list
+  useEffect(() => {
+    if (!initialFiles?.length || seeded.current === initialFiles) return
+    seeded.current = initialFiles
+    autoStarted.current = false
+    addFiles(initialFiles)
+  }, [initialFiles])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: start once
+  useEffect(() => {
+    if (!autoUpload || autoStarted.current || isUploading) return
+    if (!seeded.current || selected.length === 0) return
+    autoStarted.current = true
+    void handleUploadClick()
+  }, [autoUpload, selected.length, isUploading])
   // Uploaded together with another list (the parent signals when).
   const lastSignal = useRef(uploadSignal)
   // biome-ignore lint/correctness/useExhaustiveDependencies: run once per signal

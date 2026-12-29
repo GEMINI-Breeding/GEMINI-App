@@ -18,6 +18,7 @@ import { openUrl } from "@/lib/platform"
 import { DataStructureForm, DataTypes, UploadList } from "../components"
 import { CloudImport } from "../components/CloudImport"
 import { ClusterFolderUpload } from "../components/ClusterFolderUpload"
+import { DropAnything } from "../components/DropAnything"
 import type { EntityChoice } from "../components/EntitySelectField"
 import { GeoTiffValidationCard } from "../components/GeoTiffValidationCard"
 import {
@@ -30,6 +31,7 @@ import { ReferenceDataUploadDialog } from "../components/ReferenceDataUploadDial
 import { UploadSourceTabs } from "../components/UploadSourceTabs"
 import { UploadZone } from "../components/UploadZone"
 import { useResolveScope } from "../hooks/useUploadScope"
+import type { DropGroup } from "../lib/dropAnything"
 import { readExifAutofill } from "../lib/exifAutofill"
 import {
   humanFieldLabel,
@@ -85,6 +87,22 @@ export function UploadData() {
   const [refDataPath, setRefDataPath] = useState<string | null>(null)
   const [wizardFiles, setWizardFiles] = useState<File[] | null>(null)
   const [wizardScopeError, setWizardScopeError] = useState<string | null>(null)
+
+  // Drop anything: files sorted into groups (mixed), then uploaded one
+  // group after another with each group's own type, date and platform.
+  const [mixed, setMixed] = useState(false)
+  const [queue, setQueue] = useState<{
+    groups: DropGroup[]
+    idx: number
+    done?: string[]
+    shared: {
+      scope: Record<string, EntityChoice>
+      formValues: Record<string, string>
+    }
+  } | null>(null)
+  // What each finished group did: uploaded, skipped, or its wizard closed.
+  const [queueDone, setQueueDone] = useState<string[] | null>(null)
+  const queueGroup = queue ? queue.groups[queue.idx] : undefined
 
   const wizardKind = selectedFileType
     ? WIZARD_DATA_KINDS[selectedFileType]
@@ -186,6 +204,79 @@ export function UploadData() {
       sensor: w.sensor,
       date: "",
     })
+  }
+
+  /** The page's scope from the rest of the app, when nothing is set yet. */
+  const seedScope = () =>
+    setScope((prev) => {
+      if (Object.keys(prev).length) return prev
+      const next: Record<string, EntityChoice> = {}
+      const pairs: [string, string | null, string][] = [
+        ["experiment", appScope.experimentId, appScope.experimentName],
+        ["season", appScope.seasonId, appScope.seasonName],
+        ["location", appScope.siteId, appScope.siteName],
+        ["population", appScope.populationId, appScope.populationName],
+      ]
+      for (const [k, id, name] of pairs)
+        if (id && name) next[k] = { kind: "existing", id, name }
+      return next
+    })
+
+  /** Put one Drop anything group on the page: its type, date, platform. */
+  const applyGroup = (
+    g: DropGroup,
+    shared: {
+      scope: Record<string, EntityChoice>
+      formValues: Record<string, string>
+    },
+  ) => {
+    const sc: Record<string, EntityChoice> = { ...shared.scope }
+    if (g.platform) sc.platform = { kind: "new", name: g.platform }
+    if (g.sensor) sc.sensor = { kind: "new", name: g.sensor }
+    setSelectedFileType(g.dataType)
+    setScope(sc)
+    setFormValues({
+      ...shared.formValues,
+      date: g.date ?? "",
+      platform: g.platform ?? "",
+      sensor: g.sensor ?? "",
+    })
+    setWizardFiles(g.dataType && WIZARD_DATA_KINDS[g.dataType] ? g.files : null)
+  }
+
+  const startQueue = (groups: DropGroup[]) => {
+    const first = groups[0]
+    if (!first) return
+    const shared = { scope, formValues }
+    setQueueDone(null)
+    setQueue({ groups, idx: 0, shared })
+    applyGroup(first, shared)
+  }
+
+  /** The current group is done (or skipped): on to the next, or finish. */
+  const nextGroup = (outcome: string) => {
+    if (!queue) return
+    const done = [...(queue.done ?? []), outcome]
+    const idx = queue.idx + 1
+    const g = queue.groups[idx]
+    if (g) {
+      setQueue({ ...queue, idx, done })
+      applyGroup(g, queue.shared)
+      return
+    }
+    finishQueue(done)
+  }
+
+  /** Back to the page as it was before the drop's groups ran. */
+  const finishQueue = (done: string[]) => {
+    if (!queue) return
+    setQueueDone(done)
+    setQueue(null)
+    setMixed(false)
+    setSelectedFileType(null)
+    setWizardFiles(null)
+    setScope(queue.shared.scope)
+    setFormValues(queue.shared.formValues)
   }
 
   const handleValueChange = (field: string, value: string) => {
@@ -321,169 +412,317 @@ export function UploadData() {
   return (
     <div className="bg-background">
       <div className="pt-6">
-        <div className="grid grid-cols-2 gap-8 items-start">
+        <div
+          className={`grid gap-8 items-start ${mixed || queue ? "grid-cols-[2fr_3fr]" : "grid-cols-2"}`}
+        >
           <div className="space-y-6">
-            <DataTypes
-              value={selectedFileType}
-              onChange={(t) => {
-                setSelectedFileType(t)
-                // Start from the scope the rest of the app is on.
-                setScope((prev) => {
-                  if (Object.keys(prev).length) return prev
-                  const next: Record<string, EntityChoice> = {}
-                  const pairs: [string, string | null, string][] = [
-                    [
-                      "experiment",
-                      appScope.experimentId,
-                      appScope.experimentName,
-                    ],
-                    ["season", appScope.seasonId, appScope.seasonName],
-                    ["location", appScope.siteId, appScope.siteName],
-                    [
-                      "population",
-                      appScope.populationId,
-                      appScope.populationName,
-                    ],
-                  ]
-                  for (const [k, id, name] of pairs)
-                    if (id && name) next[k] = { kind: "existing", id, name }
-                  return next
-                })
-                setRgbTifPath(null)
-                setDemTifPath(null)
-                setWizardFiles(null)
-              }}
-            />
+            {queue && (
+              <ol
+                className="space-y-1 rounded-lg border p-4 text-sm"
+                data-testid="drop-anything-progress"
+              >
+                {queue.groups.map((g, i) => (
+                  <li
+                    key={g.key}
+                    className={
+                      i === queue.idx
+                        ? "font-medium"
+                        : i < queue.idx
+                          ? "text-muted-foreground"
+                          : ""
+                    }
+                  >
+                    {i < queue.idx ? "✓ " : i === queue.idx ? "→ " : "· "}
+                    {g.dataType}
+                    {g.date ? ` · ${g.date}` : ""}
+                    {g.platform ? ` · ${g.platform}` : ""}
+                    {g.sensor ? ` ${g.sensor}` : ""} · {g.files.length} file
+                    {g.files.length === 1 ? "" : "s"}
+                  </li>
+                ))}
+              </ol>
+            )}
+            {!mixed && !queue && (
+              <DataTypes
+                value={selectedFileType}
+                onChange={(t) => {
+                  setSelectedFileType(t)
+                  // Start from the scope the rest of the app is on.
+                  setScope((prev) => {
+                    if (Object.keys(prev).length) return prev
+                    const next: Record<string, EntityChoice> = {}
+                    const pairs: [string, string | null, string][] = [
+                      [
+                        "experiment",
+                        appScope.experimentId,
+                        appScope.experimentName,
+                      ],
+                      ["season", appScope.seasonId, appScope.seasonName],
+                      ["location", appScope.siteId, appScope.siteName],
+                      [
+                        "population",
+                        appScope.populationId,
+                        appScope.populationName,
+                      ],
+                    ]
+                    for (const [k, id, name] of pairs)
+                      if (id && name) next[k] = { kind: "existing", id, name }
+                    return next
+                  })
+                  setRgbTifPath(null)
+                  setDemTifPath(null)
+                  setWizardFiles(null)
+                }}
+              />
+            )}
             <DataStructureForm
-              fileType={selectedFileType}
+              fileType={
+                queue
+                  ? null
+                  : (selectedFileType ?? (mixed ? "Mixed Files" : null))
+              }
               scope={scope}
               values={formValues}
               onScopeChange={handleScopeChange}
               onValueChange={handleValueChange}
             />
-            <RecentUploads onUse={applyRecent} />
+            {!mixed && !queue && <RecentUploads onUse={applyRecent} />}
           </div>
 
           <div className="space-y-6">
-            <UploadSourceTabs dataType={selectedFileType}>
-              {{
-                computer:
-                  selectedFileType === "Orthomosaic" ? (
-                    <div className="space-y-4" data-testid="ortho-upload">
-                      <p className="text-muted-foreground text-sm">
-                        Both files are filed under the fields on the left. Add
-                        the RGB orthomosaic and, if you have it, its elevation
-                        model (DEM); one Upload sends both.
-                      </p>
-                      <div>
-                        <UploadList
-                          dataType={selectedFileType}
-                          formValues={formValues}
-                          scope={scope}
-                          onFilesSelected={handleFilesSelected}
-                          onUploadComplete={(paths) => {
-                            handleRgbUploadComplete(paths)
-                            // The DEM follows with the same fields.
-                            if (demCount > 0) setDemSignal((n) => n + 1)
-                          }}
-                          onSelectionChange={setRgbCount}
-                          uploadLabel={
-                            demCount > 0
-                              ? "Upload orthomosaic + DEM"
-                              : "Upload orthomosaic"
-                          }
-                          label="1. RGB orthomosaic (.tif) — required"
-                          disabled={uploadDisabled}
-                          disabledReason={uploadDisabledReason}
-                        />
-                        {rgbTifPath && (
-                          <GeoTiffValidationCard
-                            key={rgbTifPath}
-                            destPath={rgbTifPath}
-                          />
-                        )}
-                      </div>
-                      <div className="rounded-md border border-dashed p-3">
-                        <UploadList
-                          dataType="Orthomosaic DEM"
-                          formValues={formValues}
-                          scope={scope}
-                          onUploadComplete={handleDemUploadComplete}
-                          onSelectionChange={setDemCount}
-                          // With an orthomosaic queued, its Upload sends this too;
-                          // alone (a DEM for an earlier orthomosaic) it has its own.
-                          hideUploadButton={rgbCount > 0}
-                          uploadSignal={demSignal}
-                          uploadLabel="Upload DEM"
-                          label="2. DEM / elevation model (.tif) — optional, for plant height"
-                          disabled={uploadDisabled}
-                          disabledReason={uploadDisabledReason}
-                        />
-                        {demTifPath && (
-                          <GeoTiffValidationCard
-                            key={demTifPath}
-                            destPath={demTifPath}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  ) : wizardKind ? (
-                    <div
-                      className="space-y-3"
-                      data-testid="import-wizard-dropzone"
+            {queueDone !== null && !queue && (
+              <p
+                className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
+                data-testid="drop-anything-done"
+              >
+                From the drop:{" "}
+                {(["uploaded", "wizard closed", "skipped"] as const)
+                  .map(
+                    (o) =>
+                      [o, queueDone.filter((d) => d === o).length] as const,
+                  )
+                  .filter(([, n]) => n > 0)
+                  .map(([o, n]) => `${n} ${o}`)
+                  .join(" · ")}
+                . Check uploads in Files → View; a sheet whose wizard was closed
+                was not imported.
+              </p>
+            )}
+            {queue && queueGroup ? (
+              <div
+                className="space-y-3 rounded-lg border p-4"
+                data-testid="drop-anything-queue"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm">
+                    <span className="text-muted-foreground">
+                      Group {queue.idx + 1} of {queue.groups.length}:{" "}
+                    </span>
+                    <b>{queueGroup.dataType}</b>
+                    {[
+                      queueGroup.date,
+                      queueGroup.platform,
+                      queueGroup.sensor,
+                      `${queueGroup.files.length} file${queueGroup.files.length === 1 ? "" : "s"}`,
+                    ]
+                      .filter(Boolean)
+                      .map((t) => ` · ${t}`)
+                      .join("")}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => nextGroup("skipped")}
                     >
-                      <p className="text-muted-foreground text-sm">
-                        Drop a file to launch the import wizard.
-                      </p>
-                      <UploadZone
-                        onFilesAdded={handleWizardFilesDropped}
+                      Skip this group
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => finishQueue(queue.done ?? [])}
+                    >
+                      Stop
+                    </Button>
+                  </div>
+                </div>
+                {wizardKind ? (
+                  <p className="text-muted-foreground text-sm">
+                    The import wizard is open for this sheet; the next group
+                    starts when it closes.
+                  </p>
+                ) : (
+                  <UploadList
+                    key={queueGroup.key}
+                    dataType={selectedFileType}
+                    formValues={formValues}
+                    scope={scope}
+                    initialFiles={queueGroup.files}
+                    autoUpload
+                    onUploadComplete={(paths, stored) => {
+                      void handleUploadComplete(paths, stored)
+                      // Weather and synced metadata open their dialog next;
+                      // the queue goes on when it closes.
+                      if (
+                        selectedFileType !== "Weather Data" &&
+                        selectedFileType !== "Synced Metadata"
+                      )
+                        nextGroup("uploaded")
+                    }}
+                  />
+                )}
+              </div>
+            ) : !selectedFileType ? (
+              <div className="space-y-2 rounded-lg border p-4">
+                <div className="text-sm font-medium">
+                  Drop anything
+                  <span className="text-muted-foreground font-normal">
+                    {" "}
+                    {mixed
+                      ? "· Back returns to the data types"
+                      : "· or choose one data type on the left"}
+                  </span>
+                </div>
+                <DropAnything
+                  scopeReady={
+                    missingFormFields("Mixed Files", formValues, scope)
+                      .length === 0
+                  }
+                  scopeReason={`fill in ${missingFormFields(
+                    "Mixed Files",
+                    formValues,
+                    scope,
+                  )
+                    .map(humanFieldLabel)
+                    .join(", ")} on the left`}
+                  onActiveChange={(on) => {
+                    setMixed(on)
+                    if (on) seedScope()
+                  }}
+                  onStart={startQueue}
+                />
+              </div>
+            ) : (
+              <UploadSourceTabs dataType={selectedFileType}>
+                {{
+                  computer:
+                    selectedFileType === "Orthomosaic" ? (
+                      <div className="space-y-4" data-testid="ortho-upload">
+                        <p className="text-muted-foreground text-sm">
+                          Both files are filed under the fields on the left. Add
+                          the RGB orthomosaic and, if you have it, its elevation
+                          model (DEM); one Upload sends both.
+                        </p>
+                        <div>
+                          <UploadList
+                            dataType={selectedFileType}
+                            formValues={formValues}
+                            scope={scope}
+                            onFilesSelected={handleFilesSelected}
+                            onUploadComplete={(paths) => {
+                              handleRgbUploadComplete(paths)
+                              // The DEM follows with the same fields.
+                              if (demCount > 0) setDemSignal((n) => n + 1)
+                            }}
+                            onSelectionChange={setRgbCount}
+                            uploadLabel={
+                              demCount > 0
+                                ? "Upload orthomosaic + DEM"
+                                : "Upload orthomosaic"
+                            }
+                            label="1. RGB orthomosaic (.tif) — required"
+                            disabled={uploadDisabled}
+                            disabledReason={uploadDisabledReason}
+                          />
+                          {rgbTifPath && (
+                            <GeoTiffValidationCard
+                              key={rgbTifPath}
+                              destPath={rgbTifPath}
+                            />
+                          )}
+                        </div>
+                        <div className="rounded-md border border-dashed p-3">
+                          <UploadList
+                            dataType="Orthomosaic DEM"
+                            formValues={formValues}
+                            scope={scope}
+                            onUploadComplete={handleDemUploadComplete}
+                            onSelectionChange={setDemCount}
+                            // With an orthomosaic queued, its Upload sends this too;
+                            // alone (a DEM for an earlier orthomosaic) it has its own.
+                            hideUploadButton={rgbCount > 0}
+                            uploadSignal={demSignal}
+                            uploadLabel="Upload DEM"
+                            label="2. DEM / elevation model (.tif) — optional, for plant height"
+                            disabled={uploadDisabled}
+                            disabledReason={uploadDisabledReason}
+                          />
+                          {demTifPath && (
+                            <GeoTiffValidationCard
+                              key={demTifPath}
+                              destPath={demTifPath}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ) : wizardKind ? (
+                      <div
+                        className="space-y-3"
+                        data-testid="import-wizard-dropzone"
+                      >
+                        <p className="text-muted-foreground text-sm">
+                          Drop a file to launch the import wizard.
+                        </p>
+                        <UploadZone
+                          onFilesAdded={handleWizardFilesDropped}
+                          disabled={uploadDisabled}
+                          disabledReason={uploadDisabledReason}
+                        />
+                        {wizardScopeError && (
+                          <p
+                            className="text-destructive text-sm"
+                            data-testid="wizard-scope-error"
+                          >
+                            {wizardScopeError}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      // Thermal-data detection + calibration picker now lives
+                      // INSIDE UploadList — it probes file bytes after the user
+                      // drops a batch, so we don't depend on a manual "this is
+                      // thermal" toggle here. See UploadList.addFiles().
+                      <UploadList
+                        dataType={selectedFileType}
+                        formValues={formValues}
+                        scope={scope}
+                        onFilesSelected={handleFilesSelected}
+                        onUploadComplete={handleUploadComplete}
                         disabled={uploadDisabled}
                         disabledReason={uploadDisabledReason}
                       />
-                      {wizardScopeError && (
-                        <p
-                          className="text-destructive text-sm"
-                          data-testid="wizard-scope-error"
-                        >
-                          {wizardScopeError}
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    // Thermal-data detection + calibration picker now lives
-                    // INSIDE UploadList — it probes file bytes after the user
-                    // drops a batch, so we don't depend on a manual "this is
-                    // thermal" toggle here. See UploadList.addFiles().
-                    <UploadList
+                    ),
+                  cluster: (
+                    <ClusterFolderUpload
                       dataType={selectedFileType}
                       formValues={formValues}
                       scope={scope}
-                      onFilesSelected={handleFilesSelected}
-                      onUploadComplete={handleUploadComplete}
                       disabled={uploadDisabled}
                       disabledReason={uploadDisabledReason}
                     />
                   ),
-                cluster: (
-                  <ClusterFolderUpload
-                    dataType={selectedFileType}
-                    formValues={formValues}
-                    scope={scope}
-                    disabled={uploadDisabled}
-                    disabledReason={uploadDisabledReason}
-                  />
-                ),
-                online: (
-                  <CloudImport
-                    dataType={selectedFileType}
-                    formValues={formValues}
-                    scope={scope}
-                    disabled={uploadDisabled}
-                    disabledReason={uploadDisabledReason}
-                  />
-                ),
-              }}
-            </UploadSourceTabs>
+                  online: (
+                    <CloudImport
+                      dataType={selectedFileType}
+                      formValues={formValues}
+                      scope={scope}
+                      disabled={uploadDisabled}
+                      disabledReason={uploadDisabledReason}
+                    />
+                  ),
+                }}
+              </UploadSourceTabs>
+            )}
           </div>
         </div>
       </div>
@@ -496,7 +735,10 @@ export function UploadData() {
             season: formValues.season,
             location: formValues.location,
           }}
-          onClose={() => setWeatherFiles(null)}
+          onClose={() => {
+            setWeatherFiles(null)
+            if (queue) nextGroup("uploaded")
+          }}
         />
       )}
       {refDataFile && (
@@ -516,7 +758,10 @@ export function UploadData() {
           files={wizardFiles}
           scope={scope}
           formValues={formValues}
-          onClose={() => setWizardFiles(null)}
+          onClose={() => {
+            setWizardFiles(null)
+            if (queue) nextGroup("wizard closed")
+          }}
         />
       )}
 

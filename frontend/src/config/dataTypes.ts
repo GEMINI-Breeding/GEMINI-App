@@ -22,6 +22,14 @@ type DataTypeConfig = {
 // wheat season that spans two years). The slot is now "Season" and the
 // user picks/creates the season explicitly, just like every other entity.
 export const dataTypes: Record<string, DataTypeConfig> = {
+  // The fields a mixed drop shares across its groups (Drop anything): each
+  // group then adds its own date, platform and sensor.
+  "Mixed Files": {
+    hidden: true,
+    fields: ["experiment", "season", "location", "population"],
+    fileType: "*",
+    directory: ["Raw"],
+  },
   "Image Data": {
     hint: "Photos from a drone, a rover's camera or a handheld camera (phone, monopod)",
     fields: [
