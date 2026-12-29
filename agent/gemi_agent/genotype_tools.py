@@ -187,7 +187,7 @@ def gwas(args: dict) -> dict:
     exp = _experiment(args["experiment"])
     eid = exp["id"]
     all_traits = c.get_json(f"/api/experiments/id/{eid}/traits") or []
-    from .analysis_tools import match_trait
+    from .analysis_tools import field_check_note, match_trait
 
     named = match_trait(str(args.get("trait") or ""), [str(t["trait_name"]) for t in all_traits]) if args.get("trait") else []
     if len(named) != 1:
@@ -222,6 +222,7 @@ def gwas(args: dict) -> dict:
                        "trait": trait.get("trait_name"), "experiment": exp.get("experiment_name"),
                        "season": season.get("season_name") if season else "all", "site": site.get("site_name") if site else "all",
                        "model": model,
+                       **({"field_check_note": note} if (note := field_check_note([str(trait.get("trait_name"))])) else {}),
                        "marker_filters": "minor allele frequency 0.05, missing 0.1" + (
                            "; no Hardy-Weinberg filter (inbred lines)" if inbred else "; Hardy-Weinberg p 1e-6"),
                        "next": [{"tool": "wait_jobs", "args": {"job_ids": [job.get("id")]}},

@@ -11,14 +11,7 @@
 import { Link } from "@tanstack/react-router"
 import { useState } from "react"
 
-import { Label } from "@/components/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
+import { TraitPicker, useShownTraits } from "@/components/Traits/TraitPicker"
 import { suggestedTraits } from "@/features/dashboard/components/ExperimentOverview"
 import { useTraitRecords } from "@/features/dashboard/hooks/useTraitData"
 import {
@@ -53,20 +46,23 @@ export function FieldGenotypes() {
       )
     : []
   const traits = traitsOf(recs)
-  const datesPer = new Map(
+  const dateSets = new Map(
     traits.map((t) => [
       t,
-      datesOf(recs.filter((r) => r.trait_columns.includes(t))).length,
+      new Set(datesOf(recs.filter((r) => r.trait_columns.includes(t)))),
     ]),
   )
-  const { counts, others } = suggestedTraits(traits, datesPer)
+  const datesPer = new Map([...dateSets].map(([t, d]) => [t, d.size]))
+  // One model per trait, as picked here or in Analyze.
+  const shown = useShownTraits(traits, dateSets)
+  const { counts, others } = suggestedTraits(shown, datesPer)
   // Through the season needs two dates; count traits compare genotypes best.
   const ordered = [...counts, ...others].sort(
     (a, b) =>
       Number((datesPer.get(b) ?? 0) >= 2) - Number((datesPer.get(a) ?? 0) >= 2),
   )
   const [pick, setPick] = useState<string | null>(null)
-  const trait = pick && traits.includes(pick) ? pick : ordered[0]
+  const trait = pick && shown.includes(pick) ? pick : ordered[0]
   const config = (kind: "heritability" | "genotypes", t?: string) => ({
     kind,
     ...where,
@@ -94,7 +90,11 @@ export function FieldGenotypes() {
               </span>
             </div>
             <AnalysisWidget
-              config={{ ...config("heritability"), compact: true }}
+              config={{
+                ...config("heritability"),
+                traits: shown,
+                compact: true,
+              }}
               onPickTrait={setPick}
               pickedTrait={trait}
             />
@@ -111,25 +111,6 @@ export function FieldGenotypes() {
                 </p>
               </div>
               <div className="flex items-end gap-3">
-                <div>
-                  <Label className="mb-1 text-xs">Trait</Label>
-                  <Select value={trait} onValueChange={setPick}>
-                    <SelectTrigger
-                      className="h-8 w-72 max-w-full"
-                      data-testid="field-genotypes-trait"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {ordered.map((t) => (
-                        <SelectItem key={t} value={t}>
-                          {traitLabel(t)} · {datesPer.get(t) ?? 0} date
-                          {(datesPer.get(t) ?? 0) === 1 ? "" : "s"}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
                 <Link
                   to="/analyze"
                   search={{
@@ -146,6 +127,20 @@ export function FieldGenotypes() {
                   Open in Analyze →
                 </Link>
               </div>
+            </div>
+            <div className="mb-3">
+              <TraitPicker
+                names={traits}
+                dates={dateSets}
+                value={trait}
+                onChange={setPick}
+                disabled={(t) =>
+                  (datesPer.get(t) ?? 0) < 2
+                    ? "Measured on one date only: no curve through the season"
+                    : null
+                }
+                testId="field-genotypes-trait"
+              />
             </div>
             {trait && (datesPer.get(trait) ?? 0) < 2 ? (
               <p className="text-muted-foreground text-sm">

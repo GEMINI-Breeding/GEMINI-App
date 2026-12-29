@@ -18,6 +18,10 @@ export interface MultivariateRequest {
   collapse_replicates?: boolean
   /** A row per plot per collection date (rows carry collection_date). */
   per_date?: boolean
+  /** Heritability: fit the field design's blocks when plots carry them (default on). */
+  design_blocks?: boolean
+  /** Keep a trait measured from rover and drone apart ("trait (Rover)"). */
+  split_platforms?: boolean
 }
 
 export interface MatrixRow {
@@ -58,7 +62,7 @@ export interface CorrelationResponse {
   message?: string | null
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
+export async function postJson<T>(path: string, body: unknown): Promise<T> {
   const base = (OpenAPI.BASE ?? "").replace(/\/$/, "")
   const res = await fetch(`${base}${path}`, {
     method: "POST",
@@ -187,6 +191,8 @@ export interface HeritabilityPanel {
     | "insufficient_data"
   blups: BLUP[]
   message?: string | null
+  /** Design terms fitted beside genotype: ["block"], or none (one-way). */
+  design_terms?: string[]
 }
 
 export interface HeritabilityResponse {
@@ -294,4 +300,156 @@ export interface ManovaResponse {
 
 export function fetchManova(req: MultivariateRequest): Promise<ManovaResponse> {
   return postJson<ManovaResponse>("/api/multivariate_analysis/manova", req)
+}
+
+// ---------------------------------------------------------------------------
+// An image trait against field measurements (backend trait_check.py)
+// ---------------------------------------------------------------------------
+
+export type TraitCheckMode = "same" | "related"
+
+export interface TraitCheckRequest {
+  trait_name: string
+  /** A column of a reference dataset… */
+  reference_dataset_id?: string
+  reference_column?: string
+  /** …or another trait in the app (field data uploaded as trait records). */
+  reference_trait?: string
+  mode: TraitCheckMode
+  experiment_names?: string[]
+  season_names?: string[]
+  site_names?: string[]
+  populations?: string[]
+  max_days?: number
+  /** One value per plot for the season: pair with every flight, ignoring the sheet's date. */
+  season_value?: boolean
+}
+
+export interface TraitCheckBlock {
+  n_plots: number
+  spearman: number | null
+  pearson: number | null
+  n_genotypes: number
+  genotype_spearman: number | null
+  genotype_pearson: number | null
+  bias?: number
+  mae?: number
+  rmse?: number
+  mean_image?: number
+  mean_reference?: number
+  intercept?: number
+  slope?: number
+}
+
+export interface TraitCheckResponse {
+  status: "ok" | "no_pairs"
+  mode: TraitCheckMode
+  n_pairs: number
+  days_apart?: number | null
+  trait_name?: string
+  reference?: {
+    dataset_id: string
+    dataset: string
+    column: string
+    date: string | null
+    /** Set when the reference is another trait in the app. */
+    trait?: string
+  }
+  overall?: TraitCheckBlock
+  dates: ({ date: string } & TraitCheckBlock)[]
+  /** With more than one flight date: the date that ranks plots most like the reference. */
+  best_date?: { date: string } & TraitCheckBlock
+  calibration?: {
+    intercept: number
+    slope: number
+    held_out: {
+      held_out_by: "date" | "plots"
+      n: number
+      bias: number
+      mae: number
+      rmse: number
+      r2: number | null
+    } | null
+  }
+  pairs?: {
+    date: string
+    plot: string
+    accession: string | null
+    x: number
+    y: number
+  }[]
+}
+
+export type FieldCheckStatus = "checked" | "calibrated" | "acknowledged"
+
+export function fetchTraitCheck(
+  req: TraitCheckRequest,
+): Promise<TraitCheckResponse> {
+  return postJson("/api/multivariate_analysis/trait_check", req)
+}
+
+export function saveTraitCheckStatus(body: {
+  trait_name: string
+  status: FieldCheckStatus
+  summary?: Record<string, unknown>
+}): Promise<{ trait_name: string; status: FieldCheckStatus; at: string }> {
+  return postJson("/api/multivariate_analysis/trait_check/status", body)
+}
+
+/** Where a trait's values come from (see the backend's trait_check.trait_origin). */
+export type TraitOrigin = "images" | "field" | "calibrated" | "unknown"
+
+export interface TraitStatus {
+  trait_name: string
+  origin: TraitOrigin
+  has_records: boolean
+  field_check: {
+    status: FieldCheckStatus
+    at?: string
+    summary?: Record<string, unknown>
+  } | null
+  calibrated_from: string | null
+  calibration: {
+    intercept: number
+    slope: number
+    held_out?: { r2?: number | null; rmse?: number; n?: number } | null
+    reference?: Record<string, unknown>
+  } | null
+}
+
+export async function fetchTraitStatus(): Promise<TraitStatus[]> {
+  const base = (OpenAPI.BASE ?? "").replace(/\/$/, "")
+  const res = await fetch(`${base}/api/multivariate_analysis/trait_status`, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+  })
+  if (!res.ok) throw new Error(`trait status ${res.status}`)
+  return (await res.json()) as TraitStatus[]
+}
+
+export interface CalibratedCopyResponse {
+  trait_name: string
+  calibrated_from: string
+  records: number
+  intercept: number
+  slope: number
+  held_out: { r2?: number | null; rmse?: number; n?: number } | null
+  units: string | null
+}
+
+/** Save the calibration as a new trait (refused when it predicts poorly, unless forced). */
+export function saveCalibratedCopy(body: {
+  check: TraitCheckRequest
+  name?: string
+  force?: boolean
+}): Promise<CalibratedCopyResponse> {
+  return postJson(
+    "/api/multivariate_analysis/trait_check/calibrated_copy",
+    body,
+  )
+}
+
+/** The server's own words from a postJson error ("<path> <status>: <words>"). */
+export function serverWords(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e)
+  return m.replace(/^\/api\/\S+ \d{3}: /, "")
 }

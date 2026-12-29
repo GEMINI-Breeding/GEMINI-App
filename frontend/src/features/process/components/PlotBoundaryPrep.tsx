@@ -57,6 +57,7 @@ import { BoundaryMap } from "@/features/process/components/BoundaryMap"
 import { MarkedFromDroneNote } from "@/features/process/components/DroneMarkingPanel"
 import { FieldDesignUploadDialog } from "@/features/process/components/FieldDesignUploadDialog"
 import { FieldMapPanel } from "@/features/process/components/FieldMapPanel"
+import { GpsStraightenPanel } from "@/features/process/components/GpsStraightenPanel"
 import { QuickSave } from "@/features/process/components/QuickSave"
 import { SelectionActionBar } from "@/features/process/components/SelectionActionBar"
 import {
@@ -2700,6 +2701,9 @@ export function PlotBoundaryPrep({
                 )
               }}
             />
+          )}
+          {scope && placement.version && (
+            <GpsStraightenPanel state={placement} scope={scope} />
           )}
           <StitchPlacementPanel state={placement} />
           <Card data-testid="boundary-versions-save">

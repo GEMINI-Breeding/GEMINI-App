@@ -31,11 +31,39 @@ export const airCol = (s: Station): string | undefined =>
   s.columns.find((c) => c === "air_temp_c") ??
   s.columns.find((c) => c.startsWith("air_temp_c"))
 
-/** "2026-07-27T09:34:07-07:00" → "2026-07-27 09:34:07" (wall clock as stored). */
-export function wallClock(ts: string): string | null {
-  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)/.exec(ts)
+/**
+ * A reading's time on the field's wall clock, "YYYY-MM-DD HH:MM:SS", to
+ * compare with a logger's clock. The API returns one instant in the
+ * server's own zone ("…T09:34:07-07:00" on a cluster, "…T16:34:07Z" in
+ * Docker), so a time with an offset is put on `timeZone`: by default this
+ * computer's, which is the field's for nearly everyone. A time without an
+ * offset is already a wall clock and is kept as written.
+ */
+export function wallClock(ts: string, timeZone?: string): string | null {
+  const m =
+    /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/.exec(
+      ts.trim(),
+    )
   if (!m) return null
-  return `${m[1]} ${m[2].length === 5 ? `${m[2]}:00` : m[2]}`
+  const plain = `${m[1]} ${m[2].length === 5 ? `${m[2]}:00` : m[2]}`
+  if (!m[4]) return plain
+  const d = new Date(ts.trim())
+  if (Number.isNaN(d.getTime())) return plain
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(d)
+      .map((p) => [p.type, p.value]),
+  )
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
 }
 
 function shift(time: string, minutes: number): string {
@@ -171,6 +199,8 @@ export function canopyAir(
     halfWindow?: number
     /** plot_id → the plot's field-design values (for treatment matching). */
     plotValues?: Map<string, string[]>
+    /** The field's time zone (default: this computer's); see wallClock. */
+    timeZone?: string
   },
 ): CanopyAirResult {
   const half = opts.halfWindow ?? 10
@@ -183,7 +213,7 @@ export function canopyAir(
   const flightTime = new Map<string, string>()
   const byRun = new Map<string, string[]>()
   for (const r of records) {
-    const t = r.timestamp ? wallClock(r.timestamp) : null
+    const t = r.timestamp ? wallClock(r.timestamp, opts.timeZone) : null
     if (!t) continue
     const k = r.dataset_name ?? ""
     byRun.set(k, [...(byRun.get(k) ?? []), t])
@@ -204,7 +234,7 @@ export function canopyAir(
 
   for (const r of records) {
     const canopy = Number(r.trait_value)
-    const time = r.timestamp ? wallClock(r.timestamp) : null
+    const time = r.timestamp ? wallClock(r.timestamp, opts.timeZone) : null
     const run = r.dataset_name ?? ""
     const when = flightTime.get(run) ?? time
     if (!Number.isFinite(canopy) || !when || !withAir.length) {

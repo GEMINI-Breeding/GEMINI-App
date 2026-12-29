@@ -8,6 +8,7 @@
  * step queued behind another (inference after plot images) sees what that
  * one made.
  */
+
 import {
   type FileMetadata,
   FilesService,
@@ -26,11 +27,14 @@ import {
   folderFacts,
   type ImageSource,
 } from "./batchPlan"
+import { groundFramesPlots } from "./groundFrames"
+import { isComplete } from "./groundTrack"
 import {
   type InferenceModel,
   modelDisplayName,
   modelJobParams,
 } from "./inferenceModels"
+import { loadDateMarking } from "./markingStore"
 import {
   assignCovering,
   type Bounds,
@@ -48,7 +52,7 @@ import {
 } from "./paths"
 import { countLabelOf, flightDir } from "./recountThreshold"
 import { executeStep } from "./runApi"
-import { getRun, type Run, setStepState } from "./runStore"
+import { getPipeline, getRun, type Run, setStepState } from "./runStore"
 
 const BUCKET = "gemini"
 
@@ -131,6 +135,22 @@ export function quickOrthoJobIds(run: Run): string[] {
 }
 
 /** Everything the planner needs about one date. */
+/** A rover or handheld run (its plot images come from its markings). */
+export function isGroundRun(run: Run): boolean {
+  return getPipeline(run.pipelineId)?.type === "ground"
+}
+
+/** A ground date's markings: saved for it, carried over, several plots per frame, or none. */
+async function groundMarkings(
+  scope: AerialScope,
+): Promise<NonNullable<DateFacts["ground"]>["markings"]> {
+  const m = await loadDateMarking(scope).catch(() => null)
+  if (!m || !(m.selections ?? []).some(isComplete)) return "none"
+  if ((m.layout?.lanes ?? 1) > 1) return "lanes"
+  // A marking kept the old way (in the population folder) is still this date's own.
+  return "own"
+}
+
 export async function gatherFacts(
   run: Run,
   locateJobs: JobOutput[],
@@ -171,6 +191,9 @@ export async function gatherFacts(
         run.steps.trait_extraction?.status === "completed" ||
         (traitsFile && !run.uploadScope?.batchLabel),
       inferred,
+      ...(isGroundRun(run)
+        ? { ground: { markings: await groundMarkings(scope) } }
+        : {}),
     },
   }
 }
@@ -188,7 +211,10 @@ async function extent(o: FolderOrtho): Promise<Bounds> {
 }
 
 /** Each orthomosaic with the plots measured on it (the one covering each). */
-async function plotsByOrtho(
+/** One date's plots split among its orthomosaics (one flight per treatment,
+ *  say): each plot to the one that covers it, nearest its centre. One group
+ *  when there is a single orthomosaic. */
+export async function plotsByOrtho(
   orthos: FolderOrtho[],
   fc: GeoJSON.FeatureCollection,
 ): Promise<{ o: FolderOrtho; features: GeoJSON.Feature[] }[]> {
@@ -274,8 +300,48 @@ export async function startStep(
     return ids
   }
 
+  const ground = isGroundRun(run)
   const bounds = await activeBoundaries(dir)
-  if (!bounds) throw new Error("no active plot boundaries")
+  if (!bounds && !ground) throw new Error("no active plot boundaries")
+
+  if (ground && step === "plot_images") {
+    // Each marked plot's own frames, no stitch (as the run's Plot images step).
+    const marking = await loadDateMarking(scope)
+    const marked = (marking?.selections ?? []).filter(isComplete)
+    if (!marking || !marked.length)
+      throw new Error("no plot markings saved for this date")
+    const r = await executeStep({
+      runId: run.id,
+      stepKey: "associate_boundaries",
+      scope,
+      experimentId,
+      groundFrames: {
+        imagesPrefix: marking.track.imagesPrefix,
+        msgsSyncedPath:
+          marking.track.correctedMsgsSyncedPath ?? marking.track.msgsSyncedPath,
+        plots: marked.map((pl) => ({
+          plot_id: pl.plot_id,
+          start_image: pl.start_image,
+          end_image: pl.end_image,
+          ...(pl.boundary ? { boundary: pl.boundary } : {}),
+        })),
+        outputPrefix: plotFramesPrefix(scope, run.uploadScope?.batchLabel),
+        ...(bounds ? { boundaries: bounds.fc } : {}),
+      },
+    })
+    return r.jobId ? [r.jobId] : []
+  }
+  // A ground run on raw frames needs no boundaries: its plots (and what the
+  // counts are filed under) come from the frames' manifest, as on the run's
+  // own Models step.
+  const fc =
+    bounds?.fc ??
+    (ground
+      ? await groundFramesPlots(
+          `${plotFramesPrefix(scope, run.uploadScope?.batchLabel)}manifest.json`,
+        )
+      : undefined)
+  if (!fc) throw new Error("no active plot boundaries")
 
   if (step === "plot_images") {
     const ids: string[] = []
@@ -300,7 +366,7 @@ export async function startStep(
         scope,
         experimentId,
         splitOrthomosaic: {
-          boundaries: bounds.fc,
+          boundaries: fc,
           orthomosaicPath: paths[0],
           source: "frames",
           orthomosaicPaths: paths,
@@ -312,7 +378,7 @@ export async function startStep(
     }
     const orthos = runOrthos(run, files)
     if (!orthos.length) throw new Error("no orthomosaic")
-    for (const g of await plotsByOrtho(orthos, bounds.fc)) {
+    for (const g of await plotsByOrtho(orthos, fc)) {
       // eslint-disable-next-line no-await-in-loop
       const r = await executeStep({
         runId: run.id,
@@ -320,7 +386,7 @@ export async function startStep(
         scope,
         experimentId,
         splitOrthomosaic: {
-          boundaries: { ...bounds.fc, features: g.features },
+          boundaries: { ...fc, features: g.features },
           orthomosaicPath: g.o.path,
         },
       })
@@ -330,14 +396,15 @@ export async function startStep(
   }
 
   if (step === "trait_extraction") {
+    if (!bounds) throw new Error("no active plot boundaries")
     const orthos = runOrthos(run, files)
     if (!orthos.length) throw new Error("no orthomosaic")
     const inputs = []
-    for (const g of await plotsByOrtho(orthos, bounds.fc)) {
+    for (const g of await plotsByOrtho(orthos, fc)) {
       const tag = (g.o.jobId ?? "ortho").slice(0, 8)
       const bPath = `${dir}traits/boundaries-v${bounds.version}-${tag}.geojson`
       // eslint-disable-next-line no-await-in-loop
-      await upload(bPath, { ...bounds.fc, features: g.features })
+      await upload(bPath, { ...fc, features: g.features })
       inputs.push({
         orthomosaicPath: g.o.path,
         boundaryGeojsonPath: bPath,
@@ -374,7 +441,7 @@ export async function startStep(
     experimentId,
     inference: {
       imagesPrefix: prefix,
-      boundaries: bounds.fc,
+      boundaries: fc,
       countLabel: modelDisplayName(o.model),
       model: modelJobParams(o.model, {
         localServerUrl: o.localServerUrl,

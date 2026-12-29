@@ -603,13 +603,29 @@ def train_model(args: dict) -> dict:
                                                        "detection")["weights_path"]}
     elif base.startswith(("Models/", "weights:")) or base.endswith(".pt"):
         params["base_weights_path"] = _model_spec(base if ":" in base else f"weights:{base}", "detection")["weights_path"]
-        if params["base_weights_path"].startswith("Models/weights/"):
-            params["version_of"] = params["base_weights_path"]   # a new version of that model
+        # A new version of that model, unless it learns something else from it (dried pods from a pod model).
+        if params["base_weights_path"].startswith("Models/weights/") and not args.get("new_model"):
+            params["version_of"] = params["base_weights_path"]
     else:
         params["base"] = base
     if not classifier:
         light = args.get("light_robust")
         params["light_robust"] = 2 if light is None else int(light)
+        blur = int(args.get("blur_robust") or 0)
+        if args.get("match_run") and args.get("blur_robust") is None:
+            blur = 1     # only when not given: an explicit 0 stays 0
+        if blur:
+            params["blur_robust"] = max(0, min(blur, 3))
+        if args.get("match_run"):
+            # The images it will count: their sharpness sets how soft the training copies are.
+            from .app_tools import SCOPE_KEYS, pick_run, plot_images_prefix
+            up = pick_run(str(args["match_run"])).get("uploadScope") or {}
+            prefix = plot_images_prefix("Processed/" + "/".join(str(up[k]) for k in SCOPE_KEYS) + "/")
+            files = [str(f.get("object_name") or "") for f in client().list_page(prefix, limit=200).get("files") or []]
+            files = [f for f in files if f.lower().endswith((".png", ".jpg", ".jpeg"))]
+            if not files:
+                raise ValueError(f"match_run: no plot images under {prefix}")
+            params["quality_from"] = files[:: max(1, len(files) // 12)][:12]
     val_dates = [] if classifier else (args.get("val_dates") or [])
     if isinstance(val_dates, str):
         val_dates = [d.strip() for d in val_dates.split(",") if d.strip()]
@@ -642,7 +658,7 @@ def train_result(args: dict) -> dict:
         out = {"status": "COMPLETED", **{k: r.get(k) for k in (
             "name", "weights_path", "base", "preset", "epochs_run", "device", "metrics", "images_train", "images_val",
             "tiles_train", "objects", "classes", "validation_is_training", "metrics_by_date", "val_dates",
-            "objects_by_source", "light_robust", "parent", "version_of", "kind", "proposer", "proposer_recall",
+            "objects_by_source", "light_robust", "blur_robust", "quality", "parent", "version_of", "kind", "proposer", "proposer_recall",
             "thresholds")}}
         out = {k: v for k, v in out.items() if v is not None}
         out["next"] = {"tool": "run_inference", "args": {"run": "<site crop date>", "model": f"weights:{r.get('weights_path')}",
@@ -707,7 +723,13 @@ _app(train_model, "Train a detector (TRAIN_MODEL on the ML worker) from the done
       "proposer": {**_str, "description": "kind=classifier: the detector whose boxes it sorts ('weights:<path>')"},
       "light_robust": {**_int, "description": "copies of each training tile in other light (0-3, default 2): "
                        "counts that depend less on the day's light"},
-      "val_dates": {**_strs, "description": "dates held out of training to score it on days it has not seen"}},
+      "blur_robust": {**_int, "description": "copies of each training tile at lower image quality (0-3, default 0): "
+                      "motion blur, fewer pixels, compression; for images softer than the labeled ones"},
+      "match_run": {**_str, "description": "the run whose plot images the model will count (site crop date): their "
+                    "sharpness is measured and the soft copies made as sharp (sets blur_robust to 1 if not given)"},
+      "val_dates": {**_strs, "description": "dates held out of training to score it on days it has not seen"},
+      "new_model": {**_bool, "description": "with a model as base: a model of its own (it finds something else, "
+                    "e.g. dried pods from a pod model), not a new version of the base"}},
      [], "inference")
 _app(train_result, "A training job's outcome: precision, recall and mAP on the held-out images, the weights path, "
      "and the run_inference call that uses them.", {"job_id": _str}, ["job_id"], "inference")

@@ -104,11 +104,10 @@ export function useWhere(): Where {
   return describeWhere({
     desktop,
     desktopMode,
-    agentCluster: mode.isError
-      ? null
-      : mode.data
-        ? mode.data.cluster
-        : undefined,
+    // No agent service to ask (a dev server pointed at a cluster's API, a page served
+    // without one): where the data is is not known, so nothing is claimed. Taking that as
+    // "this computer" labelled a cluster session "Docker on this computer".
+    agentCluster: mode.data ? mode.data.cluster : undefined,
     share: compute.data?.share ?? null,
     up,
   })

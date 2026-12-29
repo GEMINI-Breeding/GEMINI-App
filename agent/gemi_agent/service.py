@@ -717,6 +717,18 @@ class Handler(BaseHTTPRequestHandler):
                 return TOOLS["mark_plots_auto"]["fn"]({**do["args"], "save": True})["result"]
             except (ValueError, RuntimeError) as e:
                 raise HttpError(400, str(e)) from None
+        if route == ["vegetation_fraction"] and method == "POST" and not user.get("setup"):
+            # A ground run's Trait extraction step: vegetation fraction on each
+            # plot image (the agent's vegetation_fraction), saved as a trait.
+            use_client(Client(token=token))
+            body = self._body()
+            prefix = str(body.get("images_prefix") or "")
+            if not prefix.startswith("Processed/") or "/PlotImages" not in prefix and "/PlotFrames" not in prefix:
+                raise HttpError(400, "images_prefix must be a run's PlotImages (or PlotFrames) folder")
+            try:
+                return TOOLS["vegetation_fraction"]["fn"]({"images_prefix": prefix, "save_as_trait": True})["result"]
+            except (ValueError, RuntimeError) as e:
+                raise HttpError(400, str(e)) from None
         if route == ["field_designs"] and not user.get("setup"):
             # Field design files the agent can use (its field_layouts folder),
             # the one another run of the same field already uses, and saving

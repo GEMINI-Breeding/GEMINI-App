@@ -27,18 +27,21 @@ import {
 import { chartTooltip } from "@/lib/chartTheme"
 import { rowsToCsv } from "@/lib/figureExport"
 import { traitLabel } from "@/lib/traitName"
+import { shortTraitLabel } from "@/lib/traitSources"
 import {
   fetchAnova,
   fetchGGE,
   fetchHeritability,
   fetchSpatial,
 } from "../lib/multivariate"
-import { recordDate } from "../lib/seasonTraits"
+import { recordAccession, recordDate } from "../lib/seasonTraits"
 import { fetchTraitRecords } from "../lib/traitRecords"
 import { AnovaTable } from "./AnovaTable"
+import { FieldCheck } from "./FieldCheck"
 import { GenotypeTrends } from "./GenotypeTrends"
 import { GgeBiplot } from "./GgeBiplot"
 import { HeritabilityPanel } from "./HeritabilityPanel"
+import { SeasonCurve } from "./SeasonCurve"
 import { SeasonDateTrend, SeasonTable } from "./SeasonViews"
 import { SpatialHeatmap } from "./SpatialHeatmap"
 
@@ -90,6 +93,7 @@ export type ChartType =
   | "histogram"
   | "date-trend"
   | "genotype-trend"
+  | "season-curve"
   | "season-table"
   | "forest"
   | "season-trend"
@@ -98,21 +102,24 @@ export type ChartType =
   | "anova"
   | "heritability"
   | "gge"
+  | "field-check"
 type GroupBy = "none" | "experiment" | "season" | "site"
 
 /** Chart names as the chart picker shows them (also saved figures' names). */
 const CHART_TITLES: Record<ChartType, string> = {
   "genotype-trend": "Genotypes through the season",
+  "season-curve": "Season curve (fit and save)",
   "date-trend": "Field through the season",
   "season-table": "Season table",
   histogram: "Histogram",
   forest: "Genotype range",
-  "season-trend": "Season trend",
+  "season-trend": "Across seasons (means)",
   "site-trend": "Site trend",
   spatial: "Field layout",
   anova: "ANOVA",
   heritability: "Heritability + BLUPs",
   gge: "GGE biplot",
+  "field-check": "Check against field data",
 }
 
 function extractUnique(
@@ -131,22 +138,10 @@ function extractUnique(
 // when populating record_info (see features/import/lib/recordBuilder.ts).
 // `genotype` is kept as a final fallback for legacy records that predate
 // the wizard's column-mapping rewrite.
+/** The record's genotype: its own accession column (season-curve traits and
+ *  trait extraction set it), else what an import put in record_info. */
 function pickGenotype(record: TraitRecordOutput): string | null {
-  const info = record.record_info as Record<string, unknown> | undefined
-  if (!info) return null
-  for (const key of [
-    "accession_name",
-    "line_name",
-    "germplasm_alias",
-    "genotype",
-  ]) {
-    const v = info[key]
-    if (v != null) {
-      const s = String(v).trim()
-      if (s !== "") return s
-    }
-  }
-  return null
+  return recordAccession(record)
 }
 
 /** The crop / population a record is for: the record's own column (trait
@@ -371,7 +366,7 @@ export function TraitCharts({
     [allRecords],
   )
   const overTime = (c: ChartType) =>
-    c === "genotype-trend" || c === "date-trend"
+    c === "genotype-trend" || c === "date-trend" || c === "season-curve"
   const chosen =
     chartChoice && !(seasonWide && overTime(chartChoice)) ? chartChoice : null
   const chartType: ChartType =
@@ -417,10 +412,18 @@ export function TraitCharts({
     filterDataset,
     filterPopulation,
   ])
+  // Environments (season × site) the filtered records span: GGE needs three.
+  const nEnvs = useMemo(
+    () =>
+      new Set(
+        filtered.map((r) => `${r.season_name ?? ""}|${r.site_name ?? ""}`),
+      ).size,
+    [filtered],
+  )
 
-  const valueLabel = traitUnits
-    ? `${traitLabel(traitName)} (${traitUnits})`
-    : traitLabel(traitName)
+  // The axis names the trait; the model is in the picker above the chart.
+  const axisName = shortTraitLabel(traitName, traitLabel)
+  const valueLabel = traitUnits ? `${axisName} (${traitUnits})` : axisName
 
   if (isLoading) {
     return (
@@ -479,7 +482,7 @@ export function TraitCharts({
                 Genotype range
               </SelectItem>
               <SelectItem value="season-trend" disabled={!hasGenotypes}>
-                Season trend
+                Across seasons (means)
               </SelectItem>
               <SelectItem value="site-trend" disabled={!hasGenotypes}>
                 Site trend
@@ -487,7 +490,13 @@ export function TraitCharts({
               <SelectItem value="spatial">Field layout</SelectItem>
               <SelectItem value="anova">ANOVA</SelectItem>
               <SelectItem value="heritability">Heritability + BLUPs</SelectItem>
-              <SelectItem value="gge">GGE biplot</SelectItem>
+              {nEnvs >= 3 ? (
+                <SelectItem value="gge">GGE biplot</SelectItem>
+              ) : (
+                <SelectItem value="gge" disabled>
+                  GGE biplot (needs 3 seasons or sites: {nEnvs} here)
+                </SelectItem>
+              )}
             </SelectContent>
           </Select>
           {seasonWide && (
@@ -505,11 +514,13 @@ export function TraitCharts({
           chartType !== "site-trend" &&
           chartType !== "date-trend" &&
           chartType !== "genotype-trend" &&
+          chartType !== "season-curve" &&
           chartType !== "season-table" &&
           chartType !== "spatial" &&
           chartType !== "anova" &&
           chartType !== "heritability" &&
-          chartType !== "gge" && (
+          chartType !== "gge" &&
+          chartType !== "field-check" && (
             <div className="space-y-1">
               <label
                 htmlFor="trait-charts-group-by"
@@ -627,7 +638,11 @@ export function TraitCharts({
         testId="trait-figure"
       >
         {chartType === "genotype-trend" && (
-          <GenotypeTrends records={filtered} valueLabel={valueLabel} />
+          <GenotypeTrends
+            records={filtered}
+            valueLabel={valueLabel}
+            traitName={traitName}
+          />
         )}
         {chartType === "date-trend" && (
           <SeasonDateTrend records={filtered} valueLabel={valueLabel} />
@@ -677,6 +692,7 @@ export function TraitCharts({
             experimentNames={[...filterExperiment]}
             seasonNames={[...filterSeason]}
             siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
           />
         )}
         {chartType === "heritability" && (
@@ -685,6 +701,28 @@ export function TraitCharts({
             experimentNames={[...filterExperiment]}
             seasonNames={[...filterSeason]}
             siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
+            dates={[
+              ...new Set(filtered.map(recordDate).filter(Boolean)),
+            ].sort()}
+          />
+        )}
+        {chartType === "season-curve" && (
+          <SeasonCurve
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
+          />
+        )}
+        {chartType === "field-check" && (
+          <FieldCheck
+            traitName={traitName}
+            experimentNames={[...filterExperiment]}
+            seasonNames={[...filterSeason]}
+            siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
           />
         )}
         {chartType === "gge" && (
@@ -693,6 +731,7 @@ export function TraitCharts({
             experimentNames={[...filterExperiment]}
             seasonNames={[...filterSeason]}
             siteNames={[...filterSite]}
+            populations={[...filterPopulation]}
           />
         )}
       </FigureFrame>
@@ -705,6 +744,9 @@ interface StatsChartProps {
   experimentNames: string[]
   seasonNames: string[]
   siteNames: string[]
+  /** The crops picked: one field can hold several, and a trait name
+   *  ("Yield") can be measured on each of them. */
+  populations?: string[]
 }
 
 function AnovaChart({
@@ -712,6 +754,7 @@ function AnovaChart({
   experimentNames,
   seasonNames,
   siteNames,
+  populations = [],
 }: StatsChartProps) {
   const { data, isLoading, error } = useQuery({
     queryKey: [
@@ -720,6 +763,7 @@ function AnovaChart({
       experimentNames.join(","),
       seasonNames.join(","),
       siteNames.join(","),
+      populations.join(","),
     ],
     queryFn: () =>
       fetchAnova({
@@ -727,6 +771,7 @@ function AnovaChart({
         experiment_names: experimentNames.length ? experimentNames : undefined,
         season_names: seasonNames.length ? seasonNames : undefined,
         site_names: siteNames.length ? siteNames : undefined,
+        ...(populations.length ? { populations } : {}),
         aggregation: "mean",
         collapse_replicates: false,
       }),
@@ -756,7 +801,15 @@ function HeritabilityChart({
   experimentNames,
   seasonNames,
   siteNames,
-}: StatsChartProps) {
+  populations = [],
+  dates,
+}: StatsChartProps & { dates: string[] }) {
+  // Which values go in: each plot's mean over the dates (the default, now
+  // said), or one date. Blocks are fitted when the field design has them.
+  const [values, setValues] = useState<"mean" | "date">("mean")
+  const [date, setDate] = useState<string>("")
+  const [blocks, setBlocks] = useState(true)
+  const day = values === "date" ? date || dates[dates.length - 1] || "" : ""
   const { data, isLoading, error } = useQuery({
     queryKey: [
       "heritability",
@@ -764,6 +817,9 @@ function HeritabilityChart({
       experimentNames.join(","),
       seasonNames.join(","),
       siteNames.join(","),
+      populations.join(","),
+      day,
+      blocks,
     ],
     queryFn: () =>
       fetchHeritability({
@@ -771,20 +827,85 @@ function HeritabilityChart({
         experiment_names: experimentNames.length ? experimentNames : undefined,
         season_names: seasonNames.length ? seasonNames : undefined,
         site_names: siteNames.length ? siteNames : undefined,
-        aggregation: "mean",
+        ...(populations.length ? { populations } : {}),
+        aggregation: day ? "date" : "mean",
+        ...(day ? { aggregation_date: day } : {}),
         collapse_replicates: false,
+        design_blocks: blocks,
       }),
     enabled: Boolean(traitName),
   })
-
-  if (isLoading) {
-    return <ChartLoader label="Estimating heritability…" />
-  }
-  if (error) {
-    return <ChartError error={error} />
-  }
-  if (!data) return null
-  return <HeritabilityPanel response={data} />
+  const panels = data?.panels ?? []
+  const fitted = panels.some((p) => p.design_terms?.includes("block"))
+  const nDates = dates.length
+  return (
+    <div className="flex flex-col gap-3" data-testid="h2-chart">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-muted-foreground">Values</span>
+        <div className="inline-flex rounded-md border p-0.5">
+          <button
+            type="button"
+            className={`rounded px-2 py-0.5 ${values === "mean" ? "bg-muted font-medium" : ""}`}
+            onClick={() => setValues("mean")}
+          >
+            Mean over {nDates > 1 ? `${nDates} dates` : "dates"}
+          </button>
+          <button
+            type="button"
+            className={`rounded px-2 py-0.5 ${values === "date" ? "bg-muted font-medium" : ""}`}
+            onClick={() => setValues("date")}
+            disabled={nDates === 0}
+          >
+            One date
+          </button>
+        </div>
+        {values === "date" && (
+          <select
+            className="rounded-md border bg-background px-2 py-0.5 text-sm"
+            value={day}
+            onChange={(e) => setDate(e.target.value)}
+            aria-label="Date"
+          >
+            {dates.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {data && panels.length > 0 && (
+        <p className="text-xs text-muted-foreground" data-testid="h2-model">
+          Model: genotype as a random effect
+          {fitted
+            ? ", the field design's blocks as fixed effects"
+            : ", no block term"}
+          {panels.length > 1
+            ? ", one estimate per season, site or treatment"
+            : ""}
+          .{" "}
+          {fitted || !blocks ? (
+            <button
+              type="button"
+              className="underline underline-offset-2"
+              onClick={() => setBlocks(!blocks)}
+            >
+              {blocks ? "Without blocks" : "Add blocks"}
+            </button>
+          ) : (
+            <span>The field design gives no blocks.</span>
+          )}
+        </p>
+      )}
+      {isLoading ? (
+        <ChartLoader label="Estimating heritability…" />
+      ) : error ? (
+        <ChartError error={error} />
+      ) : data ? (
+        <HeritabilityPanel response={data} />
+      ) : null}
+    </div>
+  )
 }
 
 function GgeChart({
@@ -792,6 +913,7 @@ function GgeChart({
   experimentNames,
   seasonNames,
   siteNames,
+  populations = [],
 }: StatsChartProps) {
   const { data, isLoading, error } = useQuery({
     queryKey: [
@@ -800,6 +922,7 @@ function GgeChart({
       experimentNames.join(","),
       seasonNames.join(","),
       siteNames.join(","),
+      populations.join(","),
     ],
     queryFn: () =>
       fetchGGE({
@@ -807,6 +930,7 @@ function GgeChart({
         experiment_names: experimentNames.length ? experimentNames : undefined,
         season_names: seasonNames.length ? seasonNames : undefined,
         site_names: siteNames.length ? siteNames : undefined,
+        ...(populations.length ? { populations } : {}),
         aggregation: "mean",
         // /gge force-enables collapse_replicates on the backend regardless,
         // but be explicit so the request is self-documenting.

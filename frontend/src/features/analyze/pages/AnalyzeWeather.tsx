@@ -8,6 +8,7 @@
  * Times are the logger's clock; pick the window your flights were in.
  */
 import { useQuery } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import { Download, Loader2 } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import {
@@ -30,6 +31,7 @@ import {
   useAerialScopeContext,
 } from "@/features/process/components/AerialScopePicker"
 import { CanopyAirCard } from "@/features/weather/components/CanopyAirCard"
+import { GriddedWeatherDialog } from "@/features/weather/components/GriddedWeatherDialog"
 import { useStations } from "@/features/weather/hooks/useStations"
 import { airCol, meanAround, wallClock } from "@/features/weather/lib/canopyAir"
 import { windowMean } from "@/features/weather/lib/weather"
@@ -52,6 +54,7 @@ export function AnalyzeWeather({ traits }: { traits: TraitOutput[] }) {
     site: ctx.siteName ?? undefined,
   }
   const stations = useStations(scope)
+  const [gridOpen, setGridOpen] = useState(false)
   const scopeTraits = useScopeTraits(ctx)
 
   // Thermal traits measured here (canopy temperature first).
@@ -252,16 +255,49 @@ export function AnalyzeWeather({ traits }: { traits: TraitOutput[] }) {
   return (
     <div className="flex flex-col gap-3" data-testid="analyze-weather">
       <ProcessScopeSelectors allowAllPopulations onlyWithData />
+      <GriddedWeatherDialog
+        open={gridOpen}
+        scope={scope}
+        onClose={() => setGridOpen(false)}
+      />
 
       {stations.isLoading ? (
         <p className="text-muted-foreground flex items-center gap-2 text-sm">
           <Loader2 className="size-4 animate-spin" /> Reading weather stations…
         </p>
       ) : st.length === 0 ? (
-        <p className="text-muted-foreground text-sm" data-testid="weather-none">
-          No weather data for this experiment, season and site yet. Upload it
-          under Files → Upload → Weather Data (Campbell .dat or CSV).
-        </p>
+        <div
+          className="text-muted-foreground space-y-2 rounded-md border p-4 text-sm"
+          data-testid="weather-none"
+        >
+          <p className="text-foreground font-medium">
+            No weather for this experiment, season and site yet.
+          </p>
+          <p>
+            Weather is optional. With a station's air temperature the app can
+            give canopy − air temperature for thermal flights (how much cooler
+            the canopy is than the air: a sign of transpiration) and growing
+            degree days, a time axis that makes seasons and sites with different
+            temperatures comparable on season curves.
+          </p>
+          <Button asChild size="sm" variant="outline">
+            <Link
+              to="/files"
+              search={{ section: "upload" }}
+              data-testid="weather-none-upload"
+            >
+              Upload weather data (Campbell .dat or CSV)
+            </Link>
+          </Button>{" "}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setGridOpen(true)}
+            data-testid="weather-none-gridded"
+          >
+            No station: fetch public daily weather
+          </Button>
+        </div>
       ) : (
         <>
           <div className="flex flex-wrap items-end gap-3 text-xs">
@@ -485,7 +521,9 @@ export function AnalyzeWeather({ traits }: { traits: TraitOutput[] }) {
                 </ResponsiveContainer>
               ) : (
                 <p className="text-muted-foreground py-8 text-center text-xs">
-                  No thermal date falls within the weather data.
+                  {trait
+                    ? "No thermal date falls within the weather data."
+                    : "No thermal flights in this season: the air temperature is still used for growing degree days on season curves."}
                 </p>
               )}
             </div>
@@ -494,9 +532,9 @@ export function AnalyzeWeather({ traits }: { traits: TraitOutput[] }) {
           <p className="text-muted-foreground text-xs">
             CTD = canopy − air temperature: below zero the canopy is cooler than
             the air (transpiring); near or above zero suggests stress.{" "}
-            {trait ? traitLabel(trait.trait_name) : "The trait"} is the plot
-            plot mean from the thermal data; air temperature is the station's
-            mean{" "}
+            {trait ? traitLabel(trait.trait_name) : "Canopy temperature"} is
+            each plot's mean from the thermal data; air temperature is the
+            station's mean{" "}
             {mode === "flight"
               ? `within ${HALF} minutes of each flight (the time beside each date)`
               : `over ${from}–${to}`}

@@ -27,11 +27,11 @@ import {
 } from "@/features/process/lib/runStore"
 
 const STEP_LABELS: Record<string, string> = {
-  plot_marking: "Plot Marking",
-  gcp_selection: "GCP Selection",
-  image_review: "Image Exclusion",
-  plot_boundary_prep: "Plot Boundary Prep",
-  inference: "Inference",
+  plot_marking: "Plot marking",
+  gcp_selection: "Ground control points",
+  image_review: "Review images",
+  plot_boundary_prep: "Plot boundaries",
+  inference: "Models",
 }
 
 const STEP_DESCRIPTIONS: Record<string, string> = {

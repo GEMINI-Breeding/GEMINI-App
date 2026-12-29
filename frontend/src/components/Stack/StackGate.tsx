@@ -127,7 +127,7 @@ function ManagedStackGate({ children }: { children: ReactNode }) {
       data-testid="stack-gate"
     >
       <div className="w-full max-w-lg space-y-4">
-        {view.kind === "checking" && <p>Checking GEMINI services…</p>}
+        {view.kind === "checking" && <p>Checking GEMI services…</p>}
         {view.kind === "docker" && (
           <DockerNeeded status={view.status} onRetry={() => void bringUp()} />
         )}
@@ -392,7 +392,7 @@ function Starting({ lines }: { lines: string[] }) {
   const last = lines.at(-1) ?? ""
   return (
     <div className="space-y-3" data-testid="stack-starting">
-      <h1 className="text-xl font-semibold">Starting GEMINI…</h1>
+      <h1 className="text-xl font-semibold">Starting GEMI…</h1>
       <p className="text-muted-foreground text-sm">
         The first start downloads GEMI's core services (about 2 GB) and opens;
         the processing workers (about 6 GB more) follow in the background. Later
@@ -415,7 +415,7 @@ function StartError({
   const [logs, setLogs] = useState<string | null>(null)
   return (
     <div className="space-y-3" data-testid="stack-error">
-      <h1 className="text-xl font-semibold">GEMINI couldn't start</h1>
+      <h1 className="text-xl font-semibold">GEMI couldn't start</h1>
       <pre className="bg-muted max-h-48 overflow-auto rounded p-2 text-xs whitespace-pre-wrap">
         {message}
       </pre>

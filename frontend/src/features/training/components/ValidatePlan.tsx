@@ -628,86 +628,27 @@ export function ValidatePlan({
       ))}
 
       {exp && rows.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border">
-          <table className="w-full text-xs" data-testid="model-health">
-            <thead className="bg-muted/40">
-              <ModelHealthHead />
-            </thead>
-            <tbody>
-              {rows.map((row) => {
-                const cell = row.cells.find((c) => c.date === row.next?.date)
-                const kind = row.next?.state.kind
-                const model = nameOf(modelOn(row.plan, row.next?.date ?? ""))
-                const action =
-                  !row.next || !cell ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      title="Every date has its plots: train a model from these labels, or check how well one counts"
-                      onClick={() =>
-                        navigate({ to: "/training", search: { tab: "models" } })
-                      }
-                      data-testid={`validate-next-train-${row.object}`}
-                    >
-                      Train <ArrowRight className="ml-1 h-3.5 w-3.5" />
-                    </Button>
-                  ) : kind === "prepare" ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      title={`${model} runs on a sample of this date's plots and boxes everything it might count (a minute or two). Then you validate them.`}
-                      disabled={busy.has(`${row.object}:${cell.date}`)}
-                      onClick={() => void prepare(row.object, cell)}
-                      data-testid={`validate-next-go-${row.object}`}
-                    >
-                      <Wand2 className="mr-1 h-3.5 w-3.5" /> Prepare{" "}
-                      {fmt(cell.date)}
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      disabled={kind === "preparing"}
-                      title={
-                        kind === "preparing"
-                          ? `${model} is boxing this date's plots; this updates when it's done.`
-                          : `Answer yes or no on each box, draw any the model missed, then Plot validated.${
-                              row.next.state.validated
-                                ? ` ${row.next.state.validated} validated here so far.`
-                                : ""
-                            }`
-                      }
-                      onClick={() => validate(row, cell)}
-                      data-testid={`validate-next-go-${row.object}`}
-                    >
-                      {kind === "preparing" ? "Preparing" : "Validate"}{" "}
-                      {fmt(cell.date)}
-                      {kind !== "preparing" && (
-                        <ArrowRight className="ml-1 h-3.5 w-3.5" />
-                      )}
-                    </Button>
-                  )
-                return (
-                  <ModelHealthRow
-                    key={`health:${row.object}`}
-                    object={row.object}
-                    model={nameOf(row.plan.model)}
-                    health={row.health}
-                    fmt={fmt}
-                    action={action}
-                  />
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+        <TrackStrip
+          onGo={(k) => {
+            if (k === "improve") setSection("loop")
+            if (k === "check") setSection("checks")
+            const id = k === "check" ? "track-improve" : `track-${k}`
+            document.getElementById(id)?.scrollIntoView({ behavior: "smooth" })
+          }}
+        />
       )}
-
       {!exp ? (
         <p className="text-muted-foreground text-sm">
-          No experiments with runs yet.
+          No experiment has plot images yet. Training validates a model on the
+          plot images of a Process run: upload the flights or rover passes in
+          Files, make plot images in Process, then come back here.
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border">
+        <div className="overflow-x-auto rounded-lg border" id="track-validate">
+          <p className="text-muted-foreground border-b px-2 py-1 text-xs">
+            1 · Validate: on each date, say yes or no to a model's boxes on a
+            sample of plots.
+          </p>
           <table className="w-full text-xs" data-testid="validate-table">
             <thead className="bg-muted/40">
               <tr>
@@ -892,13 +833,97 @@ export function ValidatePlan({
           </div>
         </div>
       )}
+
+      {exp && rows.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border" id="track-health">
+          <p className="text-muted-foreground border-b px-2 py-1 text-xs">
+            2 · Model health: what to do with each model, from the plots you
+            validated. Found 75 % or more: use it as is. 10–75 %: add a crop
+            classifier (Improve). Under 10 %: try another model.
+          </p>
+          <table className="w-full text-xs" data-testid="model-health">
+            <thead className="bg-muted/40">
+              <ModelHealthHead />
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const cell = row.cells.find((c) => c.date === row.next?.date)
+                const kind = row.next?.state.kind
+                const model = nameOf(modelOn(row.plan, row.next?.date ?? ""))
+                const action =
+                  !row.next || !cell ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      title="Every date has its plots: train a model from these labels, or check how well one counts"
+                      onClick={() =>
+                        navigate({ to: "/training", search: { tab: "models" } })
+                      }
+                      data-testid={`validate-next-train-${row.object}`}
+                    >
+                      Train <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                    </Button>
+                  ) : kind === "prepare" ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      title={`${model} runs on a sample of this date's plots and boxes everything it might count (a minute or two). Then you validate them.`}
+                      disabled={busy.has(`${row.object}:${cell.date}`)}
+                      onClick={() => void prepare(row.object, cell)}
+                      data-testid={`validate-next-go-${row.object}`}
+                    >
+                      <Wand2 className="mr-1 h-3.5 w-3.5" /> Prepare{" "}
+                      {fmt(cell.date)}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      disabled={kind === "preparing"}
+                      title={
+                        kind === "preparing"
+                          ? `${model} is boxing this date's plots; this updates when it's done.`
+                          : `Answer yes or no on each box, draw any the model missed, then Plot validated.${
+                              row.next.state.validated
+                                ? ` ${row.next.state.validated} validated here so far.`
+                                : ""
+                            }`
+                      }
+                      onClick={() => validate(row, cell)}
+                      data-testid={`validate-next-go-${row.object}`}
+                    >
+                      {kind === "preparing" ? "Preparing" : "Validate"}{" "}
+                      {fmt(cell.date)}
+                      {kind !== "preparing" && (
+                        <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                      )}
+                    </Button>
+                  )
+                return (
+                  <ModelHealthRow
+                    key={`health:${row.object}`}
+                    object={row.object}
+                    model={nameOf(row.plan.model)}
+                    health={row.health}
+                    fmt={fmt}
+                    action={action}
+                  />
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
       {rows.length > 0 && (
-        <div className="space-y-3" data-testid="validate-sections">
+        <div
+          className="space-y-3"
+          data-testid="validate-sections"
+          id="track-improve"
+        >
           <div className="flex flex-wrap items-center gap-1 border-b">
             {(
               [
-                ["loop", "Classifier loop"],
-                ["checks", "Compare models"],
+                ["loop", "3 · Improve (crop classifier)"],
+                ["checks", "4 · Model check (count error per date)"],
                 ["help", "How validating works"],
               ] as const
             ).map(([k, label]) => (
@@ -1140,5 +1165,51 @@ function Cell({
     >
       {state.kind === "no-model" ? "no model" : "no plot images"}
     </span>
+  )
+}
+
+const TRACK = [
+  ["validate", "Validate", "yes / no on a sample of plots per date"],
+  ["health", "Model health", "use it, add a classifier, or try another"],
+  ["improve", "Improve", "crop classifier loop until counts settle"],
+  ["check", "Model check", "count error per date, threshold"],
+  ["use", "Use", "run it on every plot; counts go to Analyze"],
+] as const
+
+/** The counting track for an object, in the paper's order. */
+function TrackStrip({ onGo }: { onGo: (k: string) => void }) {
+  return (
+    <ol
+      className="flex flex-wrap items-stretch gap-1.5 text-xs"
+      data-testid="training-track"
+    >
+      {TRACK.map(([k, label, hint], i) => (
+        <li key={k}>
+          {k === "use" ? (
+            <span
+              className="bg-muted/50 block rounded-md border px-2 py-1"
+              title="Process → run → Models runs the chosen model on every plot"
+            >
+              <span className="font-medium">
+                {i + 1} · {label}
+              </span>
+              <span className="text-muted-foreground block">{hint}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onGo(k)}
+              className="hover:bg-muted block rounded-md border px-2 py-1 text-left"
+              data-testid={`training-track-${k}`}
+            >
+              <span className="font-medium">
+                {i + 1} · {label}
+              </span>
+              <span className="text-muted-foreground block">{hint}</span>
+            </button>
+          )}
+        </li>
+      ))}
+    </ol>
   )
 }

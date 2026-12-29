@@ -3186,6 +3186,17 @@ export type ApiReferenceDataIdDatasetIdGetDatasetData = {
 
 export type ApiReferenceDataIdDatasetIdGetDatasetResponse = (ReferenceDatasetOutput);
 
+export type AnalyzedColumnsInput = {
+    columns: Array<(string)>;
+};
+
+export type ApiReferenceDataIdDatasetIdAnalyzedMarkAnalyzedData = {
+    datasetId: string;
+    requestBody: AnalyzedColumnsInput;
+};
+
+export type ApiReferenceDataIdDatasetIdAnalyzedMarkAnalyzedResponse = (ReferenceDatasetOutput);
+
 export type ApiReferenceDataIdDatasetIdDeleteDatasetData = {
     datasetId: string;
 };
@@ -3218,6 +3229,7 @@ export type ApiReferenceDataParseHeadersParseHeadersData = {
 export type ApiReferenceDataParseHeadersParseHeadersResponse = (ParseHeadersResponse);
 
 export type ApiReferenceDataUploadUploadData = {
+    analyzedColumnsJson?: (string | null);
     columnMappingJson: string;
     date?: (string | null);
     experiment?: (string | null);
@@ -3228,6 +3240,7 @@ export type ApiReferenceDataUploadUploadData = {
     name: string;
     originalObject?: (string | null);
     population?: (string | null);
+    season?: (string | null);
     sheets?: (string | null);
 };
 

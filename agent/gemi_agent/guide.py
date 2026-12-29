@@ -27,7 +27,7 @@ from .tools import TOOLS, _bool, _int, _str, _tool, client, process_tab
 
 STEP_TITLE = {"data_sync": "Upload", "image_review": "Image review", "gcp_selection": "Ground control points",
               "orthomosaic": "Orthomosaic", "plot_boundary_prep": "Plot boundaries",
-              "split_orthomosaic": "Plot images", "trait_extraction": "Trait extraction", "inference": "Inference",
+              "split_orthomosaic": "Plot images", "trait_extraction": "Trait extraction", "inference": "Models",
               "plot_marking": "Plot marking", "stitching": "Stitching", "associate_boundaries": "File plots by boundary"}
 
 # ── what only the person knows ───────────────────────────────────────────────
@@ -407,6 +407,11 @@ def _plan(kind: str, step: str, run: dict) -> dict:
         if step == "orthomosaic":
             gcp = (run["steps"].get("gcp_selection") or {}).get("status") == "completed"
             args = {k: scope[k] for k in ("experiment", "location", "population", "date", "platform", "sensor")}
+            # The run's own upload batches: another run of the same day (a low pass, a second treatment)
+            # is not mixed in, and the job is filed on this run, not the day's first one.
+            ids = (run.get("uploadScope") or {}).get("datasetShortIds") or []
+            if ids:
+                args["dataset_short_ids"] = list(ids)
             if not gcp:
                 args["skip_gcps"] = True
             if facts.get("ortho_quality"):
@@ -979,7 +984,7 @@ _tool(continue_run, "Carry one pipeline run forward by itself: makes each due ca
        "plots": {"type": "array", "items": _int,
                  "description": "rover stitching only: stitch just these plot numbers, when the person asked for some "
                                 "plots and not all"},
-       "model": {**_str, "description": "the model for the Inference step, when the person has named one: "
+       "model": {**_str, "description": "the model for the Models step, when the person has named one: "
                                         "huggingface:<model id>, roboflow:<model id> or weights:<path>"}},
       ["run"], track=False, group="status")
 _tool(run_facts, "What the person has said about a run (field design file, field orientation, the rover's start "

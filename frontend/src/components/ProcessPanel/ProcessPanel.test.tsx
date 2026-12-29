@@ -27,7 +27,7 @@ const proc = (status: Process["status"]): Process => ({
   id: "p1",
   type: "processing",
   status,
-  title: "Data Sync",
+  title: "Data sync",
   items: [],
   createdAt: new Date(),
 })
@@ -44,7 +44,7 @@ describe("ProcessPanel", () => {
         <ProcessPanel />
       </QueryClientProvider>,
     )
-    expect(screen.getByText("Data Sync")).toBeInTheDocument()
+    expect(screen.getByText("Data sync")).toBeInTheDocument()
     act(() => {
       vi.advanceTimersByTime(AUTO_DISMISS_MS)
     })
@@ -63,7 +63,7 @@ describe("ProcessPanel", () => {
       vi.advanceTimersByTime(AUTO_DISMISS_MS * 3)
     })
     expect(removeProcess).not.toHaveBeenCalled()
-    expect(screen.getByText("Data Sync")).toBeInTheDocument()
+    expect(screen.getByText("Data sync")).toBeInTheDocument()
   })
 
   it("stays open while a job is running", () => {
@@ -76,6 +76,6 @@ describe("ProcessPanel", () => {
     act(() => {
       vi.advanceTimersByTime(AUTO_DISMISS_MS * 3)
     })
-    expect(screen.getByText("Data Sync")).toBeInTheDocument()
+    expect(screen.getByText("Data sync")).toBeInTheDocument()
   })
 })

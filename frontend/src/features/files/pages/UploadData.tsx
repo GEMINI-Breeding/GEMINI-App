@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { platformFromMaker } from "@/features/files/lib/sensorKit"
+import { useAerialScopeContext } from "@/features/process/components/AerialScopePicker"
 import { WeatherUploadDialog } from "@/features/weather/components/WeatherUploadDialog"
 import { getToken } from "@/lib/auth"
 import { openUrl } from "@/lib/platform"
@@ -37,6 +38,7 @@ import {
 
 const WIZARD_DATA_KINDS: Record<string, ImportDataKind> = {
   "Trait Data": "trait",
+  "Field Measurements": "trait",
   "Genomic Data": "genomic",
 }
 
@@ -110,6 +112,7 @@ export function UploadData() {
       : undefined
 
   const { resolveScope } = useResolveScope()
+  const appScope = useAerialScopeContext()
 
   /**
    * On wizard-dropzone file drop, materialise any "create new" entries
@@ -324,6 +327,28 @@ export function UploadData() {
               value={selectedFileType}
               onChange={(t) => {
                 setSelectedFileType(t)
+                // Start from the scope the rest of the app is on.
+                setScope((prev) => {
+                  if (Object.keys(prev).length) return prev
+                  const next: Record<string, EntityChoice> = {}
+                  const pairs: [string, string | null, string][] = [
+                    [
+                      "experiment",
+                      appScope.experimentId,
+                      appScope.experimentName,
+                    ],
+                    ["season", appScope.seasonId, appScope.seasonName],
+                    ["location", appScope.siteId, appScope.siteName],
+                    [
+                      "population",
+                      appScope.populationId,
+                      appScope.populationName,
+                    ],
+                  ]
+                  for (const [k, id, name] of pairs)
+                    if (id && name) next[k] = { kind: "existing", id, name }
+                  return next
+                })
                 setRgbTifPath(null)
                 setDemTifPath(null)
                 setWizardFiles(null)

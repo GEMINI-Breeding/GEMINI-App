@@ -126,7 +126,7 @@ test.describe("Canopy temperature from a thermal orthomosaic", () => {
       `/process/${wsId}/tool?runId=${runId}&step=plot_boundary_prep`,
     )
     await expect(
-      page.getByRole("heading", { name: /plot boundary prep/i }),
+      page.getByRole("heading", { name: /plot boundaries/i }),
     ).toBeVisible()
     await tilejson
     // Outer boundary straight from the ortho's extent (main's

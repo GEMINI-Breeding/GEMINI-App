@@ -7,7 +7,6 @@
 import { Loader2, Save } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
-
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -22,7 +21,10 @@ import { Label } from "@/components/ui/label"
 import { uploadFileChunked } from "@/lib/chunkedUpload"
 import {
   type ColumnSetup,
+  type DateOrder,
+  dateOrderOf,
   guessRole,
+  hourColumn,
   isTemperatureRole,
   mainSpan,
   outName,
@@ -38,12 +40,34 @@ import {
   tidy,
   toCsv,
   weatherFolder,
+  withHour,
 } from "../lib/weather"
+import { PlantingDates } from "./PlantingDates"
 
 /** Roles one station has one of: a second guess of these is left out. */
+/** A file's text: a workbook's first sheet as CSV (dates as YYYY-MM-DD HH:MM). */
+async function fileText(f: File): Promise<string> {
+  if (!/\.(xlsx|xlsm|xls|ods)$/i.test(f.name)) return f.text()
+  const XLSX = await import("xlsx")
+  const wb = XLSX.read(await f.arrayBuffer(), {
+    type: "array",
+    cellDates: true,
+  })
+  const sheet = wb.Sheets[wb.SheetNames[0] ?? ""]
+  if (!sheet) return ""
+  return XLSX.utils.sheet_to_csv(sheet, {
+    dateNF: "yyyy-mm-dd hh:mm",
+    // Numbers as stored, not as the sheet rounds them for display.
+    rawNumbers: true,
+    blankrows: false,
+  })
+}
+
 const SINGLE: Role[] = [
   "time",
   "air_temp",
+  "air_temp_max",
+  "air_temp_min",
   "rh",
   "vpd",
   "solar",
@@ -87,7 +111,7 @@ export function WeatherUploadDialog({
     ;(async () => {
       try {
         const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name))
-        const texts = await Promise.all(sorted.map((f) => f.text()))
+        const texts = await Promise.all(sorted.map(fileText))
         if (!live) return
         const parsed = texts.map((t) => parseTable(t, headerRow))
         setTables(parsed)
@@ -136,20 +160,47 @@ export function WeatherUploadDialog({
   ).length
   // The dates to keep: by default the span holding the data, without stray
   // dates from a logger clock reset.
+  // Day/month or month/day: read from the file when any date settles it,
+  // else the person says (and nothing is saved until they do).
+  const timeName = setup.find((c) => c.role === "time")?.name
+  const detectedOrder = useMemo(() => {
+    if (!timeName) return "iso" as const
+    const vals: string[] = []
+    for (const t of tables) {
+      const i = t.names.indexOf(timeName)
+      if (i >= 0) for (const r of t.rows) vals.push(r[i] ?? "")
+    }
+    return dateOrderOf(vals)
+  }, [tables, timeName])
+  const [askedOrder, setAskedOrder] = useState<DateOrder | "">("")
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new file set asks again
+  useEffect(() => setAskedOrder(""), [files])
+  const order: DateOrder | null =
+    detectedOrder === "ambiguous"
+      ? askedOrder || null
+      : detectedOrder === "iso"
+        ? "mdy"
+        : detectedOrder
   const span = useMemo(() => {
-    const ti = setup.find((c) => c.role === "time")
-    if (!ti) return { from: "", to: "", outside: [] as string[] }
+    if (!timeName || !order)
+      return { from: "", to: "", outside: [] as string[] }
     const times: string[] = []
     for (const t of tables) {
-      const i = t.names.indexOf(ti.name)
+      const i = t.names.indexOf(timeName)
       if (i < 0) continue
+      const hn = hourColumn(t.names)
+      const h = hn && hn !== timeName ? t.names.indexOf(hn) : -1
       for (const r of t.rows) {
-        const v = parseTime(r[i] ?? "")
+        const v = withHour(
+          parseTime(r[i] ?? "", order),
+          h >= 0 ? r[h] : undefined,
+        )
         if (v) times.push(v)
       }
     }
     return mainSpan(times)
-  }, [tables, setup])
+  }, [tables, timeName, order])
+  const hourName = tables[0] ? hourColumn(tables[0].names) : undefined
   const [keepFrom, setKeepFrom] = useState("")
   const [keepTo, setKeepTo] = useState("")
   useEffect(() => {
@@ -158,10 +209,10 @@ export function WeatherUploadDialog({
   }, [span.from, span.to])
   const result = useMemo(
     () =>
-      tables.length && setup.length
-        ? tidy(tables, setup, minutes, { from: keepFrom, to: keepTo })
+      tables.length && setup.length && order
+        ? tidy(tables, setup, minutes, { from: keepFrom, to: keepTo }, order)
         : null,
-    [tables, setup, minutes, keepFrom, keepTo],
+    [tables, setup, minutes, keepFrom, keepTo, order],
   )
   const hasTime = setup.some((c) => c.role === "time")
   const sample = (i: number) =>
@@ -216,7 +267,7 @@ export function WeatherUploadDialog({
         })
       }
       toast.success(
-        `Saved ${result.rows.length.toLocaleString()} rows for ${station} (Analyze → Weather).`,
+        `Saved ${result.rows.length.toLocaleString()} rows for ${station} (Files → View → Weather).`,
       )
       onClose()
     } catch (e) {
@@ -420,6 +471,55 @@ export function WeatherUploadDialog({
           </table>
         </div>
 
+        <PlantingDates
+          experiment={scope.experiment}
+          season={scope.season}
+          site={scope.location}
+        />
+
+        {detectedOrder === "ambiguous" && (
+          <div
+            className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs dark:bg-amber-950/30"
+            data-testid="wx-date-order"
+          >
+            <p className="mb-1.5">
+              Every date in this file could be read either way (for example{" "}
+              {sample(setup.findIndex((c) => c.role === "time")) || "05/06"}).
+              How does it write them?
+            </p>
+            <div className="flex gap-1.5">
+              {(
+                [
+                  ["mdy", "Month/day (5/6 = 6 May)"],
+                  ["dmy", "Day/month (5/6 = 5 June)"],
+                ] as const
+              ).map(([v, label]) => (
+                <Button
+                  key={v}
+                  size="sm"
+                  variant={askedOrder === v ? "default" : "outline"}
+                  className="h-7 text-xs"
+                  aria-pressed={askedOrder === v}
+                  onClick={() => setAskedOrder(v)}
+                  data-testid={`wx-date-order-${v}`}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
+        {detectedOrder === "dmy" && (
+          <p className="text-muted-foreground text-xs">
+            Dates read day first (a day above 12 settles it).
+          </p>
+        )}
+        {hourName && (
+          <p className="text-muted-foreground text-xs">
+            Hours taken from the “{hourName}” column.
+          </p>
+        )}
+
         {result && (
           <p className="text-muted-foreground text-xs" data-testid="wx-summary">
             {hasTime ? (
@@ -454,6 +554,7 @@ export function WeatherUploadDialog({
             disabled={
               saving ||
               !hasTime ||
+              !order ||
               !result?.rows.length ||
               !station.trim() ||
               !scope.experiment ||

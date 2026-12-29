@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -280,13 +281,21 @@ class Markings:
         return out
 
     @property
-    def directory(self) -> str:
+    def population_directory(self) -> str:
         # Raw/{year}/{experiment}/{location}/{population}/… → the population's
-        # PlotMarkings store (frontend lib/groundTrack.plotMarkingsDirectory).
+        # PlotMarkings store: the latest marking, where a new date starts from
+        # (frontend lib/groundTrack.plotMarkingsDirectory).
         parts = self.track.prefix.strip("/").split("/")
-        if len(parts) < 5 or parts[0] != "Raw":
+        if len(parts) < 7 or parts[0] != "Raw":
             raise RuntimeError(f"cannot derive the population from {self.track.prefix}")
         return "Processed/" + "/".join(parts[1:5]) + "/PlotMarkings"
+
+    @property
+    def directory(self) -> str:
+        # This date's (and platform's) own markings: stitching and plot images
+        # use these, never another date's track (lib/groundTrack.dateMarkingsDirectory).
+        parts = self.track.prefix.strip("/").split("/")
+        return f"{self.population_directory}/{parts[5]}/{parts[6]}"
 
     def _write(self) -> None:
         self.plots.sort(key=lambda p: p["plot_id"])
@@ -361,11 +370,39 @@ class Markings:
         }
         if int(self.layout.get("lanes") or 1) > 1:
             snapshot["layout"] = self.layout
-        return self.track.client.save_version(self.directory, snapshot, name, overwrite)
+        c = self.track.client
+        first = not c.versions(self.directory)
+        res = c.save_version(self.directory, snapshot, name, overwrite)
+        date = self.track.prefix.strip("/").split("/")[5]
+        if first:
+            # Not from a date older than the newest copy kept for the population: marking an
+            # earlier date later must not make new dates start from it (as the app does).
+            try:
+                kept = [m.group(1) for v in c.versions(self.population_directory)
+                        if (m := re.search(r"from (\d{4}-\d{2}-\d{2})", v.get("name") or ""))]
+            except Exception:
+                kept = []
+            first = not kept or date >= max(kept)
+        if first:  # where the next new date starts from (later corrections stay with this date)
+            try:
+                c.save_version(self.population_directory, snapshot, f"from {self.track.prefix.split('/')[5]}")
+            except Exception:
+                pass
+        return res
 
     def pull(self, version: Optional[int]) -> int:
-        """Replace the working copy with a saved version."""
-        res = self.track.client.load_version(self.directory, version)
+        """Replace the working copy with a saved version: this date's, else an
+        older one kept for the population when it was made on this track."""
+        c = self.track.client
+        if c.versions(self.directory) or version:
+            res = c.load_version(self.directory, version)
+        else:
+            parts = self.track.prefix.strip("/").split("/")
+            res = population_marking_for(c, self.population_directory, parts[5],
+                                         parts[6] if len(parts) > 6 else None)
+            if res is None:
+                raise RuntimeError("no markings saved for this date yet: mark the plots here, or open Plot "
+                                   "marking in the app for this date (it starts from the latest date's markings)")
         layout = (res.get("state_snapshot") or {}).get("layout")
         self.layout = dict(layout) if layout else {"lanes": 1, "split": "top_bottom"}
         self.layout_path.write_text(json.dumps(self.layout))
@@ -432,3 +469,107 @@ def submit_stitch(markings: Markings, plot_ids: Optional[list[int]], settings: d
         params["device"] = device
     job = track.client.submit_job("RUN_STITCH", params, experiment_id)
     return {"job_id": job.get("id"), "output_prefix": out, "plots": len(plots), "settings": params["settings"]}
+
+
+def population_marking_for(c, population_directory: str, date: str,
+                           platform: Optional[str] = None) -> Optional[dict]:
+    """The newest marking kept for the population that was made on this date's
+    track (markings were once kept per population, each date's save a new
+    version), else None. With `platform`, only that platform's track (two
+    platforms can pass a field on one day)."""
+    at = f"/{date}/{platform}/" if platform else f"/{date}/"
+    made = lambda res: at in ((((res or {}).get("state_snapshot") or {}).get("track") or {})
+                                       .get("imagesPrefix") or "")
+    try:
+        res = c.load_version(population_directory)
+    except Exception:
+        return None
+    if made(res):
+        return res
+    try:
+        older = sorted((v for v in c.versions(population_directory) if not v.get("is_active")),
+                       key=lambda v: -int(v.get("version") or 0))[:30]
+    except Exception:
+        return None
+    for v in older:
+        try:
+            res = c.load_version(population_directory, int(v["version"]))
+        except Exception:
+            continue
+        if made(res):
+            return res
+    return None
+
+
+# ── Which device made a date's ground data ─────────────────────────────────
+# The platform is one of Drone, Rover, Handheld; the device under it decides
+# the device-specific steps. Same rules as the app's deviceProfile.ts.
+_IMG = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic")
+DEVICES = {
+    "amiga": {"label": "Amiga rover", "gps_source": "the rover log's own GPS", "needs_extraction": True,
+              "plot_images_from": "frames",
+              "why": "full-resolution frames count small objects best and skip the stitch"},
+    "phone-rig": {"label": "Phone rig", "gps_source": "each frame's JSON file (read by Data sync)",
+                  "needs_extraction": False, "plot_images_from": "frames",
+                  "why": "phone frames are high resolution and placed one by one"},
+    "camera-gps": {"label": "Camera with GPS", "gps_source": "the photos' EXIF GPS, or a GPS log for the date",
+                   "needs_extraction": False, "plot_images_from": "frames",
+                   "why": "each photo is placed by its own GPS"},
+    "camera": {"label": "Camera without GPS", "gps_source": "none: photos are paired with the field design in order",
+               "needs_extraction": False, "plot_images_from": "photos",
+               "why": "no GPS, so one photo per plot in the design's order (skill plot-photos)"},
+}
+
+
+def is_flight_log(path: str) -> bool:
+    """A drone flight controller's .bin log (ArduPilot dataflash: numbered, or kept in a
+    logs/ folder), which is not a rover log. Same rule as the app's deviceProfile.isFlightLog."""
+    name = path.rsplit("/", 1)[-1]
+    name = name[:-4] if name.lower().endswith(".bin") else name
+    return bool(re.search(r"(^|/)logs/", path, re.I)) or name.isdigit()
+
+
+def photos_have_gps(c, names: list[str]) -> Optional[bool]:
+    """Whether a date's photos carry their own GPS, from the EXIF of up to three of them
+    (first, middle, last); None when none could be read."""
+    photos = [n for n in names if n.lower().endswith((".jpg", ".jpeg", ".heic", ".tif", ".tiff"))]
+    if not photos:
+        return None
+    try:
+        from io import BytesIO
+        from PIL import Image
+    except ImportError:
+        return None
+    read = 0
+    for name in dict.fromkeys([photos[0], photos[len(photos) // 2], photos[-1]]):
+        try:
+            gps = Image.open(BytesIO(c.download(name))).getexif().get_ifd(0x8825)
+        except Exception:
+            continue
+        read += 1
+        if gps and gps.get(2) and gps.get(4):     # GPSLatitude and GPSLongitude
+            return True
+    return False if read else None
+
+
+def device_of(paths: list[str], exif_gps: Optional[bool] = None) -> Optional[dict]:
+    """The device behind one date's raw files, or None with nothing to go by."""
+    stem = lambda p: p.rsplit("/", 1)[-1].rsplit(".", 1)[0]  # noqa: E731
+    low = [p.lower() for p in paths]
+    frames = {stem(p) for p in low if p.endswith(_IMG)}
+    meta = [stem(p) for p in low if "/metadata/" in p and p.endswith(".json")]
+    rig = any(f"/{d}/" in p for p in low for d in ("meta_json", "rgb_jpg", "flir_jpg", "depth_tiff")) \
+        or any(p.endswith("/collection.json") for p in low) \
+        or (bool(meta) and sum(m in frames for m in meta) >= max(1, len(meta) / 2))
+    gps_log = any(p.endswith((".gpx", ".nmea", ".pos", ".ubx")) or re.search(r"(^|/)gps[^/]*\.csv$", p)
+                  for p in low)
+    if rig:
+        key = "phone-rig"
+    elif any((p.endswith(".bin") and not is_flight_log(p)) or p.endswith("/metadata/msgs_synced.csv") or "/disparity/" in p
+             or "/images/top/" in p for p in low):  # a rover log, or what its extraction leaves
+        key = "amiga"
+    elif frames:
+        key = "camera" if exif_gps is False and not gps_log else "camera-gps"
+    else:
+        return None
+    return {"device": key, **DEVICES[key]}

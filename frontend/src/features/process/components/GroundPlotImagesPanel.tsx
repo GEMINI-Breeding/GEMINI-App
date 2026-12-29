@@ -15,8 +15,9 @@ import { Camera, Images, Layers, Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"
 
 import { type FileMetadata, FilesService } from "@/client"
+import { authHeaders } from "@/components/Common/PlotImage"
 import { Button } from "@/components/ui/button"
-import { DEFAULT_BUCKET } from "@/features/files/lib/download"
+import { apiUrl, DEFAULT_BUCKET } from "@/features/files/lib/download"
 import { AssociationPanel } from "@/features/process/components/AssociationPanel"
 import { PlotImageGrid } from "@/features/process/components/PlotImageGrid"
 import {
@@ -48,17 +49,64 @@ function rowLabel(row: Record<string, unknown>): string {
   return [plot && `plot ${plot}`, acc].filter(Boolean).join(" · ") || "—"
 }
 
+/** The field designs uploaded for this population (Files → Field Design). */
+function useStoredDesigns(scope: AerialScope | null) {
+  const prefix = scope
+    ? `Raw/${scope.year}/${scope.experiment}/${scope.location}/${scope.population}/FieldDesign/`
+    : ""
+  return useQuery<string[]>({
+    queryKey: ["files", "list", prefix, "designs"],
+    queryFn: async () =>
+      (
+        ((await FilesService.apiFilesListFilePathListFiles({
+          filePath: `${DEFAULT_BUCKET}/${prefix}`,
+        })) as FileMetadata[] | null) ?? []
+      )
+        .map((f) => f.object_name ?? "")
+        .filter((n) => /\.(csv|xlsx?)$/i.test(n)),
+    enabled: isLoggedIn() && Boolean(prefix),
+    retry: false,
+  })
+}
+
+async function readStoredDesign(objectName: string) {
+  const res = await fetch(
+    apiUrl(`/api/files/download/${DEFAULT_BUCKET}/${objectName}`),
+    { headers: authHeaders() },
+  )
+  if (!res.ok) throw new Error(`Couldn't read ${objectName}`)
+  const name = objectName.split("/").pop() ?? "design.csv"
+  const { rows } = await readDesignFile(new File([await res.blob()], name))
+  return { name, rows }
+}
+
 function DesignPicker({
   design,
   onPick,
   label,
+  stored = [],
 }: {
   design: { name: string; rows: Record<string, unknown>[] } | null
   onPick: (d: { name: string; rows: Record<string, unknown>[] } | null) => void
   label: string
+  /** Field designs already uploaded for this population: offered first. */
+  stored?: string[]
 }) {
   return (
     <span className="flex flex-wrap items-center gap-2">
+      {!design &&
+        stored.map((n) => (
+          <Button
+            key={n}
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-xs"
+            data-testid="ground-design-stored"
+            onClick={() => void readStoredDesign(n).then(onPick)}
+          >
+            Use {n.split("/").pop()}
+          </Button>
+        ))}
       <label className="flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1">
         <input
           type="file"
@@ -98,6 +146,7 @@ export function GroundPlotImagesPanel({
   onRunStitched,
   onRunFrames,
   onRunPhotos,
+  plotPath,
 }: {
   /** The run's processed files (for the stitched source). */
   files: FileMetadata[]
@@ -112,6 +161,8 @@ export function GroundPlotImagesPanel({
   onRunFrames: (design?: Record<string, unknown>[]) => void
   /** File each photo under its plot (photos with no GPS, one per plot). */
   onRunPhotos: (pairs: PhotoPair[]) => void
+  /** The run's chosen way to plot images, the default source. */
+  plotPath?: Source
 }) {
   const framesPrefix = scope ? plotFramesPrefix(scope, batchLabel) : ""
   const manifest = useQuery({
@@ -120,7 +171,9 @@ export function GroundPlotImagesPanel({
     enabled: isLoggedIn() && Boolean(framesPrefix),
   })
   const [source, setSource] = useState<Source | null>(null)
-  const src: Source = source ?? (manifest.data ? "frames" : "stitched")
+  const storedDesigns = useStoredDesigns(scope)
+  const src: Source =
+    source ?? plotPath ?? (manifest.data ? "frames" : "stitched")
   const images = useQuery<FileMetadata[]>({
     queryKey: ["files", "list", `${framesPrefix}straightened/`, running],
     queryFn: async () =>
@@ -246,7 +299,12 @@ export function GroundPlotImagesPanel({
             <DesignPicker
               design={design}
               onPick={setDesign}
-              label="Field design (no GPS)…"
+              label={
+                storedDesigns.data?.length
+                  ? "Another file…"
+                  : "Field design (no GPS)…"
+              }
+              stored={storedDesigns.data}
             />
             {design && (
               <span className="text-muted-foreground">
@@ -283,7 +341,12 @@ export function GroundPlotImagesPanel({
             <DesignPicker
               design={design}
               onPick={setDesign}
-              label="Choose the field design (CSV)…"
+              label={
+                storedDesigns.data?.length
+                  ? "Another file…"
+                  : "Choose the field design (CSV)…"
+              }
+              stored={storedDesigns.data}
             />
             <span className="text-muted-foreground">
               {photos.isLoading

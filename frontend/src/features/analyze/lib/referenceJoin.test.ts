@@ -6,6 +6,7 @@ import {
   isRefColumn,
   type RefDataset,
   refColumnName,
+  sheetInSeason,
 } from "./referenceJoin"
 
 const row = (
@@ -118,5 +119,32 @@ describe("attachReference", () => {
   it("identifies reference columns by name", () => {
     expect(isRefColumn(refColumnName("LAI", "Hand LAI"))).toBe(true)
     expect(isRefColumn("height")).toBe(false)
+  })
+})
+
+describe("sheetInSeason with season ranges and uploaded seasons", () => {
+  const wheat = {
+    name: "2025-26 wheat",
+    start: "2025-10-01",
+    end: "2026-06-30",
+  }
+  it("uses the season's start and end when it has a range", () => {
+    expect(sheetInSeason("2026-03-15", wheat)).toBe(true)
+    expect(sheetInSeason("2025-02-10", wheat)).toBe(false)
+  })
+  it("ignores a range saved by default that misses the planting", () => {
+    // Made on 13 Oct with a month's default range; planted 1 Jun.
+    const s = {
+      name: "2026",
+      planting: "2026-06-01",
+      start: "2026-10-13",
+      end: "2026-11-12",
+    }
+    expect(sheetInSeason("2026-07-13", s)).toBe(true)
+    expect(sheetInSeason("2025-07-13", s)).toBe(false)
+  })
+  it("keeps a sheet uploaded to a season in that season only", () => {
+    expect(sheetInSeason(null, { name: "2026" }, "2025")).toBe(false)
+    expect(sheetInSeason(null, { name: "2025" }, "2025")).toBe(true)
   })
 })

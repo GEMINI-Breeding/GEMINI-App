@@ -8,6 +8,7 @@ batch after the parts in flight.
 """
 from __future__ import annotations
 
+from urllib.parse import quote
 import json
 import os
 import re
@@ -35,8 +36,10 @@ DATA_TYPES = {
     # A GPS track for photos of the same date, platform and sensor (a drone's
     # ArduPilot log, a handheld GPS's GPX/NMEA/CSV/RTK .pos): Data Sync reads
     # it from the photos' Metadata/ folder and matches it by capture time.
+    # A folder of one .json per photo, named like the photo (a phone rig's
+    # meta_json/), gives each photo its own position instead.
     "gps_log": {"label": "GPS Logs", "subdir": "Metadata",
-                "ext": (".bin", ".log", ".tlog", ".gpx", ".nmea", ".pos", ".csv", ".txt"), "extract": False},
+                "ext": (".bin", ".log", ".tlog", ".gpx", ".nmea", ".pos", ".csv", ".txt", ".json"), "extract": False},
 }
 
 
@@ -137,6 +140,27 @@ def check_kit(platform: str, sensor: str) -> tuple[str, str]:
     return p, (f"{t}-{slug}" if slug else t)
 
 
+def season_for(client: Client, experiment: str, date: str) -> Optional[str]:
+    """The experiment's season whose start and end dates cover `date` (the
+    narrowest), or None. A season made without dates (start = end) covers nothing."""
+    from datetime import date as _d
+    try:
+        when = _d.fromisoformat(date[:10])
+        seasons = client.get_json(f"/api/seasons?experiment_name={quote(experiment)}") or []
+    except Exception:
+        return None
+    best = None
+    for s in seasons if isinstance(seasons, list) else []:
+        try:
+            a = _d.fromisoformat(str(s.get("season_start_date"))[:10])
+            b = _d.fromisoformat(str(s.get("season_end_date"))[:10])
+        except ValueError:
+            continue
+        if (b - a).days >= 1 and a <= when <= b and (best is None or (b - a) < best[0]):
+            best = ((b - a), s.get("season_name"))
+    return best[1] if best else None
+
+
 def start(client: Client, files: list[Path], *, experiment: str, site: str, population: str, date: str,
           platform: str, sensor: str, data_type: str, parallel: int = 3, dataset_id: Optional[str] = None,
           extract: Optional[bool] = None, run_of_day: str = "", treatment: str = "", source_folder: str = "",
@@ -155,7 +179,9 @@ def start(client: Client, files: list[Path], *, experiment: str, site: str, popu
     exp = client.ensure_entity("experiments", experiment)
     client.ensure_entity("sites", site, experiment_name=experiment)
     client.ensure_entity("populations", population, experiment_name=experiment)
-    client.ensure_entity("seasons", year, experiment_name=experiment)
+    # The season whose dates cover this date (a winter crop spans two years), else the year.
+    season = season_for(client, experiment, date) or year
+    client.ensure_entity("seasons", season, experiment_name=experiment)
     client.ensure_entity("sensor_platforms", platform, experiment_name=experiment)
     client.ensure_entity("sensors", sensor, experiment_name=experiment, sensor_platform_name=platform)
     skipped = 0
@@ -163,7 +189,10 @@ def start(client: Client, files: list[Path], *, experiment: str, site: str, popu
         # The same folder uploaded again (a copy restarted, a season's folder sent twice): files
         # this experiment already holds for the date, platform and sensor, under any earlier
         # upload, are not sent again.
-        have = already_uploaded(client, f"Raw/{year}/{experiment}/{site}/{population}/{date}/{platform}/{sensor}/")
+        have = already_uploaded(client, f"Raw/{season}/{experiment}/{site}/{population}/{date}/{platform}/{sensor}/")
+        if season != year:
+            # Uploaded before the season had dates, the same files sit under the year's folder.
+            have = have | already_uploaded(client, f"Raw/{year}/{experiment}/{site}/{population}/{date}/{platform}/{sensor}/")
         keep = [f for f in files if (f.name, f.stat().st_size) not in have]
         skipped = len(files) - len(keep)
         if not keep:
@@ -189,10 +218,10 @@ def start(client: Client, files: list[Path], *, experiment: str, site: str, popu
         ds = client.post_json("/api/datasets", {
             "dataset_name": name, "experiment_name": experiment,
             "dataset_info": {"files_prefix": f"gemini/Raw/{experiment}", "bucket": "gemini",
-                             "data_type_label": kind["label"], "season": year, "site": site, "population": population,
+                             "data_type_label": kind["label"], "season": season, "site": site, "population": population,
                              "collection_date": date, "platform": platform, "sensor": sensor, **labels}})
         ds_id = str(ds["id"])
-    scope_dir = f"Raw/{year}/{experiment}/{site}/{population}/{date}/{platform}/{sensor}"
+    scope_dir = f"Raw/{season}/{experiment}/{site}/{population}/{date}/{platform}/{sensor}"
     if data_type == "orthomosaic":
         # Where the app's upload puts them and its run page looks: no dataset folder, and the
         # elevation model beside the RGB in Orthomosaic-DEM/ (one is not offered as the other).

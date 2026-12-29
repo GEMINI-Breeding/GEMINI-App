@@ -30,6 +30,8 @@ import {
   ExperimentsService,
   LinesService,
   PopulationsService,
+  ReferenceDataService,
+  type ReferenceDatasetOutput,
   SeasonsService,
   type SensorOutput,
   type SensorPlatformOutput,
@@ -43,6 +45,12 @@ import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { useUploadQueue } from "@/features/files/hooks/useUploadQueue"
 import { createOrGetDatasetForUpload } from "@/features/files/lib/datasetForUpload"
+import {
+  buildReferenceSheets,
+  hasColumnsFor,
+  mappingForUse,
+  referenceColumnMapping,
+} from "@/features/import/lib/columnUse"
 import { germplasmMappingMode } from "@/features/import/lib/germplasmMode"
 import {
   humanizeImportError,
@@ -175,6 +183,9 @@ export function StepUpload({
   const [errorHint, setErrorHint] = useState<ImportErrorHint | null>(null)
   const [uploadedCount, setUploadedCount] = useState(0)
   const [uploadFailed, setUploadFailed] = useState(0)
+  const [referenceResults, setReferenceResults] = useState<
+    ReferenceSheetResult[]
+  >([])
 
   const startedRef = useRef(false)
   const abortedRef = useRef(false)
@@ -449,20 +460,67 @@ export function StepUpload({
         experimentWasEmptyRef.current = await experimentHasNoPlots(
           metadata.experimentName,
         )
-        await ingestTraitRecords({
-          mapping: columnMapping,
-          metadata,
-          germplasmReview: germplasmReview ?? null,
-          setSetupProgress,
-          tickSetup: (k) => tickSetup(k),
-          setIngestionTotal,
-          setIngestionDone,
-          abortedRef,
-          onPlotsCreated: (specs) => {
-            createdPlotSpecsRef.current = specs
-          },
-        })
+        // Field Measurements: only the columns to analyze become traits;
+        // the columns to check against become reference sheets below.
+        const analyzeMapping = mappingForUse(columnMapping, "analyze")
+        if (hasColumnsFor(columnMapping, "analyze"))
+          await ingestTraitRecords({
+            mapping: analyzeMapping,
+            metadata,
+            germplasmReview: germplasmReview ?? null,
+            setSetupProgress,
+            tickSetup: (k) => tickSetup(k),
+            setIngestionTotal,
+            setIngestionDone,
+            abortedRef,
+            onPlotsCreated: (specs) => {
+              createdPlotSpecsRef.current = specs
+            },
+          })
         if (abortedRef.current) return
+        if (hasColumnsFor(columnMapping, "check")) {
+          const label = (files[0]?.name ?? "Field measurements").replace(
+            /\.[^.]+$/,
+            "",
+          )
+          const sheets = buildReferenceSheets(columnMapping, label)
+          const done: ReferenceSheetResult[] = []
+          for (const sh of sheets) {
+            if (abortedRef.current) return
+            const out =
+              (await ReferenceDataService.apiReferenceDataUploadUpload({
+                name: sh.name,
+                experiment: metadata.experimentName,
+                location: sh.site,
+                population: sh.population,
+                date: sh.date,
+                season: sh.season,
+                columnMappingJson: JSON.stringify(referenceColumnMapping(sh)),
+                analyzedColumnsJson: sh.analyzed.length
+                  ? JSON.stringify(sh.analyzed)
+                  : undefined,
+                formData: {
+                  file: new File([sh.csv], `${sh.name}.csv`, {
+                    type: "text/csv",
+                  }),
+                },
+              })) as ReferenceDatasetOutput
+            done.push({
+              name: sh.name,
+              rows: sh.rows,
+              matched: out.match_report?.matched ?? null,
+              total: out.match_report?.total ?? null,
+              unmatched: out.match_report?.unmatched_examples ?? [],
+            })
+            createdRef.current.push({
+              type: "Reference sheet",
+              name: sh.name,
+              id: String(out.id ?? ""),
+            })
+            setReferenceResults([...done])
+          }
+          queryClient.invalidateQueries({ queryKey: ["reference-data"] })
+        }
         setPhase("done")
       } catch (err) {
         const msg = extractApiErrorMessage(err)
@@ -530,6 +588,10 @@ export function StepUpload({
           <RecordIngestionCard done={ingestionDone} total={ingestionTotal} />
         )}
 
+      {referenceResults.length > 0 && (
+        <ReferenceSheetsCard results={referenceResults} />
+      )}
+
       {phase === "error" && errorMessage && (
         <div
           className="border-destructive/50 bg-destructive/5 flex items-start gap-2 rounded-md border p-4"
@@ -580,6 +642,41 @@ export function StepUpload({
           Continue
         </Button>
       </div>
+    </div>
+  )
+}
+
+interface ReferenceSheetResult {
+  name: string
+  rows: number
+  matched: number | null
+  total: number | null
+  unmatched: string[]
+}
+
+/** The columns to check against, saved as reference sheets, and how many
+ *  of their plots matched the experiment's plots. */
+function ReferenceSheetsCard({ results }: { results: ReferenceSheetResult[] }) {
+  return (
+    <div
+      className="space-y-2 rounded-lg border p-4"
+      data-testid="reference-sheets"
+    >
+      <h3 className="font-medium">Saved to check image traits against</h3>
+      <ul className="space-y-1 text-sm">
+        {results.map((r) => (
+          <li key={r.name}>
+            <span className="font-medium">{r.name}</span>{" "}
+            <span className="text-muted-foreground">
+              {r.matched != null && r.total != null
+                ? `${r.matched} of ${r.total} plots matched`
+                : `${r.rows} plots`}
+              {r.unmatched.length > 0 &&
+                ` · not in the design: ${r.unmatched.slice(0, 5).join(", ")}`}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

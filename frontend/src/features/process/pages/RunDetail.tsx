@@ -57,7 +57,10 @@ import { Label } from "@/components/ui/label"
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
@@ -78,11 +81,17 @@ import {
 import { DataSyncPanel } from "@/features/process/components/DataSyncPanel"
 import { FlightCameras } from "@/features/process/components/FlightCameras"
 import { GroundPlotImagesPanel } from "@/features/process/components/GroundPlotImagesPanel"
+import { GroundTraitsPanel } from "@/features/process/components/GroundTraitsPanel"
 import { ImportOrthoDialog } from "@/features/process/components/ImportOrthoDialog"
 import { InferenceStepPanel } from "@/features/process/components/InferenceStepPanel"
 import { OrthoVersionsPanel } from "@/features/process/components/OrthoVersionsPanel"
 import { PlotImagesStepPanel } from "@/features/process/components/PlotImagesStepPanel"
+import { PlotPathChoice } from "@/features/process/components/PlotPathChoice"
 import { StepNavigator } from "@/features/process/components/StepNavigator"
+import {
+  BoundarySummary,
+  OrthoSummary,
+} from "@/features/process/components/StepSummaries"
 import { StitchResultsPanel } from "@/features/process/components/StitchResultsPanel"
 import { ThermalGpsBlockedDialog } from "@/features/process/components/ThermalGpsBlockedDialog"
 import {
@@ -106,23 +115,26 @@ import {
 } from "@/features/process/hooks/usePlotGeometry"
 import { loadActiveBoundaries } from "@/features/process/lib/activeBoundaries"
 import { s3UrlForOrtho } from "@/features/process/lib/activeOrtho"
+import { plotsByOrtho, runOrthos } from "@/features/process/lib/batchSubmit"
+import { detectDevice } from "@/features/process/lib/deviceProfile"
 import { correctionsDirectory } from "@/features/process/lib/gpsCorrections"
 import {
   findGroundTracks,
   isComplete,
   lanePlots,
   nextStitchPrefix,
-  type PlotMarkingSnapshot,
-  plotMarkingsDirectory,
   stitchVersions,
 } from "@/features/process/lib/groundTrack"
+import { fetchExifHeader, readImageGps } from "@/features/process/lib/imageGps"
 import { humanizeJobError } from "@/features/process/lib/jobErrors"
+import { loadDateMarking } from "@/features/process/lib/markingStore"
 import {
   assignCovering,
   type FolderOrtho,
   folderOrthos,
   framesOrthos,
 } from "@/features/process/lib/multiOrtho"
+import { ODM_PRESET_LIST, presetInfo } from "@/features/process/lib/odmPresets"
 import {
   buildOrthoVersions,
   mergeOrthoVersionFromJobResult,
@@ -163,6 +175,7 @@ import {
 } from "@/features/process/lib/runEvents"
 import {
   getRun,
+  NOT_NEEDED_BY_PATH,
   type Run,
   type RunTreatment,
   setStepState,
@@ -209,6 +222,8 @@ interface StepDef {
   label: string
   description: string
   kind: StepKind
+  /** The step's panel has its own start buttons (no step-wide "Run Step"). */
+  ownButtons?: boolean
   /** Phase that fully wires this step. */
   wiredIn?: "R4a" | "R4b" | "R4c" | "R5a" | "R5b" | "R5c" | "R6"
   /** The steps it actually needs. Default: every earlier required step. */
@@ -219,10 +234,22 @@ interface StepDef {
  *  on a run that starts from stitches without its frames. */
 const FRAME_STEPS = ["data_sync", "plot_marking"]
 
+/** A rover log's frames are unpacked at upload (a follow-up job of the
+ *  upload, not a run step): shown first, read-only, on runs whose files
+ *  come from a device that needs it, so a failed extraction is visible. */
+const EXTRACTION_STEP: StepDef = {
+  key: "extraction",
+  label: "Extraction",
+  description:
+    "The rover's binary logs are unpacked into frames and GPS when they are uploaded; nothing to start here.",
+  kind: "compute",
+  ownButtons: true,
+}
+
 const GROUND_STEPS: StepDef[] = [
   {
     key: "data_sync",
-    label: "Data Sync",
+    label: "Data sync",
     // A rover's extraction already carries its GPS (kept as is); photos
     // from a handheld camera get theirs here, from EXIF or a GPS log.
     description:
@@ -232,7 +259,7 @@ const GROUND_STEPS: StepDef[] = [
   },
   {
     key: "plot_marking",
-    label: "Plot Marking",
+    label: "Plot marking",
     description:
       "Navigate through raw images and mark the start and end frame for each plot row",
     kind: "interactive",
@@ -248,7 +275,7 @@ const GROUND_STEPS: StepDef[] = [
   },
   {
     key: "plot_boundary_prep",
-    label: "Plot Boundary Prep",
+    label: "Plot boundaries",
     description:
       "Draw the outer field boundary, configure plot grid dimensions, and auto-generate plot polygons from field design",
     kind: "interactive",
@@ -256,7 +283,7 @@ const GROUND_STEPS: StepDef[] = [
   },
   {
     key: "associate_boundaries",
-    label: "Plot Images",
+    label: "Plot images",
     description:
       "One set of images per plot: the stitched plots matched to their boundaries, or each plot's own raw frames between its marked start and end (no stitch needed)",
     kind: "compute",
@@ -267,8 +294,18 @@ const GROUND_STEPS: StepDef[] = [
     needs: ["data_sync"],
   },
   {
+    key: "trait_extraction",
+    label: "Trait extraction",
+    description:
+      "Vegetation fraction on each plot image (the share that is green plants), saved as a trait",
+    // Optional: Models runs on the plot images without it.
+    kind: "optional",
+    ownButtons: true,
+    needs: ["associate_boundaries"],
+  },
+  {
     key: "inference",
-    label: "Inference",
+    label: "Models",
     description: "Detection, segmentation or classification on plot images",
     kind: "interactive",
     wiredIn: "R5c",
@@ -278,7 +315,7 @@ const GROUND_STEPS: StepDef[] = [
 export const AERIAL_STEPS: StepDef[] = [
   {
     key: "data_sync",
-    label: "Data Sync",
+    label: "Data sync",
     description:
       "Give every image a capture time and position: its own EXIF GPS, or the drone's flight log or another GPS log uploaded for the date, interpolated at each capture time. The orthomosaic uses these camera positions.",
     kind: "compute",
@@ -286,14 +323,14 @@ export const AERIAL_STEPS: StepDef[] = [
   },
   {
     key: "image_review",
-    label: "Image Exclusion",
+    label: "Review images",
     description:
       "Open a satellite map of the raw images and exclude any you don't want fed to ODM (takeoff/landing frames, blurry shots, off-field captures).",
     kind: "optional",
   },
   {
     key: "gcp_selection",
-    label: "GCP Selection",
+    label: "Ground control points",
     description:
       "Match drone images to ground control points, mark GCP pixels. Optional (highly recommended for a successful orthomosaic)",
     kind: "optional",
@@ -301,14 +338,14 @@ export const AERIAL_STEPS: StepDef[] = [
   },
   {
     key: "orthomosaic",
-    label: "Orthomosaic Generation",
+    label: "Orthomosaic",
     description: "Run OpenDroneMap to create orthomosaic and DEM",
     kind: "compute",
     wiredIn: "R4a",
   },
   {
     key: "plot_boundary_prep",
-    label: "Plot Boundary Prep",
+    label: "Plot boundaries",
     description:
       "Draw the outer field boundary, configure plot grid dimensions, and auto-generate plot polygons from field design",
     kind: "interactive",
@@ -316,14 +353,14 @@ export const AERIAL_STEPS: StepDef[] = [
   },
   {
     key: "split_orthomosaic",
-    label: "Split Into Plot Images",
+    label: "Plot images",
     description:
       "One image per plot, for the plot viewer and inference (not needed for trait extraction).",
     kind: "compute",
   },
   {
     key: "trait_extraction",
-    label: "Initial Trait Extraction",
+    label: "Trait extraction",
     description:
       "Extract vegetation fraction (and canopy height when a DEM is present) per plot",
     kind: "compute",
@@ -332,7 +369,7 @@ export const AERIAL_STEPS: StepDef[] = [
   },
   {
     key: "inference",
-    label: "Inference",
+    label: "Models",
     description: "Detection, segmentation or classification on plot images",
     kind: "interactive",
     wiredIn: "R5c",
@@ -561,6 +598,8 @@ function splitParams(
 
 interface RunStepOptions {
   plotIds?: number[]
+  /** Stitch only the first few marked plots (to check the settings). */
+  firstN?: number
   settings?: Record<string, unknown>
   /** Plot images: cut from the orthomosaic, or each plot's best raw frames;
    *  ground: one photo per plot, paired with the field design. */
@@ -769,7 +808,7 @@ function StepRow(props: StepRowProps) {
                 )}
               {/* Plot images start from their card (each source has its own
                   button with its plots choice), not from a step-wide one. */}
-              {!OWN_RUN_BUTTONS.has(step.key) && (
+              {!OWN_RUN_BUTTONS.has(step.key) && !step.ownButtons && (
                 <Button
                   variant={status === "completed" ? "outline" : "default"}
                   size="sm"
@@ -950,7 +989,7 @@ function RunScopeSummary({
     ["Date", scope.date],
     ["Platform", scope.platform],
     ["Sensor", scope.sensor],
-    ["Year", scope.year],
+    ["Season", scope.year],
   ]
   return (
     <div
@@ -981,35 +1020,6 @@ function RunScopeSummary({
 
 // ── Orthomosaic options card (shown next to the orthomosaic step) ───────────
 
-const RECONSTRUCTION_QUALITY = [
-  "Draft",
-  "Standard",
-  "High Quality",
-  "Ultra",
-  "Detailed map",
-  "Plant height",
-  "Quick (boundaries + raw frames)",
-  "Custom",
-] as const
-
-const QUALITY_HINTS: Record<(typeof RECONSTRUCTION_QUALITY)[number], string> = {
-  Draft:
-    "Fastest, lowest quality — good for quick previews (5 cm/px, pc-quality lowest, feature-quality low). Canopy height: too rough to use.",
-  Standard:
-    "Balanced speed and quality — recommended for most surveys (3 cm/px, pc-quality medium, feature-quality high). Good for: plot boundaries, canopy cover, temperature; canopy height is rough.",
-  "High Quality":
-    "Slower but detailed — suitable for final deliverables (2 cm/px, pc-quality high, feature-quality ultra). Good for: counts of larger objects and canopy height.",
-  Ultra:
-    "Maximum quality, very slow — use for critical analysis (1 cm/px, pc-quality ultra, feature-quality ultra). Good for: small objects and canopy height, if memory allows.",
-  "Detailed map":
-    "Fine map, light 3D — the orthophoto at 1 cm/px for plant counts and plot images; image matching, point cloud and mesh kept light, no textured 3D model, 5 cm surface model. Fits where Ultra runs out of memory. Good for: counts of small objects; canopy height is rough.",
-  "Plant height":
-    "For canopy height — a dense point cloud and a 2 cm surface model (DSM), which height is read from (canopy top minus the bare soil in each plot), with a 2 cm orthophoto. Good for: canopy height, cover and counts of larger objects. Needs some bare soil in or near each plot.",
-  "Quick (boundaries + raw frames)":
-    "Quick map for placing plot boundaries and picking raw frames per plot — 5 cm/px from the sparse reconstruction (no dense point cloud, so wind-blown plants do not smear it); fast. Use when the full orthomosaic falls apart in wind. No canopy height.",
-  Custom: "Use the textbox below to pass raw NodeODM CLI flags.",
-}
-
 function OrthomosaicOptions({
   params,
   onChange,
@@ -1021,9 +1031,8 @@ function OrthomosaicOptions({
   onOpenImport: () => void
   hasUploadedOrthos: boolean
 }) {
-  const quality =
-    (params.reconstruction_quality as (typeof RECONSTRUCTION_QUALITY)[number]) ??
-    "Standard"
+  const quality = params.reconstruction_quality ?? "Standard"
+  const info = presetInfo(quality)
   return (
     <div className="space-y-3 rounded-md border bg-card p-3">
       {hasUploadedOrthos && (
@@ -1051,18 +1060,38 @@ function OrthomosaicOptions({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {RECONSTRUCTION_QUALITY.map((q) => (
-              <SelectItem key={q} value={q}>
-                {q}
+            {ODM_PRESET_LIST.filter((p) => p.main).map((p) => (
+              <SelectItem key={p.value} value={p.value}>
+                {p.label}
+                <span className="text-muted-foreground ml-2 text-xs">
+                  {p.meta}
+                </span>
               </SelectItem>
             ))}
+            <SelectSeparator />
+            <SelectGroup>
+              <SelectLabel className="text-muted-foreground text-xs">
+                More
+              </SelectLabel>
+              {ODM_PRESET_LIST.filter((p) => !p.main).map((p) => (
+                <SelectItem key={p.value} value={p.value}>
+                  {p.label}
+                  {p.meta && (
+                    <span className="text-muted-foreground ml-2 text-xs">
+                      {p.meta}
+                    </span>
+                  )}
+                </SelectItem>
+              ))}
+            </SelectGroup>
           </SelectContent>
         </Select>
         <p
           className="text-muted-foreground mt-1 text-xs"
           data-testid="ortho-quality-hint"
         >
-          {QUALITY_HINTS[quality]}
+          {info.meta ? `${info.meta}. ` : ""}
+          {info.hint}
         </p>
       </div>
       {quality === "Custom" && (
@@ -1431,12 +1460,78 @@ export function RunDetail() {
     enabled: isLoggedIn() && Boolean(scope) && traitDialogOpen,
   })
   const flightFiles = flightFilesQuery.data ?? []
+  // The device behind a ground run's raw files (Amiga log, phone rig, plain
+  // camera): it says where positions come from and suggests the plot-image path.
+  // Whether the photos carry their own GPS: read from the EXIF of up to three
+  // of them (first, middle, last), so a camera with no GPS is not taken for
+  // one with it. Unknown (undefined) until read, or when there are no photos.
+  const rawPhotoNames = useMemo(
+    () =>
+      (rawImagesQuery.data ?? [])
+        .map((f) => f.object_name ?? "")
+        .filter((n) => /\.(jpe?g|heic|tiff?)$/i.test(n)),
+    [rawImagesQuery.data],
+  )
+  const exifGpsQuery = useQuery<boolean | null>({
+    queryKey: ["exif-gps", rawPhotoNames[0] ?? null, rawPhotoNames.length],
+    queryFn: async () => {
+      const n = rawPhotoNames.length
+      const picks = [...new Set([0, Math.floor(n / 2), n - 1])].map(
+        (i) => rawPhotoNames[i],
+      )
+      let read = 0
+      for (const name of picks) {
+        const buf = await fetchExifHeader(name)
+        if (!buf) continue
+        read += 1
+        if (await readImageGps(buf)) return true
+      }
+      return read > 0 ? false : null
+    },
+    enabled: pipeline?.type === "ground" && rawPhotoNames.length > 0,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+  const groundDevice = useMemo(
+    () =>
+      pipeline?.type === "ground"
+        ? detectDevice(
+            (rawImagesQuery.data ?? []).map((f) => f.object_name ?? ""),
+            exifGpsQuery.data ?? undefined,
+          )
+        : null,
+    [rawImagesQuery.data, pipeline?.type, exifGpsQuery.data],
+  )
+  // The suggestion becomes the run's path only on a fresh run (nothing
+  // started yet): an older run, or one the agent drove, keeps showing the
+  // steps it went through, and the suggestion is only offered.
+  useEffect(() => {
+    if (!run || pipeline?.type !== "ground" || run.plotPath || !groundDevice)
+      return
+    const fresh = Object.values(run.steps ?? {}).every(
+      (s) => !s || ((s.status ?? "pending") === "pending" && !s.jobIds?.length),
+    )
+    if (fresh) updateRun(run.id, { plotPath: groundDevice.suggestedPath })
+  }, [run, pipeline?.type, groundDevice])
   const importedDemPath =
     (
       run?.steps.orthomosaic?.outputs as
         | { importedDemPath?: string }
         | undefined
     )?.importedDemPath ?? null
+  // The newest orthomosaic: what the finished Orthomosaic and Plot
+  // Boundary steps show a picture of.
+  const latestOrtho = scope
+    ? (buildOrthoVersions(run, scope, orthoFiles)[0] ?? null)
+    : null
+  const latestOrthoS3 = latestOrtho ? s3UrlForOrtho(latestOrtho) : null
+  const latestOrthoBytes = latestOrtho
+    ? (orthoFiles.find(
+        (f) =>
+          `${"gemini"}/${f.object_name ?? ""}` === latestOrtho.path ||
+          f.object_name === latestOrtho.path,
+      )?.size ?? null)
+    : null
+
   const traitOrtho = scope
     ? buildOrthoVersions(run, scope, orthoFiles).find(
         (v) => v.version === traitDialogState.orthoVersion,
@@ -1752,7 +1847,12 @@ export function RunDetail() {
     }
   }, [])
 
-  const steps = pipeline?.type === "ground" ? GROUND_STEPS : AERIAL_STEPS
+  const steps =
+    pipeline?.type === "ground"
+      ? groundDevice?.needsExtraction
+        ? [EXTRACTION_STEP, ...GROUND_STEPS]
+        : GROUND_STEPS
+      : AERIAL_STEPS
   // Plot boundaries are done when the scope has an active version, whoever
   // saved it: the editor, an import, the agent, or another run of the same
   // scope. The run's own record of the step may never have been updated
@@ -1775,6 +1875,17 @@ export function RunDetail() {
     (processedFilesQuery.data ?? []).some((f) =>
       (f.object_name ?? "").endsWith(framesManifest),
     )
+  // The plot images a ground run's Trait extraction measures: the stitched
+  // (or photo) plot images, else the raw-frame plots' top-down views.
+  const groundImagesPrefix = !scope
+    ? null
+    : (processedFilesQuery.data ?? []).some((f) =>
+          (f.object_name ?? "").includes(plotImagesPrefix(scope)),
+        )
+      ? plotImagesPrefix(scope)
+      : hasPlotFrames
+        ? `${plotFramesPrefix(scope, run?.uploadScope?.batchLabel)}straightened/`
+        : null
   // An orthomosaic of this date kept the camera positions that place raw
   // frames (not only the newest: a treatment's high-quality run may not have
   // them while its Quick run does).
@@ -1797,10 +1908,16 @@ export function RunDetail() {
   const hasPlotImages = plotImageFiles.length > 0 || hasPlotFrames
   const recorded: Record<string, { status: string }> = run?.steps ?? {}
   const stepsState: Record<string, { status: string }> = { ...recorded }
+  // Extraction is done when the rover's frames are there.
+  if (groundDevice?.needsExtraction && imageFiles.length > 0)
+    stepsState.extraction = { status: "completed" }
   for (const [key, present] of [
     ["orthomosaic", hasOrtho],
     ["plot_boundary_prep", hasActiveBoundaries],
     ["split_orthomosaic", hasPlotImages],
+    // A ground run's plot images made elsewhere (by the agent, or another run
+    // of this date): stitched or photo plot images, or raw-frame plots.
+    ["associate_boundaries", pipeline?.type === "ground" && hasPlotImages],
   ] as const) {
     if (
       present &&
@@ -1859,6 +1976,12 @@ export function RunDetail() {
     rawImagesQuery.isSuccess &&
     imageFiles.length === 0 &&
     importedStitches.length > 0
+  // The way to plot images chosen for a ground run leaves its unused steps out.
+  if (pipeline?.type === "ground" && run?.plotPath) {
+    for (const key of NOT_NEEDED_BY_PATH[run.plotPath])
+      if (!["completed", "running"].includes(stepsState[key]?.status ?? ""))
+        stepsState[key] = { status: "skipped" }
+  }
   if (fromImportedStitches) {
     for (const key of FRAME_STEPS) {
       if (!["completed", "running"].includes(stepsState[key]?.status ?? ""))
@@ -2136,25 +2259,18 @@ export function RunDetail() {
           showErrorToast("Pick a flight date, platform, and sensor first.")
           return
         }
-        let marking: PlotMarkingSnapshot | null = null
-        try {
-          const res =
-            (await PlotGeometryService.apiPlotGeometryVersionsLoadLoadVersion({
-              requestBody: { directory: plotMarkingsDirectory(scope) },
-            })) as { state_snapshot?: PlotMarkingSnapshot }
-          marking = res.state_snapshot ?? null
-        } catch {
-          marking = null
-        }
+        const marking = await loadDateMarking(scope)
         // One plot per marked stretch per lane (several plots per frame);
         // a re-stitch of chosen plots (e.g. the failed ones) keeps only those.
         const plots = lanePlots(
           (marking?.selections ?? []).filter(isComplete),
           marking?.layout,
-        ).filter((pl) => !opts.plotIds || opts.plotIds.includes(pl.plot_id))
+        )
+          .filter((pl) => !opts.plotIds || opts.plotIds.includes(pl.plot_id))
+          .slice(0, opts.firstN ?? Number.POSITIVE_INFINITY)
         if (!marking || plots.length === 0) {
           showErrorToast(
-            "No saved plot markings for this population. Mark plots in the Plot Marking step first.",
+            "No saved plot markings for this date. Open Plot marking (it starts from the latest date's), check them and save.",
           )
           return
         }
@@ -2243,20 +2359,11 @@ export function RunDetail() {
           opts.plotSource === "frames"
         ) {
           // Each marked plot's own frames, no stitch: the saved markings.
-          let marking: PlotMarkingSnapshot | null = null
-          try {
-            const res =
-              (await PlotGeometryService.apiPlotGeometryVersionsLoadLoadVersion(
-                { requestBody: { directory: plotMarkingsDirectory(scope) } },
-              )) as { state_snapshot?: PlotMarkingSnapshot }
-            marking = res.state_snapshot ?? null
-          } catch {
-            marking = null
-          }
+          const marking = await loadDateMarking(scope)
           const marked = (marking?.selections ?? []).filter(isComplete)
           if (!marking || marked.length === 0) {
             showErrorToast(
-              "No saved plot markings. Mark each plot's start and end frames in the Plot Marking step first.",
+              "No saved plot markings for this date. Mark each plot's start and end frames in Plot marking first.",
             )
             return
           }
@@ -2294,9 +2401,18 @@ export function RunDetail() {
           // The fullest stitch, newest on a tie: a re-stitch of a few failed
           // plots is a newer version with only those plots, and must not
           // stand in for the whole field.
-          const stitched = stitchVersions(processed, scope)
+          const versions = stitchVersions(processed, scope)
+          const stitched = versions
             .filter((v) => v.combinedMosaic)
             .sort((a, b) => b.plotImages.length - a.plotImages.length)[0]
+          // Later re-stitches of some plots (the failed ones) fill those in:
+          // each plot from its newest stitch that made it.
+          const restitches = stitched
+            ? versions
+                .filter((v) => v.version > stitched.version)
+                .sort((a, b) => a.version - b.version)
+                .map((v) => v.prefix)
+            : []
           if (!stitched) {
             showErrorToast(
               "Run Stitching first — there are no georeferenced plots to associate.",
@@ -2321,9 +2437,59 @@ export function RunDetail() {
           associateBoundaries = {
             corrections,
             stitchPrefix: stitched.prefix,
+            extraStitchPrefixes: restitches,
             boundaries: splitBoundariesRef.current as GeoJSON.FeatureCollection,
             boundaryVersion: boundaryVersionRef.current ?? 0,
             plotImagesPrefix: plotImagesPrefix(scope),
+          }
+        }
+        // Plot images cut from the orthomosaic on a date with several (one
+        // flight per treatment): one job per orthomosaic, each with the plots
+        // it covers, as Run across dates does. All but the last go here; the
+        // last goes through the call below like a single orthomosaic.
+        let splitLast: SplitOrthomosaicParams | undefined
+        if (
+          stepKey === "split_orthomosaic" &&
+          splitBoundariesRef.current &&
+          opts.plotSource !== "frames" &&
+          opts.plotSource !== "photos" &&
+          scope
+        ) {
+          const orthos = runOrthos(run, orthoFiles)
+          if (orthos.length > 1) {
+            const fc = splitBoundariesRef.current as GeoJSON.FeatureCollection
+            const groups = await plotsByOrtho(orthos, fc)
+            const params = groups.map((g) =>
+              splitParams(
+                { ...fc, features: g.features },
+                g.o.path.replace(/^gemini\//, ""),
+                undefined,
+                [],
+                run.uploadScope?.batchLabel,
+                splitSomeRef.current,
+              ),
+            )
+            for (const sp of params.slice(0, -1)) {
+              // eslint-disable-next-line no-await-in-loop
+              const r = await executeStep({
+                runId: run.id,
+                stepKey,
+                scope,
+                datasetShortIds: run.uploadScope?.datasetShortIds ?? [],
+                experimentId,
+                splitOrthomosaic: sp,
+              })
+              if (r.jobId)
+                addProcess({
+                  type: "processing",
+                  title: `${stepKey} — ${pipeline?.name ?? "pipeline"}`,
+                  status: "running",
+                  items: [],
+                  runId: r.jobId,
+                  link: `/process/${workspaceId}/run/${run.id}`,
+                })
+            }
+            splitLast = params.at(-1)
           }
         }
         const result = await executeStep({
@@ -2337,8 +2503,9 @@ export function RunDetail() {
           associateBoundaries,
           groundFrames,
           dataSync,
-          splitOrthomosaic:
-            stepKey === "split_orthomosaic" && splitBoundariesRef.current
+          splitOrthomosaic: splitLast
+            ? splitLast
+            : stepKey === "split_orthomosaic" && splitBoundariesRef.current
               ? splitParams(
                   splitBoundariesRef.current,
                   // The same ortho the boundary tool drew over.
@@ -2587,7 +2754,7 @@ export function RunDetail() {
         fc.features.length === 0
       ) {
         showErrorToast(
-          `Plot-boundary v${boundaryVersion} has no polygons. Open the Plot Boundary Prep tool, draw or generate boundaries, and save a new version.`,
+          `Plot-boundary v${boundaryVersion} has no polygons. Open the Plot boundaries step, draw or generate boundaries, and save a new version.`,
         )
         return
       }
@@ -2893,6 +3060,13 @@ export function RunDetail() {
             </CardHeader>
           )}
           <CardContent className="px-4">
+            {pipeline?.type === "ground" && !fromImportedStitches && (
+              <PlotPathChoice
+                value={run.plotPath}
+                onChange={(plotPath) => updateRun(run.id, { plotPath })}
+                device={groundDevice}
+              />
+            )}
             {pipeline?.type !== "ground" && (
               <div className="mb-3" data-onboarding="run-cameras">
                 <FlightCameras
@@ -2981,12 +3155,19 @@ export function RunDetail() {
                         `${run?.id}:${step.key}`,
                         step.key === "orthomosaic" ? (
                           status === "completed" ? (
-                            <OrthoVersionsPanel
-                              run={run}
-                              scope={scope}
-                              files={orthoFiles}
-                              onOpenImport={() => setImportDialogOpen(true)}
-                            />
+                            <div className="space-y-3">
+                              <OrthoSummary
+                                s3Url={latestOrthoS3}
+                                sizeBytes={latestOrthoBytes}
+                                imageCount={imageFiles.length || null}
+                              />
+                              <OrthoVersionsPanel
+                                run={run}
+                                scope={scope}
+                                files={orthoFiles}
+                                onOpenImport={() => setImportDialogOpen(true)}
+                              />
+                            </div>
                           ) : (
                             <div className="space-y-3">
                               <DatasetMultiSelect
@@ -3065,12 +3246,76 @@ export function RunDetail() {
                               }
                             />
                           )
+                        ) : step.key === "image_review" &&
+                          status === "completed" ? (
+                          (() => {
+                            const o = run?.steps.image_review?.outputs as
+                              | { excludedCount?: number; totalCount?: number }
+                              | undefined
+                            const ex = o?.excludedCount ?? 0
+                            const total = o?.totalCount ?? imageFiles.length
+                            return (
+                              <p
+                                className="text-sm"
+                                data-testid="image-review-done"
+                              >
+                                {ex > 0
+                                  ? `${ex.toLocaleString()} of ${total.toLocaleString()} images left out of the orthomosaic; ${(total - ex).toLocaleString()} go into it.`
+                                  : `All ${total.toLocaleString()} images go into the orthomosaic (none left out).`}
+                              </p>
+                            )
+                          })()
+                        ) : step.key === "gcp_selection" &&
+                          status === "completed" ? (
+                          (() => {
+                            const o = run?.steps.gcp_selection?.outputs as
+                              | { gcpCount?: number; markCount?: number }
+                              | undefined
+                            return (
+                              <p className="text-sm" data-testid="gcp-done">
+                                {o?.gcpCount
+                                  ? `${o.markCount ?? 0} marks on ${o.gcpCount} ground control point${o.gcpCount === 1 ? "" : "s"}, given to the orthomosaic to pin it to the ground.`
+                                  : "Ground control points saved for the orthomosaic."}
+                              </p>
+                            )
+                          })()
+                        ) : step.key === "plot_boundary_prep" &&
+                          status === "completed" ? (
+                          <BoundarySummary
+                            directory={scope ? processedPrefix(scope) : null}
+                            orthoS3Url={latestOrthoS3}
+                          />
+                        ) : step.key === "trait_extraction" &&
+                          pipeline?.type === "ground" ? (
+                          <GroundTraitsPanel
+                            run={run}
+                            imagesPrefix={groundImagesPrefix}
+                            hasPlotImages={
+                              getStepStatus(
+                                "associate_boundaries",
+                                stepsState,
+                                steps,
+                              ) === "completed"
+                            }
+                          />
                         ) : step.key === "trait_extraction" ? (
                           <TraitRecordsPanel run={run} />
+                        ) : step.key === "extraction" ? (
+                          <p
+                            className="text-sm"
+                            data-testid="extraction-status"
+                          >
+                            {imageFiles.length > 0
+                              ? `${imageFiles.length.toLocaleString()} frames unpacked from the rover's logs at upload.`
+                              : rawImagesQuery.isSuccess
+                                ? "No frames unpacked from the rover's logs yet. Extraction runs after the upload: if the upload finished a while ago, check Jobs for a failed extraction and upload the logs again."
+                                : "Checking the rover's frames…"}
+                          </p>
                         ) : step.key === "data_sync" ? (
                           <DataSyncPanel
                             jobId={run.steps.data_sync?.jobIds?.at(-1)}
                             status={status}
+                            imageCount={imageFiles.length || undefined}
                           />
                         ) : step.key === "inference" && pipeline ? (
                           <InferenceStepPanel
@@ -3110,6 +3355,7 @@ export function RunDetail() {
                                 design,
                               })
                             }
+                            plotPath={run.plotPath}
                           />
                         ) : step.key === "stitching" ? (
                           <StitchResultsPanel
@@ -3125,6 +3371,9 @@ export function RunDetail() {
                                 plotIds,
                                 settings,
                               })
+                            }
+                            onTryFew={() =>
+                              void handleRunStep("stitching", { firstN: 3 })
                             }
                           />
                         ) : step.wiredIn && !isLive(step.wiredIn) ? (
@@ -3195,7 +3444,7 @@ export function RunDetail() {
                   void handleRunStep("orthomosaic")
                 }}
               >
-                Re-run ({orthoParams.reconstruction_quality ?? "Standard"})
+                Re-run ({presetInfo(orthoParams.reconstruction_quality).label})
               </Button>
             </div>
           </DialogFooter>

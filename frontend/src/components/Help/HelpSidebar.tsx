@@ -35,7 +35,7 @@ const SECTIONS: Record<string, Section> = {
     title: "Files — Upload & Manage",
     docPath: "/app_guide/upload/",
     bullets: [
-      "Select a data type before uploading (Images, Logs, Reference Data, etc.)",
+      "Select a data type before uploading (Images, Logs, Field Measurements, etc.)",
       "Fill in Experiment, Location, and Population fields consistently",
       "Drone images auto-fill Date, Platform, and Sensor from EXIF metadata",
       "Use Synced Metadata to attach a GPS CSV to images missing location data",
@@ -56,7 +56,7 @@ const SECTIONS: Record<string, Section> = {
     ],
   },
   plot_boundary_prep: {
-    title: "Plot Boundary Prep",
+    title: "Plot boundaries",
     docPath: "/app_guide/aerial_pipeline/",
     bullets: [
       "Draw the outer field boundary with the rectangle or polygon tool (top left of the map); the grid settings under the map fill it with plots",

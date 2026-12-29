@@ -131,7 +131,19 @@ export function installAuthInterceptors(): void {
       // Don't fire logout when the 401 comes from the login endpoint itself
       // (bad-credentials responses are 401 and handling them as "logout"
       // would put the user in a loop).
-      if (status === 401 && !url.includes("/login/access-token")) {
+      // Only a rejection of the session we hold now ends it: a request sent
+      // before sign-in finished (no token, or an older one) can come back 401
+      // after the new session is stored, and must not throw that session away.
+      const sent = String(
+        (error?.config?.headers as Record<string, unknown> | undefined)
+          ?.Authorization ?? "",
+      )
+      const current = getToken()
+      if (
+        status === 401 &&
+        !url.includes("/login/access-token") &&
+        (!current || sent === `Bearer ${current}`)
+      ) {
         logout()
       }
       return Promise.reject(error)

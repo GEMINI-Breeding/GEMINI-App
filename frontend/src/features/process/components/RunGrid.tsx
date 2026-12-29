@@ -28,6 +28,7 @@ import {
   TAG_PRIORITY,
 } from "@/features/process/lib/runGroups"
 import {
+  notNeededSteps,
   RUN_STAGES,
   type RunState,
   type RunTag,
@@ -351,6 +352,7 @@ function DayRows({
         {stages.map((st) =>
           single ? (
             <Cell
+              type={stages === RUN_STAGES.ground ? "ground" : "aerial"}
               key={st.key}
               stage={st}
               run={single}
@@ -405,6 +407,7 @@ function DayRows({
               </button>
               {stages.map((st) => (
                 <Cell
+                  type={stages === RUN_STAGES.ground ? "ground" : "aerial"}
                   key={st.key}
                   stage={st}
                   run={run}
@@ -446,15 +449,19 @@ function shortStatus(
 function Cell({
   stage,
   run,
+  type,
   isNext,
   onOpen,
 }: {
   stage: Stage
+  type: "ground" | "aerial"
   run: Run
   isNext: boolean
   onOpen: (run: Run, step?: string) => void
 }) {
-  const status = run.steps[stage.key]?.status ?? "pending"
+  const raw = run.steps[stage.key]?.status ?? "pending"
+  // A step the run's path went around (raw frames, photos, imported stitches).
+  const status = notNeededSteps(run, type).has(stage.key) ? "not needed" : raw
   const look =
     status === "completed"
       ? "bg-green-500/15 text-green-700 dark:text-green-400"
@@ -481,7 +488,7 @@ function Cell({
         <Loader2 className="size-3.5 animate-spin" />
       ) : status === "failed" ? (
         <X className="size-3.5" />
-      ) : status === "skipped" ? (
+      ) : status === "skipped" || status === "not needed" ? (
         <Minus className="size-3.5" />
       ) : isNext ? (
         <span className="text-[10px] font-medium">next</span>

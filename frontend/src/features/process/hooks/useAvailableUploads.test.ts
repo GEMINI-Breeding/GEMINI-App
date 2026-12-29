@@ -50,6 +50,15 @@ describe("pipelineKindAccepts", () => {
     expect(pipelineKindAccepts("ground", "Image Data")).toBe(true)
     expect(pipelineKindAccepts("ground", "Orthomosaic")).toBe(false)
   })
+
+  it("offers images to the pipeline of their platform", () => {
+    expect(pipelineKindAccepts("aerial", "Image Data", "Drone")).toBe(true)
+    expect(pipelineKindAccepts("ground", "Image Data", "Drone")).toBe(false)
+    expect(pipelineKindAccepts("ground", "Image Data", "Amiga")).toBe(true)
+    expect(pipelineKindAccepts("aerial", "Image Data", "Handheld")).toBe(false)
+    // A name outside the list goes to both.
+    expect(pipelineKindAccepts("aerial", "Image Data", "Tractor")).toBe(true)
+  })
 })
 
 describe("groupUploads from folder counts", () => {

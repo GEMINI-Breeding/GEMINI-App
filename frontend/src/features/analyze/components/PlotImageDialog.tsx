@@ -145,8 +145,8 @@ export function PlotImageDialog({
             className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-800 text-sm"
             data-testid="plot-image-missing"
           >
-            No image for this plot yet. Run “Split Into Plot Images” on this
-            date’s processing run, then reopen this plot.
+            No image for this plot yet. Run “Plot images” on this date’s
+            processing run, then reopen this plot.
           </p>
         ) : failed ? (
           <p

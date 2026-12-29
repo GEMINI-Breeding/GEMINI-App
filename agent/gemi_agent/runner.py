@@ -40,7 +40,32 @@ DEFAULTS = {"base_url": "http://127.0.0.1:8000/v1", "model": "gemma4", "api_key"
             "max_tokens": 2000, "request_timeout_s": 600,
             # skill: the model sees a short core tool list, and reading a skill adds that stage's tools
             # (small models choose far better from 20 tools than from 60). all: every tool from the start.
-            "tool_scope": "skill"}
+            "tool_scope": "skill",
+            # classic: the loop as it was to Dec 2026 (the rollback). guided: extra help for small models,
+            # each part switchable through `harness_options` (see HARNESS_PROFILES).
+            "harness": "classic", "harness_options": {},
+            # Constrained output (text tool mode): every reply is one JSON object naming a listed tool or
+            # {"reply": ...}, enforced by the model server (vLLM, Ollama). Stops malformed calls.
+            "constrained": False}
+
+HARNESS_PROFILES: dict[str, dict[str, Any]] = {
+    "classic": {"route_skill": False, "follow_next": False, "nudge_budget": 1, "ask_lookup_nudge": False,
+                "complete_reply": False, "slot_hints": False, "named_folder": False},
+    # route_skill: hand the model the one stage guide that clearly fits the request before its first step.
+    # follow_next: make a result's `next` calls that only wait or read (wait_jobs, inference_stats, ...).
+    # nudge_budget: corrections per turn of the person. ask_lookup_nudge: catch "which experiment?"
+    # asked instead of looking. complete_reply: add a result's tell_the_person and page links the reply left out.
+    # slot_hints: state the experiment, site, population and date names recognised in the person's words.
+    "guided": {"route_skill": True, "follow_next": True, "nudge_budget": 2, "ask_lookup_nudge": True,
+               "complete_reply": True, "slot_hints": True, "named_folder": True},
+}
+# Calls the runner may make for the model when a result lists them under `next`: they only wait or read.
+AUTO_NEXT = {"wait_jobs", "wait_task", "inference_stats", "stitch_stats", "gwas_result", "job_detail"}
+
+
+def harness_option(cfg: dict, key: str) -> Any:
+    prof = HARNESS_PROFILES.get(str(cfg.get("harness") or "classic"), HARNESS_PROFILES["classic"])
+    return (cfg.get("harness_options") or {}).get(key, prof.get(key))
 
 # Always available: orientation, progress, and the things every stage needs.
 CORE_TOOLS = ("next_step", "continue_run", "run_facts", "read_skill", "status", "process_runs", "processes", "start_process", "stop_process",
@@ -104,6 +129,8 @@ def chat(cfg: dict, messages: list[dict], tools: Optional[list[dict]] = None) ->
                             "max_tokens": cfg["max_tokens"]}
     if tools:
         body["tools"] = tools
+    if cfg.get("_schema"):
+        body["response_format"] = {"type": "json_schema", "json_schema": {"name": "step", "schema": cfg["_schema"]}}
     headers = {"Content-Type": "application/json", "User-Agent": "gemi-agent/0.1"}
     if cfg.get("api_key"):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
@@ -148,9 +175,22 @@ def test_connection(cfg: dict) -> dict:
 
 # ── prompt ───────────────────────────────────────────────────────────────────
 
+# Generic look-up tools go last in the list the model reads. Listed first (as import
+# order once put them), small models (Gemma 4 E4B) take "List experiments" as a step to
+# do before anything and ask the person for an experiment instead of calling the stage's
+# tool: s9 of tests/model_eval.py went from about 9 in 10 to 0 in 10 on E4B.
+_LOOKUP_LAST = ("read_skill", "status", "process_runs", "entities", "datasets", "browse", "tasks", "wait_task",
+                "jobs", "job_detail", "wait_jobs", "cancel_job")
+
+
+def ordered(names: list[str]) -> list[str]:
+    """The order tools are shown in: stage tools first, look-up tools last."""
+    return [n for n in names if n not in _LOOKUP_LAST] + [n for n in names if n in _LOOKUP_LAST]
+
+
 def _catalog(names: list[str]) -> str:
     lines = []
-    for n in names:
+    for n in ordered(names):
         t = TOOLS[n]
         req = set(t["schema"].get("required", []))
         args = ", ".join(f"{k}{'*' if k in req else ''}" for k in t["schema"]["properties"])
@@ -180,7 +220,11 @@ def system_prompt(cfg: dict, names: list[str], context: dict) -> str:
         "`open_in_app` (or `open`) carries a `markdown` link such as [Plot boundaries](/process/…); copy it "
         "into your reply as it is. Never make up a link.",
     ]
-    if cfg["tool_mode"] == "text":
+    if cfg["tool_mode"] == "text" and cfg.get("constrained"):
+        parts.append(
+            "Every reply is ONE JSON object. To call a tool: {\"tool\": \"<name>\", \"args\": {<arguments>}}. "
+            "To answer the person: {\"reply\": \"<your answer in plain text>\"}. Arguments marked * are required.")
+    elif cfg["tool_mode"] == "text":
         parts.append(
             "To call a tool, reply with ONLY one JSON object and nothing else:\n"
             '{"tool": "<name>", "args": {<arguments>}}\n'
@@ -225,13 +269,13 @@ def _first_step_tool(skill: str) -> Optional[str]:
 
 def native_tools(names: list[str]) -> list[dict]:
     return [{"type": "function", "function": {"name": n, "description": TOOLS[n]["description"],
-                                              "parameters": TOOLS[n]["schema"]}} for n in names]
+                                              "parameters": TOOLS[n]["schema"]}} for n in ordered(names)]
 
 
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 
 
-_GEMMA_CALL = re.compile(r"call:([A-Za-z_][A-Za-z0-9_]*)\s*[{(]")
+_GEMMA_CALL = re.compile(r"call:\s*([A-Za-z_][A-Za-z0-9_]*)\s*[{(]")
 _CALL_JSON = re.compile(r"call:\s*\{")
 _PY_LITERAL = re.compile(r"(?<=[:\[,\s])(None|True|False)(?=\s*[,}\]])")
 _BARE_KEY = re.compile(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:')
@@ -247,6 +291,103 @@ _CANT_READ = re.compile(r"\b(can ?not|can't|unable to|don't have access|do not h
 _LOCAL_TABLE = re.compile(r"[A-Za-z]:[\\/][^\s\"']+\.(xlsx|xlsm|csv|tsv)\b|(^|\s)(~|/)[^\s\"']+\.(xlsx|xlsm|csv|tsv)\b", re.I)
 _ASKS_PATH = re.compile(r"\b(provide|give me|specify|tell me|what is|share)\b[^.?!\n]{0,60}\b(path|folder|directory|location|prefix)\b",
                         re.I)
+# A reply that asks the person for something the tools can find: an experiment, a run, an id, a path.
+_ASKS_LOOKUP = re.compile(r"\b(which|what(?:'s| is| are)? the|provide|tell me|specify|confirm|name of|the exact|know the)\b"
+                          r"[^.?!\n]{0,60}\b(experiment|run id|run name|runs?|dataset|job id|id|path|paths|folder|prefix|"
+                          r"study|model id|dates?|platform|sensor|trait name|trait|traits|season)\b[^!\n]{0,120}\?",
+                          re.I | re.S)
+# A reply that imitates the app's tool-result message instead of making a call.
+_FAKE_RESULT = re.compile(r"(TOOL RESULT\b|\{\s*\"(runs|result|job_id)\"\s*:)", re.I)
+# "all the dates", "each run", "every flight": the person means several.
+_EACH = re.compile(r"\b(all|each|every|both)\b", re.I)
+# A reply that says the agent has no way to do what was asked.
+_CANT_DO = re.compile(r"\b(I (?:can ?not|can't|am unable to|don't have (?:a|any) (?:tool|way))|there is no tool|no tool (?:to|for)|"
+                      r"outside (?:the scope|my)|not able to)\b", re.I)
+# Request words -> the tool that does it (for "I cannot ..." replies).
+_VERB_TOOLS = [(r"\b(delete|remove|erase|clean ?up)\b.{0,40}\b(files?|outputs?|leftovers?|folders?)\b", "delete_files"),
+               (r"\b(delete|remove)\b.{0,30}\b(job)\b", "delete_job"), (r"\bcancel\b.{0,30}\bjob", "cancel_job"),
+               (r"\b(stop|shut down)\b.{0,30}\bworkers?\b", "stop_process"), (r"\bstart\b.{0,30}\bworkers?\b", "start_process"),
+               (r"\bdelete\b.{0,30}\bruns?\b", "delete_run")]
+
+
+def _tool_for(person: str) -> Optional[str]:
+    for pat, tool in _VERB_TOOLS:
+        if re.search(pat, person, re.I) and tool in TOOLS:
+            return tool
+    return None
+
+
+# Asking whether to do something, and requests that ask for something to be done.
+_ASKS_PERMISSION = re.compile(r"\b(would you like me to|do you want me to|shall i|should i|want me to|may i)\b[^?]{0,160}\?", re.I)
+_DO_THIS = re.compile(r"\b(start|kick off|continue|carry on|keep .{0,20}going|run|make|build|count|fit|mark|stitch|cut|process|"
+                      r"compute|check|go ahead|take .{0,20} as far)\b", re.I)
+# Requests whose action the person must confirm (approvals): asking is right there.
+_GATED = re.compile(r"\b(delete|remove|erase|shut .{0,20}down|end the .{0,20}session|cancel|overwrite|replace)\b", re.I)
+# A request to bring new data in: its labels are the person's to give.
+_UPLOAD_INTENT = re.compile(r"\b(upload|ingest|bring .{0,30} in|import)\b|[A-Za-z]:[\\/]|(^|\s)[~/][\w.-]+/", re.I)
+# ... unless what it asks for is something only the person knows: labels of new data, a choice, a yes/no.
+_ASKS_LABELS = re.compile(r"\b(site|location|date|flown|population|crop|platform|sensor|shall i|should i|do you want|"
+                          r"would you like|proceed|confirm (that|this|the count))\b", re.I)
+
+
+def step_schema(names: list[str]) -> dict:
+    """JSON schema of one step in constrained output: a call of a listed tool, or a reply."""
+    return {"anyOf": [
+        {"type": "object", "properties": {"tool": {"type": "string", "enum": list(ordered(names))},
+                                          "args": {"type": "object"}},
+         "required": ["tool", "args"], "additionalProperties": False},
+        {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"],
+         "additionalProperties": False}]}
+
+
+def auto_next(result: Any) -> list[tuple[str, dict]]:
+    """The calls a result lists under `next` that the runner may make itself: all of them wait or read,
+    else none (a list that also starts work is left to the model)."""
+    nxt = result.get("next") if isinstance(result, dict) else None
+    if not isinstance(nxt, list) or not nxt:
+        return []
+    out = []
+    for c in nxt:
+        if not (isinstance(c, dict) and c.get("tool") in AUTO_NEXT and c.get("tool") in TOOLS):
+            return []
+        args = c.get("args") if isinstance(c.get("args"), dict) else {}
+        if any(v in (None, "") for v in args.values()):
+            return []                              # an argument the result could not fill: the model decides
+        out.append((str(c["tool"]), dict(args)))
+    return out
+
+
+_LINK = re.compile(r"\[[^\]\n]{1,80}\]\((?:/|gemi://)[^)\s]+\)")
+
+
+def complete_reply(reply: str, results: list[str]) -> str:
+    """The reply, plus what this turn's tool results told the model to pass on and it left out: the newest
+    `tell_the_person` sentence (when few of its numbers made it into the reply) and page links."""
+    add: list[str] = []
+    tell = ""
+    for text in reversed(results):
+        m = re.search(r'"tell_the_person":\s*"((?:[^"\\]|\\.)*)"', text)
+        if m:
+            try:
+                tell = json.loads('"' + m.group(1) + '"')
+            except json.JSONDecodeError:
+                tell = m.group(1)
+            break
+    if tell and tell not in reply:
+        nums = set(re.findall(r"\d+(?:\.\d+)?", tell))
+        got = {n for n in nums if re.search(rf"(?<![\d.]){re.escape(n)}(?![\d]|\.\d)", reply)}
+        if (nums and len(got) < max(1, len(nums) // 2)) or (not nums and len(reply) < 40):
+            add.append(tell)
+    links = []
+    for text in results:
+        for ln in _LINK.findall(text.replace('\\"', '"')):
+            if ln not in reply and ln not in links:
+                links.append(ln)
+    if links:
+        add.append("Open: " + " · ".join(links[:3]))
+    return (reply + "\n\n" + "\n\n".join(add)).strip() if add else reply
+
+
 # Calls that act on a cluster: they wait until its administrators' rules have been read.
 _CLUSTER_ACTS = {"start_process", "stop_process", "hpc_configure"}
 _ACTS_IF = {"cluster_folder": "upload"}                    # tools that act only with this argument set
@@ -410,15 +551,34 @@ class Run:
         self._waits_for_person = (-1, "")   # (turn, run) for which continue_run stopped to ask the person
         self._shrink = 1.0                  # share of the usual history budget in use (drops when the model's context overflows)
         self._rules_read: set[str] = set()  # cluster rule sets (site skills) read in this conversation
+        self._nudges = 0                    # corrections sent since the person last spoke
+        self._skills_read: set[str] = set() # stage guides the model has (read or handed to it)
+        self._turn_results: list[str] = []  # tool results since the person last spoke (to complete the reply)
+        self._turn_calls: list[str] = []    # each call (name + arguments) since the person last spoke
+        self._routed: Optional[str] = None  # the stage guide handed over for the latest message
+        self._first_tool: Optional[str] = None  # the tool the latest message names outright (route.first_tool)
+        self._hinted_dates: list[str] = []  # dates of the runs named in the latest message's hint
         self.lock = threading.Lock()
         self.created = time.time()
         if skill:
-            if not self._restricted:
-                self._unlock(skill)
-            text = TOOLS["read_skill"]["fn"]({"name": skill})["result"]
-            self.messages.append({"role": "user", "content": f"Skill to follow for this task ({skill}):\n\n{text}"})
-            self.messages.append({"role": "assistant", "content": "Understood. I will follow that skill."})
-            self.event("skill", name=skill)
+            self._hand_skill(skill)
+
+    def opt(self, key: str) -> Any:
+        return harness_option(self.cfg, key)
+
+    def _use_nudge(self) -> None:
+        self._nudges += 1
+        self._nudged = self._nudges >= int(self.opt("nudge_budget") or 1)
+
+    def _hand_skill(self, skill: str, routed: bool = False) -> None:
+        """Give the model a stage guide's steps as if it had read them (and that stage's tools)."""
+        if not self._restricted:
+            self._unlock(skill)
+        text = TOOLS["read_skill"]["fn"]({"name": skill})["result"]
+        self.messages.append({"role": "user", "content": f"Skill to follow for this task ({skill}):\n\n{text}"})
+        self.messages.append({"role": "assistant", "content": "Understood. I will follow that skill."})
+        self._skills_read.add(skill)
+        self.event("skill", name=skill, **({"routed": True} if routed else {}))
 
     def _unlock(self, skill: str) -> list[str]:
         """Add a skill's tools to this run; the system prompt is rebuilt to list them."""
@@ -487,8 +647,52 @@ class Run:
         approval, or hits the step limit."""
         if not self.title:
             self.title = text.strip().splitlines()[0][:80]
-        self.messages.append({"role": "user", "content": text})
+        if self.opt("route_skill") and not self._restricted:
+            from .route import first_tool, route_skill
+
+            try:
+                known = {x["name"] for x in TOOLS["skills"]["fn"]({})["result"]}
+            except Exception:
+                known = None
+            sk = route_skill(text, known)
+            self._routed = sk
+            if sk and sk not in self._skills_read:
+                self._hand_skill(sk, routed=True)
+            ft = first_tool(text, known)
+            self._first_tool = ft[0] if ft and ft[0] in TOOLS else None
+            if self._first_tool:
+                if self._first_tool not in self.names and not self._restricted:
+                    self.names = [n for n in TOOLS if n in self.names or n == self._first_tool]
+                    self.messages[0] = {"role": "system", "content": system_prompt(self.cfg, self.names, self.context)}
+                self.messages.append({"role": "user", "content": f"Skill to follow: for the next request, start with "
+                                      f"`{self._first_tool}` (see its description in the tool list)."})
+                self.messages.append({"role": "assistant", "content": "Understood."})
+        content = text
+        if self.opt("slot_hints") and self.client is not None:
+            from .slots import hint, known_names, recognise, runs_hint
+
+            try:
+                use_client(self.client)
+                if getattr(self, "_names_cache", None) is None:
+                    self._names_cache = known_names(self.client)
+                h = hint(text, self._names_cache)
+                if h:
+                    content = text + "\n\n" + h
+                if not _UPLOAD_INTENT.search(text):
+                    from .app_tools import process_runs as _runs
+
+                    runs = (_runs({"limit": 50}).get("result") or {}).get("runs") or []
+                    rh = runs_hint(text, recognise(text, self._names_cache), runs)
+                    if rh:
+                        content += "\n\n" + rh
+                        self._hinted_dates = re.findall(r"\b(20\d\d-\d\d-\d\d) \u00b7", rh)
+            except Exception:
+                pass
+        self.messages.append({"role": "user", "content": content})
         self._nudged = False
+        self._nudges = 0
+        self._turn_results = []
+        self._turn_calls: list[str] = []
         self._acted = False
         self._last_call, self._repeats = "", 0
         self._turn += 1
@@ -534,8 +738,11 @@ class Run:
                     return
                 self.steps += 1
                 native = self.cfg["tool_mode"] == "native"
+                cfg = self.cfg
+                if self.cfg.get("constrained") and not native:
+                    cfg = {**self.cfg, "_schema": step_schema(self.names)}
                 try:
-                    msg = chat(self.cfg, self._window(), native_tools(self.names) if native else None)
+                    msg = chat(cfg, self._window(), native_tools(self.names) if native else None)
                 except RuntimeError as e:
                     if not re.search(r"context (size|length|window)|exceed_context|too many tokens|maximum context", str(e), re.I) \
                             or self._shrink < 0.2:
@@ -547,6 +754,10 @@ class Run:
                     self.steps -= 1
                     continue
                 text = msg.get("content") or ""
+                if self.cfg.get("constrained") and not native:
+                    said = _loose_json(text)
+                    if isinstance(said, dict) and "reply" in said and "tool" not in said:
+                        text = str(said.get("reply") or "")
                 call: Optional[tuple[str, dict, Optional[str]]] = None
                 if native and msg.get("tool_calls"):
                     tc = msg["tool_calls"][0]
@@ -563,7 +774,7 @@ class Run:
                     self.messages.append({"role": "assistant", "content": text})
                 if call is None and not self._nudged and _ANNOUNCES.search(text[-400:]):
                     # Said what it will do next and stopped. Once per turn of the person: ask for the call.
-                    self._nudged = True
+                    self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
                     self.messages.append({"role": "user", "content":
                                           "You said what you will do next but made no tool call. Make that call now. "
@@ -571,7 +782,7 @@ class Run:
                     continue
                 if call is None and not self._acted and not self._nudged and _CLAIMS.search(text):
                     # Says something was done, but no tool that does anything ran this turn.
-                    self._nudged = True
+                    self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
                     verb = _CLAIMS.search(text).group(1).lower()
                     tool = next((t for k, t in _DOES.items() if k in verb or k in text.lower()), None)
@@ -585,7 +796,7 @@ class Run:
                     continue
                 if call is None and self._only_read_skill and not self._nudged and "?" not in text:
                     # Read the steps, then neither did the first one nor asked for anything.
-                    self._nudged = True
+                    self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
                     self.messages.append({"role": "user", "content":
                                           "You read the steps but have not done them. Do step 1 now: make its tool call. If "
@@ -595,7 +806,7 @@ class Run:
                 if (call is None and self._calls == 0 and not self._nudged and _CANT_READ.search(text)
                         and _LOCAL_TABLE.search(self._person_text())):
                     # Said it cannot read a spreadsheet the person named on this computer: it can.
-                    self._nudged = True
+                    self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
                     self.messages.append({"role": "user", "content":
                                           "You can read spreadsheets and CSV files on this computer: field_layout with "
@@ -605,15 +816,97 @@ class Run:
                     continue
                 if call is None and self._calls == 0 and not self._nudged and _ASKS_PATH.search(text):
                     # Asked the person where something is in the app's storage, without looking.
-                    self._nudged = True
+                    self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
                     self.messages.append({"role": "user", "content":
                                           "Do not ask the person for a path inside the app: the tools find data by the "
                                           "run's name (its site and date). Look first: read_skill for the stage, or "
                                           "next_step, then make the call. Ask the person only for things only they know."})
                     continue
-                if call is None:
+                person = self._last_person_text()
+                if call is None and self.opt("ask_lookup_nudge") and not self._nudged and _FAKE_RESULT.match(text.strip()):
+                    # Wrote a tool result itself instead of calling the tool.
+                    self._use_nudge()
+                    self.event("assistant", text="(wrote a tool result instead of calling the tool)")
+                    self.messages.append({"role": "user", "content":
+                                          "HARNESS: You wrote a TOOL RESULT yourself. Only the app writes those. Make the "
+                                          "real tool call now, as one JSON object."})
+                    continue
+                first = self._first_tool or (_first_step_tool(self._routed) if self._routed else None)
+                if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and first and "?" in text
+                        and not any(c.startswith(first + " ") for c in self._turn_calls) and not _GATED.search(person)
+                        and not (_UPLOAD_INTENT.search(person) and _ASKS_LABELS.search(text))):
+                    # The guide's step 1 names a tool; it asked instead of calling it.
+                    self._use_nudge()
                     self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                    self.messages.append({"role": "user", "content":
+                                          f"HARNESS: The first call for this request is `{first}`. Call it now with the "
+                                          "person's own words for its arguments; if something is missing or unclear, its "
+                                          "result says so, and then you can ask."})
+                    continue
+                if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and len(self._hinted_dates) > 1
+                        and _EACH.search(person)):
+                    acting = bool(_DO_THIS.search(person))      # "start ... each": a look does not count as work
+                    untouched = [d for d in self._hinted_dates
+                                 if not any(d in c and not (acting and c.split(" ", 1)[0] in _READ_ONLY)
+                                            for c in self._turn_calls)]
+                    unsaid = [d for d in self._hinted_dates if d not in text and d[5:] not in text]
+                    if untouched or unsaid:
+                        # Asked about each of several runs: some were not touched, or not reported.
+                        self._use_nudge()
+                        self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                        self.messages.append({"role": "user", "content":
+                                              "HARNESS: The person asked about every one of these runs: "
+                                              + ", ".join(self._hinted_dates) + ". "
+                                              + (f"Not yet worked on: {', '.join(untouched)} (one call each, or "
+                                                 "continue_runs for all). " if untouched else "")
+                                              + "Then tell the person where EACH date stands, one line per date."})
+                        continue
+                if call is None and self.opt("ask_lookup_nudge") and not self._nudged and _CANT_DO.search(text):
+                    tool = _tool_for(person)
+                    if tool:
+                        # Said it cannot do what a tool does: name the tool (and list it).
+                        self._use_nudge()
+                        self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                        if tool not in self.names:
+                            self.names = [n for n in TOOLS if n in self.names or n == tool]
+                            self.messages[0] = {"role": "system", "content": system_prompt(self.cfg, self.names, self.context)}
+                        t = TOOLS[tool]
+                        self.messages.append({"role": "user", "content":
+                                              f"HARNESS: There is a tool for this: {tool} — {t['description'][:300]} "
+                                              "Use it now (calls that delete or end things ask the person first)."})
+                        continue
+                if (call is None and self.opt("ask_lookup_nudge") and not self._nudged and not self._acted
+                        and _ASKS_PERMISSION.search(text[-300:]) and _DO_THIS.search(person)
+                        and not _GATED.search(person)):
+                    # Asked whether to do what the person just asked for: do it.
+                    self._use_nudge()
+                    self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                    self.messages.append({"role": "user", "content":
+                                          "HARNESS: The person already asked for this in their message: do not ask "
+                                          "whether to do it. Make the call now; ask only for something you cannot get "
+                                          "from a tool."})
+                    continue
+                if (call is None and self.opt("ask_lookup_nudge") and self._calls == 0 and not self._nudged
+                        and _ASKS_LOOKUP.search(text)
+                        and not (_ASKS_LABELS.search(text) and _UPLOAD_INTENT.search(person))):
+                    # Asked the person for an experiment, a run or an id before looking: the tools take their words.
+                    self._use_nudge()
+                    self.event("assistant", text=_SPECIAL.sub("", text).strip())
+                    hint = _SPECIAL.sub("", text).strip()[:200]
+                    self.messages.append({"role": "user", "content":
+                                          "HARNESS: Do not ask the person that yet: the app knows it. Runs the app "
+                                          "already has (their dates, platform, next step): process_runs. Traits: "
+                                          "traits_available. A run is named by its site and date as the person said "
+                                          "them (\"Davis 2026-08-21\"), a trait or field measurement by the person's "
+                                          "words, and a tool that cannot tell says what it found. Make the call now. "
+                                          f"(You were about to ask: {hint!r})"})
+                    continue
+                if call is None:
+                    final = _SPECIAL.sub("", text).strip()
+                    if self.opt("complete_reply"):
+                        final = complete_reply(final, self._turn_results)
+                    self.event("assistant", text=final)
                     self.status = "waiting"
                     self.save()
                     return
@@ -746,6 +1039,13 @@ class Run:
                                          "a skill are not their data). Ask the person for: " + ", ".join(invented) +
                                          ". Do not guess and do not upload until they answer.", [], call_id)
                         continue
+                if name == "upload" and self.opt("named_folder"):
+                    other = self._other_folder(args.get("paths"))
+                    if other:
+                        self.event("tool", tool=name, args=args, error=f"the person named {other[1]}, not {other[0]}")
+                        self._tool_reply(name, f"NOT RUN. The person named the folder {other[1]!r}, not {other[0]!r}. "
+                                         f"Upload only {other[1]!r} unless they ask for {other[0]!r} by name.", [], call_id)
+                        continue
                 if name == "upload" and not args.get("dry_run"):
                     # Count first, send second: an upload that was not counted for the person runs as the count.
                     sig = json.dumps({k: args.get(k) for k in ("paths", "experiment", "site", "population", "date", "data_type",
@@ -784,6 +1084,7 @@ class Run:
                     args = {**args, "confirmed": False}
                     note = ("\n\n`confirmed` was ignored: the person has not yet answered after seeing the pairing. Show "
                             "it to them, ask, and stop; send confirmed true only after they say it is right.")
+                self._turn_calls.append(name + " " + json.dumps(args, default=str))
                 self._acted = self._acted or name not in _READ_ONLY
                 self._only_read_skill = name == "read_skill" and (self._calls == 0 or self._only_read_skill)
                 self._calls += 1
@@ -805,6 +1106,33 @@ class Run:
         except Exception:
             return []
         return [r["name"] for r in rows or [] if r["name"] not in self._rules_read]
+
+    def _other_folder(self, paths: Any) -> Optional[tuple[str, str]]:
+        """(folder sent, folder the person named) when an upload sends a folder the person never mentioned
+        while they named a sibling of it ("flight-0828" said, rover_0917 sent)."""
+        norm = lambda v: re.sub(r"[\s_\-]+", "", v.lower())       # noqa: E731
+        said = norm(" ".join(str(e.get("text") or "") for e in self.events if e["kind"] == "user"))
+        for p in paths if isinstance(paths, list) else [paths]:
+            if not p:
+                continue
+            pp = Path(str(p)).expanduser()
+            try:
+                if norm(pp.name) in said or not pp.parent.is_dir():
+                    continue
+                named = sorted(c.name for c in pp.parent.iterdir()
+                               if c.is_dir() and c.name != pp.name and len(norm(c.name)) >= 5 and norm(c.name) in said)
+            except OSError:
+                continue
+            if named:
+                return pp.name, named[0]
+        return None
+
+    def _last_person_text(self) -> str:
+        """What the person wrote in their latest message (without hints the runner added)."""
+        for e in reversed(self.events):
+            if e["kind"] == "user":
+                return str(e.get("text") or "")
+        return ""
 
     def _person_text(self) -> str:
         said = " ".join(str(m.get("content")) for m in self.messages[1:]
@@ -870,7 +1198,7 @@ class Run:
                 out.append(key)
         return out
 
-    def _execute(self, name: str, args: dict, call_id: Optional[str], note: str = "") -> None:
+    def _execute(self, name: str, args: dict, call_id: Optional[str], note: str = "", _auto: bool = False) -> None:
         if "track" in TOOLS[name]["schema"]["properties"] and not args.get("track") and self.context.get("track"):
             args = {**args, "track": self.context["track"]}
         t = time.time()
@@ -907,6 +1235,9 @@ class Run:
                 self._waits_for_person = (-1, "")          # answers recorded: the run can go on
             self.event("tool", tool=name, args=args, result=text[:4000], images=images, seconds=round(time.time() - t, 1))
             activity.note(f"agent ran {name} ({round(time.time() - t, 1)} s)")
+            self._turn_results.append(text)
+            if name == "read_skill" and args.get("name"):
+                self._skills_read.add(str(args["name"]))
         except Exception as e:
             text, images = f"ERROR {type(e).__name__}: {e}", []
             self.event("tool", tool=name, args=args, error=text, seconds=round(time.time() - t, 1))
@@ -915,6 +1246,13 @@ class Run:
             SUBMITTED.cb = None
             self.current = None
         self._tool_reply(name, text, images, call_id)
+        if self.opt("follow_next") and not text.startswith("ERROR") and not _auto:
+            for nxt in auto_next(out.get("result") if "out" in locals() else None):
+                if self.cancelled:
+                    break
+                self.event("status", text=f"following the result's next step: {nxt[0]}")
+                self._calls += 1
+                self._execute(nxt[0], nxt[1], None, _auto=True)
 
     def _tool_reply(self, name: str, text: str, images: list[str], call_id: Optional[str]) -> None:
         if call_id is not None:

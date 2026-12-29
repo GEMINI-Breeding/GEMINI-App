@@ -145,6 +145,10 @@ export interface PlotSelection {
   end_lon?: number | null
   /** Set when a marker was moved onto this track by GPS. */
   translated?: boolean
+  /** How far (m) GPS moved it onto this track: the larger of start and end. */
+  moved_m?: number
+  /** Checked on the date it was carried over from, not yet on this one. */
+  checked_earlier?: boolean
   /**
    * A person's review of this plot: "ok" = checked and right as it was,
    * "corrected" = its start or end was moved. Saved with the markings, so a
@@ -270,6 +274,35 @@ export function plotMarkingsDirectory(scope: {
   return `${processedPopulationPrefix(scope)}PlotMarkings`
 }
 
+/**
+ * One date's own plot markings (and one platform's, when two pass the same
+ * field that day). Stitching and raw-frame plot images use these, so a date
+ * is never stitched with another date's frames. The population folder above
+ * keeps the latest marking as the start for a new date.
+ */
+export function dateMarkingsDirectory(scope: {
+  year: string
+  experiment: string
+  location: string
+  population: string
+  date: string
+  platform: string
+}): string {
+  return `${plotMarkingsDirectory(scope)}/${scope.date}/${scope.platform}`
+}
+
+/** Whether a saved marking was made on this date's track (older markings
+ *  were kept once per population, with the track they were made on). */
+export function markingIsForDate(
+  snapshot: { track?: { imagesPrefix?: string } } | null | undefined,
+  date: string,
+  /** The track's platform folder: two platforms can pass a field on one day. */
+  platform?: string,
+): boolean {
+  const at = platform ? `/${date}/${platform}/` : `/${date}/`
+  return Boolean(snapshot?.track?.imagesPrefix?.includes(at))
+}
+
 /** Record each marker's GPS so it can be re-found on another track. */
 export function withGps(
   selections: PlotSelection[],
@@ -310,11 +343,17 @@ export function translateMarkings(
   selections: PlotSelection[],
   images: Set<string>,
   track: TrackPoint[],
-): { selections: PlotSelection[]; translated: boolean } {
+): {
+  selections: PlotSelection[]
+  translated: boolean
+  /** Median distance (m) the moved markings shifted: the track's offset. */
+  offsetM: number | null
+} {
   const located = track.filter(
     (p): p is TrackPoint & { lat: number; lon: number } =>
       p.lat != null && p.lon != null && images.has(p.image),
   )
+  const posOf = new Map(located.map((p) => [p.image, p]))
   const nearest = (lat: number, lon: number): string | null => {
     let best: string | null = null
     let bestD = Number.POSITIVE_INFINITY
@@ -328,9 +367,11 @@ export function translateMarkings(
     return bestD <= MAX_SNAP_M ? best : null
   }
   let any = false
+  const shifts: number[] = []
   const out = selections.map((s) => {
     const next = { ...s }
     let moved = false
+    let dist = 0
     if (
       s.start_image &&
       !images.has(s.start_image) &&
@@ -341,6 +382,9 @@ export function translateMarkings(
       if (m) {
         next.start_image = m
         moved = true
+        const q = posOf.get(m)
+        if (q)
+          dist = Math.max(dist, meters(s.start_lat, s.start_lon, q.lat, q.lon))
       }
     }
     if (
@@ -353,15 +397,55 @@ export function translateMarkings(
       if (m) {
         next.end_image = m
         moved = true
+        const q = posOf.get(m)
+        if (q) dist = Math.max(dist, meters(s.end_lat, s.end_lon, q.lat, q.lon))
       }
     }
     if (moved) {
       next.translated = true
+      next.moved_m = Math.round(dist * 100) / 100
+      shifts.push(dist)
       any = true
     }
     return next
   })
-  return { selections: out, translated: any }
+  shifts.sort((a, b) => a - b)
+  const offsetM = shifts.length
+    ? Math.round(shifts[Math.floor(shifts.length / 2)] * 100) / 100
+    : null
+  return { selections: out, translated: any, offsetM }
+}
+
+/** Half a plot's length (m): half the median start-to-end distance of the
+ *  marked plots with positions, or null when none have both. */
+export function halfPlotM(selections: PlotSelection[]): number | null {
+  const lens = selections
+    .filter(
+      (s) =>
+        s.start_lat != null &&
+        s.start_lon != null &&
+        s.end_lat != null &&
+        s.end_lon != null,
+    )
+    .map((s) =>
+      meters(
+        s.start_lat as number,
+        s.start_lon as number,
+        s.end_lat as number,
+        s.end_lon as number,
+      ),
+    )
+    .sort((a, b) => a - b)
+  return lens.length ? lens[Math.floor(lens.length / 2)] / 2 : null
+}
+
+/** Carried-over plots GPS moved more than half a plot: check these first. */
+export function bigMoves(selections: PlotSelection[]): number[] {
+  const half = halfPlotM(selections)
+  if (half == null) return []
+  return selections
+    .map((s, i) => ((s.moved_m ?? 0) > half ? i : -1))
+    .filter((i) => i >= 0)
 }
 
 export function isComplete(s: PlotSelection): boolean {

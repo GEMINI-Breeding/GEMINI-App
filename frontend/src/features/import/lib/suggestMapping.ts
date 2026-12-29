@@ -28,7 +28,7 @@ const GERMPLASM = [
   /^accession( name)?$/,
   /^genotype$/,
   /^plant name$/,
-  /^(line|line name)$/,
+  /^(line|line name|line id)$/,
   /^(variety|cultivar|germplasm|pedigree)$/,
   /^entry( name)?$/,
   /^entry list vect$/,
@@ -40,6 +40,11 @@ const DATE =
 /** Columns that identify or describe a plot rather than measure it. */
 const NOT_TRAIT =
   /^(.*\bid|id .*|stock.*|block|rep|replicate|entry.*|year|season|bed|tier|range|row|col|column|plot.*|.*plot|qc|.*sequence|helper|tube.*|date.*|time|.*note.*|comments?|treat.*|lat.*|lon.*|x|y|sample.*|barcode|check)$/
+/** A unit ratio in the header ("Yield g/plot", "Yield kg/ha"): a measurement,
+ *  even when it ends in "plot". */
+const RATE_UNIT =
+  /\b(?:g|kg|mg|lb|lbs|oz|t|bu|seeds?|pods?|plants?)\s*\/\s*(?:plot|ha|ac|acre|m2|m²|plant|row|m)\b/i
+
 /** Measurements where a recorded 0 means "not measured" (combine exports). */
 const ZERO_MISSING = /\b(moisture|test weight)\b/
 
@@ -64,6 +69,9 @@ export function splitUnits(header: string): [string, string] {
     const name = `${paren[1]} ${paren[3]}`.trim()
     return [name, paren[2].trim()]
   }
+  // A trailing unit ratio: "Yield kg/ha" → ["Yield", "kg/ha"].
+  const rate = h.match(/^(.*\S)\s+(\S+\/\S+)$/)
+  if (rate && RATE_UNIT.test(rate[2])) return [rate[1], rate[2]]
   const words = h.split(/\s+/)
   const unitAt = words.findIndex(
     (w, i) => i > 0 && UNIT_WORDS.has(w.toLowerCase()),
@@ -243,7 +251,12 @@ export function suggestSheetConfig(
   const traits: TraitColumn[] = []
   for (const [h, n] of byNorm) {
     // Unnamed columns ("Column E") are left for the person to name and pick.
-    if (used.has(h) || !n || NOT_TRAIT.test(n) || /^column [a-z]{1,2}$/.test(n))
+    if (
+      used.has(h) ||
+      !n ||
+      (NOT_TRAIT.test(n) && !RATE_UNIT.test(cleanHeader(h))) ||
+      /^column [a-z]{1,2}$/.test(n)
+    )
       continue
     const vals = values(sheet, h)
     if (vals.length < 2 || numericShare(vals) < 0.8) continue
@@ -261,6 +274,14 @@ export function suggestSheetConfig(
       ...(zeroIsMissing ? { zeroIsMissing: true } : {}),
     })
   }
+  // Two columns that split to the same name ("Yield g/plot", "Yield kg/ha")
+  // keep their units in the name, so neither trait overwrites the other.
+  const seen = new Map<string, number>()
+  for (const t of traits)
+    seen.set(t.traitName, (seen.get(t.traitName) ?? 0) + 1)
+  for (const t of traits)
+    if ((seen.get(t.traitName) ?? 0) > 1 && t.units)
+      t.traitName = `${t.traitName} (${t.units})`
   config.traitColumns = traits
   return config
 }

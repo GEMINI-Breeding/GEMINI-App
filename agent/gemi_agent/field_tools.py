@@ -599,6 +599,16 @@ def furrow_track(dsm_file, ortho: "Ortho", long_is_rows: bool, windows: list, u_
             "windows": len(zs)}
 
 
+def bed_axis_for(args: dict) -> str:
+    """Image axis the beds run along: "columns" (north-south beds) when the first
+    tier is at the north or south end, "rows" (east-west beds) at the east or west
+    end, "auto" (the map's long side) when the person has not said."""
+    if args.get("bed_axis"):
+        return str(args["bed_axis"])
+    fta = str(args.get("first_tier_at") or "").strip().lower()
+    return "columns" if fta in ("north", "south") else "rows" if fta in ("east", "west") else "auto"
+
+
 def find_layout(ortho: Ortho, beds: int, tiers: int, bed_axis: str = "auto", border_tiers: Optional[int] = None,
                 block: int = 0, plot_length_m: Optional[float] = None, bed_pitch_m: Optional[float] = None,
                 border_beds: Optional[list] = None, border_beds_at: Optional[str] = None,
@@ -1042,6 +1052,11 @@ def _cells(ortho: Ortho, lay: dict, design: dict, beds: list[int], tier_first_at
                                      "_px": [[round(x, 1), round(y, 1)] for x, y in box]}
             if rec:
                 props.update({k: v for k, v in rec.items() if not k.startswith("_")})
+                # The design's block (a replicate) is kept as design_block: `block` is the
+                # boundary editor's own grid label and is dropped when boundaries move.
+                blk = next((rec[k] for k in ("block", "Block", "BLOCK") if rec.get(k) not in (None, "")), None)
+                if blk is not None:
+                    props["design_block"] = blk
             feats.append({"type": "Feature", "properties": props,
                           "geometry": {"type": "Polygon", "coordinates": [ring + [ring[0]]]}})
     return feats
@@ -1097,15 +1112,29 @@ def _cells_of(snapshot: dict, crops: Optional[list[str]] = None) -> list[dict]:
     return out
 
 
-def _ortho_in(directory: str) -> str:
-    """The orthomosaic of a Processed/... folder (the newest, if it was rebuilt)."""
+def _orthos_in(directory: str) -> list[dict]:
+    """Every orthomosaic of a Processed/... folder (one per flight: a date can hold several)."""
     page = client().list_page(directory.rstrip("/") + "/odm_orthophoto", 50, 0)
     # (…-Pyramid.tif is the map-tile copy in web-map coordinates, not the orthomosaic.)
-    tifs = [f for f in page.get("files") or [] if str(f["object_name"]).lower().endswith((".tif", ".tiff"))
+    return [f for f in page.get("files") or [] if str(f["object_name"]).lower().endswith((".tif", ".tiff"))
             and "pyramid" not in str(f["object_name"]).lower()]
+
+
+def _ortho_in(directory: str) -> str:
+    """The orthomosaic of a Processed/... folder (the newest, if it was rebuilt)."""
+    tifs = _orthos_in(directory)
     if not tifs:
         raise ValueError(f"no orthomosaic in {directory}")
     return max(tifs, key=lambda f: f.get("last_modified") or "")["object_name"]
+
+
+def _on_map(o: "Ortho", f: dict) -> bool:
+    """Whether a plot's centre falls on the map's pixels (not its empty corners)."""
+    ring = f["geometry"]["coordinates"][0]
+    lon, lat = sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring)
+    x, y = o.proj(lon, lat)
+    i, j = int((x - o.x0) / o.px_x), int((o.y0 - y) / o.px_y)
+    return 0 <= i < o.w and 0 <= j < o.h and o.image.getpixel((i, j))[3] > 0
 
 
 def _measure_shift(prev: "Ortho", new: "Ortho", cells: list[dict], max_m: float = 8.0) -> dict:
@@ -1164,37 +1193,73 @@ def shift_boundaries(args: dict) -> dict:
     cells = _cells_of(snap, args.get("crops"))
     if not cells:
         raise ValueError("no plots to bring over" + (f" for {args.get('crops')}" if args.get("crops") else ""))
-    to_path = args.get("orthomosaic_path") or _ortho_in(str(args["to_directory"]))
-    new = Ortho(to_path)
-    shift = {"dx": 0.0, "dy": 0.0, "match": None, "unit": "m"}
-    if args.get("align", True):
-        prev = Ortho(_ortho_in(src))
-        shift = _measure_shift(prev, new, cells, float(args.get("max_shift_m") or 8.0))
-        if shift.get("match") is not None and shift["match"] < 0.05:
-            # No real match: flights of one field (RTK) agree to centimetres, so the plots stay put
-            # rather than move by a guess; the result says so.
-            shift = {**shift, "dx": 0.0, "dy": 0.0, "not_applied": True}
-    moved = []
-    for f in cells:
-        ring = []
-        for lon, lat in f["geometry"]["coordinates"][0]:
-            x, y = new.proj(lon, lat)
-            ring.append(new.unproj(x + shift["dx"], y + shift["dy"]))
-        props = {k: v for k, v in (f.get("properties") or {}).items() if k not in ("cellId", "blockId", "block")}
-        moved.append({"type": "Feature", "properties": props, "geometry": {"type": "Polygon", "coordinates": [ring]}})
+    max_m = float(args.get("max_shift_m") or 8.0)
+    if args.get("orthomosaic_path"):
+        targets = [str(args["orthomosaic_path"])]
+    else:
+        targets = sorted(f["object_name"] for f in _orthos_in(str(args["to_directory"])))
+        if not targets:
+            raise ValueError(f"no orthomosaic in {args['to_directory']}")
+    news = [Ortho(t) for t in targets]
+    # Several flights on one date (one per treatment, say): each map sits where that flight's GPS
+    # put it, so each moves its own plots, measured against the earlier date's map of those plots.
+    if len(news) == 1:
+        groups = [(news[0], cells)]
+    else:
+        def centre_dist(o: "Ortho", f: dict) -> float:
+            ring = f["geometry"]["coordinates"][0]
+            x, y = o.proj(sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring))
+            return ((x - (o.x0 + o.w * o.px_x / 2)) ** 2 + (y - (o.y0 - o.h * o.px_y / 2)) ** 2) ** 0.5
+        owner: dict = {}
+        for i, f in enumerate(cells):
+            on = [k for k, o in enumerate(news) if _on_map(o, f)]
+            owner[i] = min(on or range(len(news)), key=lambda k: centre_dist(news[k], cells[i]))
+        groups = [(o, [f for i, f in enumerate(cells) if owner[i] == k]) for k, o in enumerate(news)]
+        groups = [g for g in groups if g[1]]
+    prevs = [Ortho(f["object_name"]) for f in _orthos_in(src)] if args.get("align", True) else []
+    moved, per_map = [], []
+    for new, part in groups:
+        shift = {"dx": 0.0, "dy": 0.0, "match": None, "unit": "m"}
+        if prevs:
+            prev = max(prevs, key=lambda o: sum(_on_map(o, f) for f in part))
+            shift = _measure_shift(prev, new, [f for f in part if _on_map(prev, f)] or part, max_m)
+            if shift.get("match") is not None and shift["match"] < 0.05:
+                # No real match: the plots stay where they were saved rather than move by a guess.
+                # Only RTK flights agree to centimetres; without RTK the map can be a metre off,
+                # so the result asks for a look at these plots (it never passes silently).
+                shift = {**shift, "dx": 0.0, "dy": 0.0, "not_applied": True}
+        per_map.append({"map": new.path.rsplit("/", 1)[-1], "plots": len(part),
+                        **{k: (round(v, 2) if isinstance(v, float) else v) for k, v in shift.items()}})
+        for f in part:
+            ring = []
+            for lon, lat in f["geometry"]["coordinates"][0]:
+                x, y = new.proj(lon, lat)
+                ring.append(new.unproj(x + shift["dx"], y + shift["dy"]))
+            props = {k: v for k, v in (f.get("properties") or {}).items() if k not in ("cellId", "blockId", "block")}
+            moved.append({"type": "Feature", "properties": props, "geometry": {"type": "Polygon", "coordinates": [ring]}})
+    new = news[0]
+    shift = per_map[0] if len(per_map) == 1 else {
+        "dx": per_map[0]["dx"], "dy": per_map[0]["dy"], "unit": "m",
+        "match": min((m["match"] for m in per_map if m.get("match") is not None), default=None)}
     crops = sorted({str(f["properties"].get("crop")) for f in moved if f["properties"].get("crop")})
     snapshot = {"boundaries": {"type": "FeatureCollection", "features": moved},
                 "grid": snap.get("grid") or {}, "created_from": "import",
                 "field_design": snap.get("field_design"),
                 "imported_from": {"directory": src, "version": args.get("from_version"),
-                                  "shift_m": [round(shift["dx"], 2), round(shift["dy"], 2)], "match": shift["match"]}}
-    weak = shift["match"] is not None and shift["match"] < 0.05
-    return {"result": {"plots": len(moved), "crops": crops, "shift": {k: (round(v, 2) if isinstance(v, float) else v)
-                                                                      for k, v in shift.items()},
-                       "check": ("the maps could not be lined up (weak match): the plots were kept where they "
-                                 "were saved; look closely at the overlay, they may need moving by hand"
-                                 if weak else "look at the overlay before saving"),
-                       "state_snapshot": snapshot, "_ortho": new}}
+                                  "shift_m": [round(shift["dx"], 2), round(shift["dy"], 2)], "match": shift["match"],
+                                  **({"maps": per_map} if len(per_map) > 1 else {})}}
+    weak_maps = [m["map"] for m in per_map if m.get("match") is not None and m["match"] < 0.05]
+    result = {"plots": len(moved), "crops": crops, "shift": {k: (round(v, 2) if isinstance(v, float) else v)
+                                                             for k, v in shift.items()},
+              "check": ("these maps could not be lined up with the earlier date (weak match): "
+                        + ", ".join(weak_maps) + ". Their plots were kept where they were saved, which is "
+                        "right only if both flights used RTK; look closely at those plots, they may need moving"
+                        if weak_maps else "look at the overlay before saving"),
+              "needs_check": bool(weak_maps),
+              "state_snapshot": snapshot, "_ortho": new}
+    if len(per_map) > 1:
+        result["maps"] = per_map
+    return {"result": result}
 
 
 def _earlier_boundaries(scope: dict, design_name: str) -> Optional[dict]:
@@ -1305,7 +1370,12 @@ def plot_boundaries(args: dict) -> dict:
     # (furrows show before the canopy closes), else read from this image.
     known = _bed_pitch(scope, beds)
     pitch_m = args.get("bed_pitch_m") or (known["m"] if known and str(known["date"]) < str(scope["date"]) else None)
-    lay = find_layout(ortho, len(beds), len(design["tiers"]), border_tiers=args.get("border_tiers"),
+    # Which way the beds run follows from where the first tier is: tiers at the
+    # south or north end lie along north-south beds (image columns), at the east
+    # or west end along east-west beds. Only with neither said is it guessed from
+    # the map's long side (a field can be wider than its beds are long).
+    bed_axis = bed_axis_for(args)
+    lay = find_layout(ortho, len(beds), len(design["tiers"]), bed_axis=bed_axis, border_tiers=args.get("border_tiers"),
                       block=int(args.get("block") or 0),
                       plot_length_m=_plot_length(args.get("plot_length_m"), None),
                       bed_pitch_m=float(pitch_m) if pitch_m else None,
@@ -1709,8 +1779,13 @@ _field(plot_boundaries, "Find the plots on an orthomosaic from its vegetation (t
        {"orthomosaic_path": _str, "design_path": {**_str, "description": "field design file on this computer"},
         "beds": {"type": "array", "items": _int, "description": "the design's bed numbers that are on THIS "
                  "orthomosaic, west to east in the design's numbering (default: all beds)"},
-        "first_tier_at": {**_str, "description": "south | north: which end of the field the lowest tier number is at"},
-        "first_bed_at": {**_str, "description": "west | east: which side the lowest of these bed numbers is on"},
+        "first_tier_at": {**_str, "description": "south | north | east | west: which end of the field the lowest "
+                          "tier number is at. This also sets which way the beds run: south/north = beds run "
+                          "north-south, east/west = beds run east-west; ask the person, don't assume"},
+        "first_bed_at": {**_str, "description": "west | east (beds running north-south) or north | south (beds "
+                         "running east-west): which side the lowest of these bed numbers is on"},
+        "bed_axis": {**_str, "description": "auto | columns | rows: which way the beds run in the image "
+                     "(columns = north-south). Overrides first_tier_at; auto = the map's long side"},
         "border_tiers": {**_int, "description": "unplanned strips at each end to ignore (default: worked out)"},
         "block": {**_int, "description": "0 = widest planted block (default), 1 = next widest"},
         "shrink_m": {**_num, "description": "shrink each plot by this margin on every side"},
@@ -1898,7 +1973,9 @@ def _placed_footprints(c, prefix: str, manifest: dict) -> dict:
     rings = {str(k): v["footprint"] for k, v in (manifest.get("plots") or {}).items() if v.get("footprint")}
     if not saved:
         return rings
-    return placement.apply(rings, {**saved, "plot_bed": placement.beds_of(manifest.get("plots") or {})})[0]
+    # The beds saved with the placement (straighten_gps names them from the track's passes), else the app's rule.
+    beds = {**placement.beds_of(manifest.get("plots") or {}), **(saved.get("plot_bed") or {})}
+    return placement.apply(rings, {**saved, "plot_bed": beds})[0]
 
 
 def gps_placement(args: dict) -> dict:
@@ -1911,9 +1988,9 @@ def gps_placement(args: dict) -> dict:
     prefix = args["stitch_prefix"].rstrip("/") + "/"
     c = client()
     manifest = json.loads(c.download(prefix + "stitch_manifest.json"))
-    beds = placement.beds_of(manifest.get("plots") or {})
-    names = sorted(set(beds.values()))
     current = _saved_placement(c, prefix)
+    beds = {**placement.beds_of(manifest.get("plots") or {}), **(current.get("plot_bed") or {})}
+    names = sorted(set(beds.values()))
     changes = {k: args[k] for k in ("shift_m", "bed", "bed_shift_m", "rotate_deg", "straighten") if args.get(k) is not None}
     if not changes:
         return {"result": {"beds": {b: sum(1 for v in beds.values() if v == b) for b in names},
@@ -1985,8 +2062,15 @@ def ground_plot_frames(args: dict) -> dict:
     if not all(u.get(k) for k in keys):
         raise ValueError("this run has no upload scope")
     c = client()
-    marks = c.load_version("Processed/" + "/".join(str(u[k]) for k in keys[:4]) + "/PlotMarkings")
-    snap = marks.get("state_snapshot") or {}
+    pop_dir = "Processed/" + "/".join(str(u[k]) for k in keys[:4]) + "/PlotMarkings"
+    date_dir = f"{pop_dir}/{u['date']}/{u['platform']}"
+    snap = {}
+    if c.versions(date_dir):
+        snap = c.load_version(date_dir).get("state_snapshot") or {}
+    else:  # an older marking kept per population, if made on this date's track
+        from .ground import population_marking_for
+
+        snap = (population_marking_for(c, pop_dir, u["date"], u.get("platform")) or {}).get("state_snapshot") or {}
     sels = [x for x in snap.get("selections") or [] if x.get("start_image") and x.get("end_image")]
     if not sels:
         raise ValueError("no saved plot markings for this run: mark the plots first (ground-plot-marking)")
@@ -2043,9 +2127,38 @@ _tool(gps_placement, "Rover: correct where a stitch version's plots sit when GPS
 _tool(associate_plots, "Rover: file each stitched mosaic under its plot using the active boundaries "
       "(ASSOCIATE_BOUNDARIES; needs the stitch worker). Output: …/PlotImages/.",
       {"stitch_prefix": _str}, ["stitch_prefix"], track=False, group="ground")
+def ground_device(args: dict) -> dict:
+    """Which device made one date's rover or handheld data (Amiga log, phone
+    rig, camera), read from its raw files: where positions come from, whether
+    Extraction is needed, and which plot images to make."""
+    from .ground import device_of, photos_have_gps
+    prefix = str(args["prefix"]).rstrip("/") + "/"
+    if not prefix.startswith("Raw/"):
+        raise ValueError("prefix is a Raw/… folder of one date and platform, e.g. Raw/2025/GEMINI/Davis/Legumes/2025-07-11/Rover/")
+    c = client()
+    names: list[str] = []
+    # Pages of 500 (the API's limit), up to 6,000 files: enough to tell the device.
+    for off in range(0, 6000, 500):
+        page = c.list_page(prefix, 500, off)
+        files = page.get("files") or []
+        names += [f["object_name"] for f in files]
+        if len(files) < 500:
+            break
+    found = device_of(names, photos_have_gps(c, names))
+    if not found:
+        return {"result": {"prefix": prefix, "files": len(names), "device": None,
+                           "note": "no images or rover logs under this prefix"}}
+    return {"result": {"prefix": prefix, "files_seen": len(names), **found}}
+
+
 _tool(ground_plot_frames, "Rover or handheld: plot images from each marked plot's raw frames, no stitch "
       "(GROUND_PLOT_FRAMES, geo worker). Frames that do not overlap go to PlotFrames/tiles/ (count with them: "
       "counts add up, nothing counted twice), the middle one to PlotFrames/straightened/. design_path: a field "
       "design paired with the markings in marking order, for a pass with no GPS.",
       {"run": {**_str, "description": "words naming the run"}, "design_path": _str}, ["run"],
       track=False, group="ground")
+_tool(ground_device, "Rover or handheld: which device made a date's data (Amiga log, phone rig, camera with or "
+      "without GPS), from its raw files; says where positions come from, whether Extraction is needed and "
+      "which plot images to make (frames or one photo per plot).",
+      {"prefix": {**_str, "description": "Raw/{year}/{experiment}/{site}/{population}/{date}/{platform}/"}},
+      ["prefix"], track=False, group="ground")

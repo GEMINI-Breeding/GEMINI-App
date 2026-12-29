@@ -39,6 +39,7 @@ import {
   shortTraitLabel,
   useTraitSources,
 } from "@/lib/traitSources"
+import { FieldCheckDot, useFieldCheckNote } from "../components/FieldCheckBadge"
 import { PlotImageDialog } from "../components/PlotImageDialog"
 import { TraitGroups } from "../components/TraitGroups"
 import { usePlotImageListing } from "../hooks/usePlotImageListing"
@@ -176,6 +177,7 @@ export function AnalyzeTable() {
   const [sortDir, setSortDir] = useState<SortDir>("asc")
   const refQuery = useScopeReference({
     experiment: ctx.experimentName,
+    season: ctx.seasonName,
     location: ctx.siteName,
     population: ctx.populationName,
   })
@@ -228,7 +230,15 @@ export function AnalyzeTable() {
     )
   }, [openRow, plotImages.data, imagePop])
 
-  const download = () => {
+  const note = useFieldCheckNote()
+  const download = async () => {
+    if (
+      !(await note.gate(
+        columns,
+        "The download writes their values as they are.",
+      ))
+    )
+      return
     const url = URL.createObjectURL(
       new Blob([tableCsv(shown, columns)], { type: "text/csv" }),
     )
@@ -242,7 +252,7 @@ export function AnalyzeTable() {
     }
   }
 
-  const header = (label: string, k: SortKey, testid: string) => {
+  const header = (label: React.ReactNode, k: SortKey, testid: string) => {
     const active = sameKey(k, sortKey)
     return (
       <th
@@ -349,7 +359,7 @@ export function AnalyzeTable() {
             {refSources.length > 0 && (
               <label
                 htmlFor="analyze-table-show-ref-cb"
-                className={`flex cursor-pointer items-center gap-1.5 text-sm ${REF_TEXT}`}
+                className="flex cursor-pointer items-center gap-1.5 text-sm"
               >
                 <Checkbox
                   id="analyze-table-show-ref-cb"
@@ -357,8 +367,10 @@ export function AnalyzeTable() {
                   onCheckedChange={(c) => setShowRef(c === true)}
                   data-testid="analyze-table-show-ref"
                 />
-                Reference data (
-                {refSources.map((r) => r.dataset.name).join(", ")})
+                <span title={refSources.map((r) => r.dataset.name).join("\n")}>
+                  Field data ({refSources.length} sheet
+                  {refSources.length === 1 ? "" : "s"})
+                </span>
               </label>
             )}
           </div>
@@ -401,7 +413,7 @@ export function AnalyzeTable() {
                 data-testid="analyze-table-query"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="plot:12  acc:CB27  date:2022-07  — or any text"
+                placeholder="plot:12  acc:CB27  date:07-27  — or any text"
               />
             </div>
             <Button
@@ -413,6 +425,7 @@ export function AnalyzeTable() {
               <Download className="mr-1.5 h-4 w-4" />
               Download CSV
             </Button>
+            {note.dialog}
           </div>
 
           {matrixQuery.isError && (
@@ -466,7 +479,10 @@ export function AnalyzeTable() {
                   )}
                   {columns.map((t) =>
                     header(
-                      shortTraitLabel(t, traitLabel),
+                      <>
+                        {shortTraitLabel(t, traitLabel)}
+                        <FieldCheckDot name={t} />
+                      </>,
                       { trait: t },
                       `analyze-table-sort-trait-${t}`,
                     ),

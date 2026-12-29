@@ -7,6 +7,8 @@ description: Answer questions about measured traits with the Analyze tab's analy
 
 ## Quick path
 
+Comparing an image trait with field or hand counts ("are these real flower numbers?", "we counted by hand"): go straight to `trait_check` with the trait and the field measurement (`reference`) in the person's words; it lists the field data that is loaded. Over the season (curves, onset, peak, smoothing): `season_curve`. Otherwise:
+
 1. `traits_available` (with `experiment` if the person named one): which experiments, seasons, sites and traits there are.
 2. `analyze` with `kind`, `experiment`, and `traits` in the person's own words. Send nothing else unless they named a season or a site, or the field has more than one population (crop): then send `population` too, or sorghum and cowpea plots are mixed.
 3. Tell the person what `tell_the_person` says, then the two or three numbers from the table that answer their question. Say which data it was (experiment, season, site). Correlation and PCA runs are saved: the person can reopen them under Recent analyses in Analyze > Multivariate.
@@ -22,6 +24,25 @@ Which `kind` for which question:
 | overall pattern across many traits | `pca` | two or more |
 | which line did best where, compare sites or years | `gge` | exactly one |
 | pattern across the field, is one side lower | `field` | exactly one |
+
+## Checking a trait against the field
+
+A count or an image trait is what the images give: a model checked against image labels can rank plots well and still
+be on the wrong scale, or miss what the camera cannot see. Before quoting such a trait as a field value (flowers per
+plot, height in m), run `trait_check` with the trait and the field measurement (`reference`) in the person's words.
+Use `mode` same only when both measure the same thing in the same units (drone flower count and flowers counted in the
+field); for a different quantity (days to flowering, yield) leave it related. Pass on `tell_the_person`. With no field
+data it says so: tell the person the values are on the images' scale. `save` only when the person asks to mark the
+trait as checked.
+
+## A trait over the season (curves)
+
+For the shape of a trait across flights ("when does flowering peak", "fit a Weibull", "one week Gaussian", "onset",
+"fastest rise", "heritability of the curve"), run `season_curve` with the trait and the curve in the person's words
+(accumulating traits such as pods or height: logistic; flowering: single peak). Send `smooth` only when they ask for
+it, `planting_date` only when they give one, and `reference` (a dated field count) to see where the curve misses the
+field. `save` (season traits, one value per plot) and `compare_heritability` only when they ask. Pass on
+`tell_the_person` and the page link.
 
 ## Reading the results
 

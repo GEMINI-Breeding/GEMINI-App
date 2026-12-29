@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   type ExperimentOutput,
   ExperimentsService,
@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/table"
 import { idAsString } from "@/features/admin/lib/ids"
 import { fetchTraitRecords } from "@/features/analyze/lib/traitRecords"
+import { useAerialScopeContext } from "@/features/process/components/AerialScopePicker"
 import { traitLabel } from "@/lib/traitName"
 
 const PAGE_SIZE = 50
@@ -63,7 +64,15 @@ function uniqueSorted(values: Iterable<string>): string[] {
 }
 
 export function TraitDataViewer() {
+  const appScope = useAerialScopeContext()
+  // Open on the experiment the rest of the app is on.
   const [experimentName, setExperimentName] = useState<string>("")
+  const seededExp = useRef(false)
+  useEffect(() => {
+    if (seededExp.current || !appScope.experimentName) return
+    seededExp.current = true
+    setExperimentName((cur) => cur || appScope.experimentName)
+  }, [appScope.experimentName])
   const [traitId, setTraitId] = useState<string>("")
   const [page, setPage] = useState(0)
   const [filterSeason, setFilterSeason] = useState<Set<string>>(new Set())

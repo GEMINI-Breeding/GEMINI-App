@@ -724,16 +724,22 @@ export function AgentHome({
         <Bot className="text-muted-foreground mx-auto mb-3 h-8 w-8" />
         <h1 className="text-lg font-medium">The agent is not running</h1>
         <p className="text-muted-foreground mt-2 text-sm">
-          {config.error instanceof Error
-            ? config.error.message
-            : "The agent service did not answer."}
+          The rest of the app works without it. If you use a desktop install,
+          restart the app; on a shared server, ask whoever runs it to start the
+          agent service. Its model is chosen in Settings.
         </p>
-        <p className="text-muted-foreground mt-3 text-sm">
-          Start it from the repository's{" "}
-          <span className="font-mono">agent</span> folder with{" "}
-          <span className="font-mono">python -m gemi_agent serve</span>, then
-          reload. Setup: <span className="font-mono">agent/SETUP.md</span>.
-        </p>
+        <details className="text-muted-foreground mt-3 text-left text-xs">
+          <summary className="cursor-pointer">For developers</summary>
+          <p className="mt-1">
+            {config.error instanceof Error
+              ? config.error.message
+              : "The agent service did not answer."}{" "}
+            Start it from the repository's{" "}
+            <span className="font-mono">agent</span> folder with{" "}
+            <span className="font-mono">python -m gemi_agent serve</span>, then
+            reload. Setup: <span className="font-mono">agent/SETUP.md</span>.
+          </p>
+        </details>
         <Button
           variant="outline"
           className="mt-4"

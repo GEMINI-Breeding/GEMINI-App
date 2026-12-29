@@ -125,7 +125,10 @@ def main(argv: list[str]) -> int:
     except Exception as e:  # one line for the agent, not a traceback
         print(json.dumps({"error": f"{type(e).__name__}: {e}"}))
         return 1
-    print(json.dumps(out, indent=1, default=str))
+    print(json.dumps(out, indent=1, default=str), flush=True)
+    from . import compute
+
+    compute.finish_background()   # a worker this tool started in the background must not die with it
     return 0
 
 

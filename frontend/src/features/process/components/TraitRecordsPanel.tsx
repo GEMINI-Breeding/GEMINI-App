@@ -12,7 +12,7 @@
  * trait-record naming) once analyzeApi has a GEMINIbase-backed equivalent.
  */
 import { type Query, useQueries, useQuery } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { ChartLine, Download, Loader2, Table2, Trash2 } from "lucide-react"
 import { useState } from "react"
 
@@ -34,7 +34,6 @@ import {
 } from "@/features/process/lib/runResults"
 import type { Run } from "@/features/process/lib/runStore"
 import { summariseTraits } from "@/features/process/lib/traitResults"
-import { CanopyAirCard } from "@/features/weather/components/CanopyAirCard"
 import useCustomToast from "@/hooks/useCustomToast"
 
 function downloadAuthed(filePath: string, suggestedName: string) {
@@ -266,15 +265,22 @@ export function TraitRecordsPanel({ run }: { run: Run }) {
           }
         />
       )}
-      <CanopyAirCard
-        scope={{
-          experiment: run.uploadScope?.experiment,
-          year: run.uploadScope?.year,
-          site: run.uploadScope?.location,
-          population: run.uploadScope?.population,
-        }}
-        date={run.uploadScope?.date}
-      />
+      {/* Canopy − air temperature is computed and saved in one place,
+          Files → View → Weather, so the station settings stay the same. */}
+      <p
+        className="text-muted-foreground text-xs"
+        data-testid="canopy-air-link"
+      >
+        Canopy − air temperature for this date is in{" "}
+        <Link
+          to="/files"
+          search={{ section: "view", tab: "weather" }}
+          className="text-primary underline-offset-2 hover:underline"
+        >
+          Files → View → Weather
+        </Link>
+        .
+      </p>
       <div className="rounded-lg border" data-testid="trait-records-panel">
         <Table>
           <TableHeader>

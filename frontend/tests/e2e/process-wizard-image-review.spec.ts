@@ -332,7 +332,7 @@ test.describe("Image Review (optional aerial step)", () => {
     })
     await gcpRow.getByRole("button", { name: /open tool/i }).click()
     await expect(
-      page.getByRole("heading", { name: /^gcp selection$/i }),
+      page.getByRole("heading", { name: /^ground control points$/i }),
     ).toBeVisible()
     await expect(page.getByTestId("image-dot-map")).toBeVisible()
 

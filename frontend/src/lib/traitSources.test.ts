@@ -75,3 +75,27 @@ describe("traitSources", () => {
     )
   })
 })
+
+describe("model labels", () => {
+  it("reads labels from the traits' info and shows them in trait names", async () => {
+    const { labelsFromTraits, setModelLabels, modelLabel } = await import(
+      "./traitSources"
+    )
+    const { traitLabel } = await import("./traitName")
+    const labels = labelsFromTraits([
+      {
+        trait_name: "pod count (gdino-pod)",
+        trait_info: { model_label: "Pod finder" },
+      },
+      { trait_name: "flower count (x)", trait_info: {} },
+      { trait_name: "yield", trait_info: { model_label: "ignored" } },
+    ])
+    expect(labels).toEqual({ "gdino-pod": "Pod finder" })
+    setModelLabels(labels)
+    expect(modelLabel("gdino-pod")).toBe("Pod finder")
+    expect(modelLabel("x")).toBe("x")
+    expect(traitLabel("pod count (gdino-pod)")).toBe("pod count (Pod finder)")
+    expect(traitLabel("yield (bu/ac)")).toBe("yield (bu/ac)")
+    setModelLabels({})
+  })
+})

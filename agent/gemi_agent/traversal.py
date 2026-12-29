@@ -39,6 +39,32 @@ def _load(track) -> dict:
     return json.loads(p.read_text())
 
 
+def passes_advance_right(passes: list[dict]) -> bool | None:
+    """Whether later passes lie to the right of the first pass's direction of
+    travel (from GPS, even noisy), or None without the positions to tell."""
+    def mid(ps):
+        a, b = ps.get("start_latlon"), ps.get("end_latlon")
+        return None if not (a and b) else ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    first = passes[0] if passes else None
+    if not first or not first.get("start_latlon") or not first.get("end_latlon"):
+        return None
+    m0 = mid(first)
+    others = [m for m in (mid(p) for p in passes[1:]) if m]
+    if not others or m0 is None:
+        return None
+    lat0 = first["start_latlon"][0]
+    k = math.cos(math.radians(lat0))
+    tx = (first["end_latlon"][1] - first["start_latlon"][1]) * k  # east
+    ty = first["end_latlon"][0] - first["start_latlon"][0]  # north
+    lx = (others[-1][1] - m0[1]) * k
+    ly = others[-1][0] - m0[0]
+    # The right of travel is (ty, -tx); the far passes lie along l.
+    side = lx * ty - ly * tx
+    if abs(side) < 1e-12:
+        return None
+    return side > 0
+
+
 def traversal_layout(args: dict) -> dict:
     """Give every marked plot its bed, tier and design plot from the driving pattern."""
     track = _track(args)
@@ -68,7 +94,23 @@ def traversal_layout(args: dict) -> dict:
     design = read_design(args["design_path"]) if args.get("design_path") else None
     by_cell = {(r["_col"], r["_row"]): r for r in design["rows"]} if design else {}
     bed0, tier0 = int(args.get("first_bed") or 1), int(args.get("first_tier") or 1)
-    top_first = args.get("top_row_first", True)
+    # Two rows per pass: which half of the frame is the bed nearer the start
+    # edge. The stitch's georeference puts the frame's top half on the right
+    # of travel, so when the passes advance to the right the top half is the
+    # farther bed. Worked out from the GPS unless given.
+    top_note = None
+    if "top_row_first" in args and args["top_row_first"] is not None:
+        top_first = bool(args["top_row_first"])
+    else:
+        right = passes_advance_right([ps for ps, _ in used]) if rpp == 2 else None
+        top_first = True if right is None else not right
+        if rpp == 2:
+            top_note = ("top_row_first not given and the GPS could not tell which way the passes advance: "
+                        "the image's top half is taken as the bed nearer the start; check one bed by eye"
+                        if right is None else
+                        f"the passes advance to the {'right' if right else 'left'} of travel, so on the first "
+                        f"pass the image's {'bottom' if right else 'top'} half is the bed nearer the start "
+                        "(top_row_first " + ("false" if right else "true") + "); check one bed by eye")
     units, warn = [], []
     for k, ((ps, g), d) in enumerate(zip(used, dirs)):
         if len(g) != tiers:
@@ -120,6 +162,7 @@ def traversal_layout(args: dict) -> dict:
         "note": ("GPS headings say these passes were NOT driven in serpentine order; decide which to trust "
                  "(direction_source: gps or serpentine) and tell the person" if disagree else None),
         "warnings": warn, "design": layout["design"], "design_file": str(design_file),
+        "row_halves": top_note,
         "field_map (tier rows, top = far end; columns = beds)": table[:40],
     }}
 
@@ -344,7 +387,7 @@ _t(traversal_layout, "Rover: work out each marked plot's bed, tier and design pl
    {"start_corner": {**_str, "description": "south-west | south-east | north-west | north-east"},
     "rows_per_pass": _int, "direction_source": {**_str, "description": "serpentine (default) | gps"},
     "pass_axis": {**_str, "description": "north-south (default) | east-west: the way the beds run"},
-    "top_row_first": {**_bool, "description": "two rows: on the first pass the image's top half is the bed nearer the start edge (default true)"},
+    "top_row_first": {**_bool, "description": "two rows: on the first pass the image's top half is the bed nearer the start edge (default: worked out from which side the passes advance to, by GPS)"},
     "design_path": {**_str, "description": "field design file; omit to generate a mock one"},
     "first_bed": _int, "first_tier": _int}, ["start_corner"])
 _t(traversal_boundaries, "Rover: save schematic plot boundaries (regular grid at the start corner) from the "

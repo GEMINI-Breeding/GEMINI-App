@@ -26,6 +26,8 @@ import { HeritabilityPanel } from "@/features/analyze/components/HeritabilityPan
 import { ManovaTable } from "@/features/analyze/components/ManovaTable"
 import { PcaBiplot } from "@/features/analyze/components/PcaBiplot"
 import { SpatialHeatmap } from "@/features/analyze/components/SpatialHeatmap"
+import { h2Band } from "@/features/analyze/lib/h2Band"
+import { seasonOf } from "@/features/analyze/lib/mapDate"
 import {
   type CorrelationResponse,
   fetchCorrelation,
@@ -50,6 +52,7 @@ import { readJson } from "@/features/training/lib/data"
 import { CHART_PRIMARY, chartActiveDot, chartTooltip } from "@/lib/chartTheme"
 import { timeAxis } from "@/lib/timeAxis"
 import { traitLabel } from "@/lib/traitName"
+import { modelLabel, shortTraitLabel, splitTrait } from "@/lib/traitSources"
 import { useTraitRecords } from "../hooks/useTraitData"
 import type { AnalysisConfig } from "../types"
 
@@ -63,7 +66,7 @@ export function experimentRecords(
   return (records ?? []).filter(
     (r) =>
       r.experiment === experiment &&
-      (!season || r.date.startsWith(season)) &&
+      (!season || seasonOf(r) === season) &&
       (!site || r.location === site),
   )
 }
@@ -103,8 +106,9 @@ function request(
   }
 }
 
-/** Season (year) of a record: its collection date's year. */
-export const seasonOf = (r: TraitRecord) => r.date.slice(0, 4)
+/** A record's season: the name it was filed under (a winter crop spans two
+ *  years), else its year. */
+export { seasonOf }
 
 /** A season and population ("crop group") holding trait data. */
 export interface Group {
@@ -254,11 +258,14 @@ function Trend({
   records,
   onHideTrait,
   onUnavailable,
+  onPickTrait,
 }: {
   config: AnalysisConfig
   records: TraitRecord[]
   onHideTrait?: (trait: string) => void
   onUnavailable?: (unavailable: boolean) => void
+  /** Compact: a trait's row was clicked. */
+  onPickTrait?: (trait: string) => void
 }) {
   // Only traits measured on two or more dates have a trend to show.
   const hidden = new Set(config.hiddenTraits ?? [])
@@ -323,17 +330,56 @@ function Trend({
   if (q.error) return <Failed error={q.error} />
   const data = q.data ?? []
   const axis = timeAxis(data)
-  const change = (t: string) => {
+  // A trait's first and last plot mean, in its own units: a percent change
+  // means nothing for a temperature or a difference that crosses zero.
+  const ends = (t: string) => {
     const vals = data
       .map((p) => p[t])
       .filter((x): x is number => typeof x === "number")
-    if (vals.length < 2 || vals[0] === 0) return null
-    return ((vals[vals.length - 1] - vals[0]) / Math.abs(vals[0])) * 100
+    return vals.length < 2 ? null : [vals[0], vals[vals.length - 1]]
   }
+  const num = (v: number) => Number(v.toPrecision(3)).toLocaleString()
+  if (config.compact)
+    return (
+      <div className="space-y-1" data-testid="trend-compact">
+        {traits.map((t) => {
+          const e = ends(t)
+          return (
+            <button
+              key={t}
+              type="button"
+              onClick={() => onPickTrait?.(t)}
+              className="hover:bg-muted grid w-full grid-cols-[minmax(0,1fr)_6rem_7rem] items-center gap-2 rounded px-1 py-0.5 text-left"
+            >
+              <span className="truncate text-xs font-medium">
+                {traitLabel(t)}
+              </span>
+              <ResponsiveContainer width="100%" height={30}>
+                <LineChart data={axis.data}>
+                  <XAxis {...axis.props} hide />
+                  <YAxis hide domain={["dataMin", "dataMax"]} />
+                  <Line
+                    type="monotone"
+                    dataKey={t}
+                    stroke={CHART_PRIMARY}
+                    strokeWidth={1.5}
+                    dot={{ r: 1.5, fill: CHART_PRIMARY, strokeWidth: 0 }}
+                    isAnimationActive={false}
+                    connectNulls
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+              <span className="text-muted-foreground whitespace-nowrap text-right text-xs tabular-nums">
+                {e ? `${num(e[0])} → ${num(e[1])}` : "—"}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    )
   const moves = traits
-    .map((t) => ({ t, c: change(t) }))
-    .filter((x): x is { t: string; c: number } => x.c != null)
-    .sort((a, b) => Math.abs(b.c) - Math.abs(a.c))
+    .map((t) => ({ t, e: ends(t) }))
+    .filter((x): x is { t: string; e: number[] } => x.e != null)
   return (
     <div>
       <Note>
@@ -341,10 +387,7 @@ function Trend({
           ? `Plot means from ${dates[0]} to ${dates[dates.length - 1]}: ` +
             moves
               .slice(0, 3)
-              .map(
-                (m) =>
-                  `${traitLabel(m.t)} ${m.c >= 0 ? "up" : "down"} ${Math.abs(m.c).toFixed(0)}%`,
-              )
+              .map((m) => `${traitLabel(m.t)} ${num(m.e[0])} → ${num(m.e[1])}`)
               .join(", ") +
             "."
           : "Plot means per collection date."}
@@ -616,20 +659,7 @@ function Heritability({
   )
 }
 
-/** Heritability bands, for reading at a glance. */
-export function h2Band(h2: number): { label: string; className: string } {
-  if (h2 >= 0.5)
-    return {
-      label: "high",
-      className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-    }
-  if (h2 >= 0.2)
-    return {
-      label: "moderate",
-      className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-    }
-  return { label: "low", className: "bg-muted text-muted-foreground" }
-}
+export { h2Band }
 
 /** One small tile per trait: its heritability as a number, a bar and a
  *  band (high / moderate / low), the most genetic first. A trait estimated
@@ -692,9 +722,34 @@ function HeritabilityTiles({
                   style={{ width: `${Math.max(2, Math.min(1, r.h2) * 100)}%` }}
                 />
               </div>
-              <p className="truncate text-[11px] text-foreground">
-                {traitLabel(r.t)}
-              </p>
+              {(() => {
+                // Name, then its source on its own line: several flower
+                // counts differ only in the model, which truncation hid.
+                const cut = r.t.indexOf(" · ")
+                const head = cut > 0 ? r.t.slice(0, cut) : r.t
+                const tail =
+                  cut > 0
+                    ? r.t
+                        .slice(cut)
+                        .replace(/ · calibrated to .*$/, " · calibrated")
+                    : ""
+                const sp = splitTrait(head)
+                return sp ? (
+                  <>
+                    <p className="truncate text-[11px] text-foreground">
+                      {sp.base}
+                    </p>
+                    <p className="line-clamp-2 text-[10px] leading-tight opacity-80">
+                      {modelLabel(sp.model)}
+                      {tail}
+                    </p>
+                  </>
+                ) : (
+                  <p className="truncate text-[11px] text-foreground">
+                    {traitLabel(r.t)}
+                  </p>
+                )
+              })()}
             </Tag>
           )
         })}
@@ -810,6 +865,7 @@ export function AnalysisWidget({
           records={records}
           onHideTrait={onHideTrait}
           onUnavailable={onUnavailable}
+          onPickTrait={onPickTrait}
         />
       )
     case "correlation":
@@ -891,7 +947,7 @@ function Genotypes({
   return (
     <GenotypeTrends
       records={q.data ?? []}
-      valueLabel={traitLabel(trait)}
+      valueLabel={shortTraitLabel(trait, traitLabel)}
       compact={config.compact}
     />
   )

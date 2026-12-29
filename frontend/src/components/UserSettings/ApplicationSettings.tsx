@@ -19,6 +19,7 @@ import { CURRENT_VERSION, checkForUpdates } from "@/hooks/useUpdateChecker"
 import { openUrl } from "@/lib/platform"
 import { HomeSettings } from "./HomeSettings"
 import { LegacyImport } from "./LegacyImport"
+import { ProjectBundles } from "./ProjectBundles"
 import { SignInSettings } from "./SignInSettings"
 import { StackSettings } from "./StackSettings"
 
@@ -149,6 +150,7 @@ const ApplicationSettings = ({ initial }: { initial?: SettingsSection }) => {
         {active === "data" && (
           <>
             <StackSettings />
+            <ProjectBundles />
             <LegacyImport />
           </>
         )}

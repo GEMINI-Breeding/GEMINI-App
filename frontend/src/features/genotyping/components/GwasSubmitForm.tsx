@@ -13,10 +13,16 @@ import { useNavigate } from "@tanstack/react-router"
 import { ChevronDown, ChevronRight, Play } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { ExperimentsService, type GwasSubmitInput } from "@/client"
+import { useShownTraits } from "@/components/Traits/TraitPicker"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useProcess } from "@/contexts/ProcessContext"
 import { idAsString } from "@/features/admin/lib/ids"
+import {
+  FieldCheckDot,
+  useFieldCheckNote,
+} from "@/features/analyze/components/FieldCheckBadge"
+import { TraitGroups } from "@/features/analyze/components/TraitGroups"
 import {
   useGenotypingStudy,
   useGenotypingStudyExperiments,
@@ -33,13 +39,22 @@ import { traitLabel } from "@/lib/traitName"
 
 type Model = "lmm" | "mvlmm" | "bslmm"
 type LmmTest = "wald" | "lrt" | "score" | "all"
-type Agg = "mean" | "median" | "first"
+type Agg = "mean" | "median"
 
 const SELECT_CLS =
   "border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 disabled:cursor-not-allowed disabled:opacity-50"
 
 export interface GwasSubmitFormProps {
   studyId: string
+}
+
+interface TraitRow {
+  id: string
+  name: string
+  units: string | null
+  usable: boolean
+  title: string
+  note: string | null
 }
 
 export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
@@ -118,7 +133,55 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
   const submitMutation = useSubmitGwas()
   const submitError = submitMutation.error?.message ?? null
 
-  const traitIds = useMemo(() => Array.from(selectedTraits), [selectedTraits])
+  // Each trait once, with what the list shows beside it; one model per
+  // trait, picked as in Analyze.
+  const rows: TraitRow[] = coverage
+    ? coverage.map((t) => ({
+        id: t.trait_id,
+        name: t.trait_name,
+        units: t.trait_units ?? null,
+        usable: t.n_genotyped > 0,
+        title:
+          t.n_genotyped > 0
+            ? `${t.n_records} values from ${t.n_lines} lines; ${t.n_genotyped} of them have markers in this study`
+            : t.n_lines === 0
+              ? "Its values name no line: give the plots a genotype (field design) or import with a genotype column"
+              : "None of its lines are in this genotyping study",
+        note:
+          t.n_genotyped > 0
+            ? `${t.n_genotyped} genotyped lines`
+            : t.n_lines === 0
+              ? "no lines named"
+              : "no lines with markers",
+      }))
+    : (traitsQuery.data ?? [])
+        .filter((t) => t.trait_name)
+        .map((t) => ({
+          id: idAsString(t.id),
+          name: t.trait_name as string,
+          units: t.trait_units ?? null,
+          usable: true,
+          title: t.trait_name as string,
+          note: null,
+        }))
+  const byName = new Map(rows.map((r) => [r.name, r]))
+  const shownNames = useShownTraits(rows.map((r) => r.name))
+  // A trait hidden by picking another model is not run.
+  const traitIds = useMemo(() => {
+    const visible = new Set(
+      shownNames.map((n) => byName.get(n)?.id).filter(Boolean),
+    )
+    return Array.from(selectedTraits).filter((id) => visible.has(id))
+  }, [selectedTraits, shownNames, byName])
+  // Fewest genotyped lines among the picked traits (coverage route only).
+  const minLines = useMemo(() => {
+    if (!coverage) return null
+    const ns = coverage
+      .filter((t) => traitIds.includes(t.trait_id))
+      .map((t) => t.n_genotyped)
+    return ns.length ? Math.min(...ns) : null
+  }, [coverage, traitIds])
+
   const canSubmit =
     Boolean(experimentId) &&
     (Boolean(datasetId) || coverage != null) &&
@@ -135,9 +198,19 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
     })
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  const note = useFieldCheckNote()
+
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!canSubmit) return
+    const names = rows.filter((r) => traitIds.includes(r.id)).map((r) => r.name)
+    if (
+      !(await note.gate(
+        names,
+        "A GWAS on them finds markers for what the images show, which can differ from the trait in the field.",
+      ))
+    )
+      return
 
     const payload: GwasSubmitInput = {
       study_id: studyId,
@@ -203,6 +276,7 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
+      {note.dialog}
       {/* Source data */}
       <section className="space-y-4 rounded-md border p-5">
         <h2 className="text-muted-foreground text-sm font-semibold uppercase tracking-wider">
@@ -339,7 +413,7 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
             <label className="mb-1 block text-sm font-medium">
               Traits{" "}
               <span className="text-muted-foreground text-xs">
-                ({selectedTraits.size} selected
+                ({traitIds.length} selected
                 {model === "mvlmm" && ", ≥2 required"})
               </span>
             </label>
@@ -354,46 +428,6 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
                   traits from imagery on plots with a field design.
                 </p>
               )}
-              {coverage?.map((t) => {
-                const usable = t.n_genotyped > 0
-                return (
-                  <label
-                    key={t.trait_id}
-                    className={`flex items-center gap-2 rounded px-1 py-1 ${usable ? "hover:bg-muted cursor-pointer" : "opacity-60"}`}
-                    title={
-                      usable
-                        ? `${t.n_records} values from ${t.n_lines} lines; ${t.n_genotyped} of them have markers in this study`
-                        : t.n_lines === 0
-                          ? "Its values name no line: give the plots a genotype (field design) or import with a genotype column"
-                          : "None of its lines are in this genotyping study"
-                    }
-                  >
-                    <input
-                      type="checkbox"
-                      data-testid={`gwas-trait-checkbox-${t.trait_name}`}
-                      checked={selectedTraits.has(t.trait_id)}
-                      disabled={!usable}
-                      onChange={() => toggleTrait(t.trait_id)}
-                    />
-                    <span>{traitLabel(t.trait_name)}</span>
-                    {t.trait_units && (
-                      <span className="text-muted-foreground text-xs">
-                        ({t.trait_units})
-                      </span>
-                    )}
-                    <span
-                      className="text-muted-foreground ml-auto text-xs tabular-nums"
-                      data-testid={`gwas-trait-lines-${t.trait_name}`}
-                    >
-                      {usable
-                        ? `${t.n_genotyped} genotyped lines`
-                        : t.n_lines === 0
-                          ? "no lines named"
-                          : "no lines with markers"}
-                    </span>
-                  </label>
-                )
-              })}
               {!coverage && !datasetId && (
                 <p className="text-muted-foreground">Pick a dataset first</p>
               )}
@@ -404,93 +438,110 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
                     No traits in this dataset
                   </p>
                 )}
-              {(coverage ? [] : (traitsQuery.data ?? [])).map((t) => {
-                const id = idAsString(t.id)
-                return (
-                  <label
-                    key={id}
-                    className="hover:bg-muted flex cursor-pointer items-center gap-2 rounded px-1 py-1"
-                  >
-                    <input
-                      type="checkbox"
-                      data-testid={`gwas-trait-checkbox-${t.trait_name}`}
-                      checked={selectedTraits.has(id)}
-                      onChange={() => toggleTrait(id)}
-                    />
-                    <span>{traitLabel(t.trait_name)}</span>
-                    {t.trait_units && (
-                      <span className="text-muted-foreground text-xs">
-                        ({t.trait_units})
+              <TraitGroups
+                names={shownNames}
+                modelNames={rows.map((r) => r.name)}
+                stacked
+                forceOpen
+                isOn={(n) => selectedTraits.has(byName.get(n)?.id ?? "")}
+                setOn={(ns, on) =>
+                  setSelectedTraits((prev) => {
+                    const next = new Set(prev)
+                    for (const n of ns) {
+                      const r = byName.get(n)
+                      if (!r?.usable) continue
+                      if (on) next.add(r.id)
+                      else next.delete(r.id)
+                    }
+                    return next
+                  })
+                }
+                testId="gwas-trait-groups"
+                render={(n) => {
+                  const t = byName.get(n)
+                  if (!t) return null
+                  return (
+                    <label
+                      className={`flex items-center gap-2 rounded px-1 py-1 ${t.usable ? "hover:bg-muted cursor-pointer" : "opacity-60"}`}
+                      title={t.title}
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid={`gwas-trait-checkbox-${t.name}`}
+                        checked={selectedTraits.has(t.id)}
+                        disabled={!t.usable}
+                        onChange={() => toggleTrait(t.id)}
+                      />
+                      <span>
+                        {traitLabel(t.name)}
+                        <FieldCheckDot name={t.name} />
                       </span>
-                    )}
-                  </label>
-                )
-              })}
+                      {t.units && (
+                        <span className="text-muted-foreground text-xs">
+                          ({t.units})
+                        </span>
+                      )}
+                      {t.note && (
+                        <span
+                          className="text-muted-foreground ml-auto text-xs tabular-nums"
+                          data-testid={`gwas-trait-lines-${t.name}`}
+                        >
+                          {t.note}
+                        </span>
+                      )}
+                    </label>
+                  )
+                }}
+              />
             </div>
           </div>
         </div>
       </section>
 
-      {/* Model */}
-      <section className="space-y-4 rounded-md border p-5">
+      {/* What each line's value is: the phenotype GWAS tests. */}
+      <section
+        className="space-y-3 rounded-md border p-5"
+        data-testid="gwas-phenotype"
+      >
         <h2 className="text-muted-foreground text-sm font-semibold uppercase tracking-wider">
-          Model
+          Each line's value
         </h2>
-
-        <div className="grid gap-4 md:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-sm font-medium">
-              Association model
+        <div className="flex flex-wrap gap-4 text-sm">
+          {(
+            [
+              ["mean", "Mean of its plots and dates"],
+              ["median", "Median of its plots and dates"],
+            ] as const
+          ).map(([v, label]) => (
+            <label key={v} className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="gwas-agg"
+                value={v}
+                checked={phenotypeAgg === v}
+                onChange={() => setPhenotypeAgg(v)}
+                data-testid={`gwas-agg-${v}`}
+              />
+              {label}
             </label>
-            <select
-              data-testid="gwas-model-select"
-              value={model}
-              onChange={(e) => setModel(e.target.value as Model)}
-              className={SELECT_CLS}
-            >
-              <option value="lmm">
-                Linear mixed model (LMM) — kinship only
-              </option>
-              <option value="mvlmm">
-                Multi-trait LMM (mvLMM) — requires ≥2 traits
-              </option>
-              <option value="bslmm">Bayesian sparse LMM (BSLMM)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium">LMM test</label>
-            <select
-              data-testid="gwas-lmm-test-select"
-              value={lmmTest}
-              onChange={(e) => setLmmTest(e.target.value as LmmTest)}
-              disabled={model !== "lmm"}
-              className={SELECT_CLS}
-            >
-              <option value="wald">Wald</option>
-              <option value="lrt">LRT</option>
-              <option value="score">Score</option>
-              <option value="all">All three</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium">
-              PC covariates{" "}
-              <span className="text-muted-foreground text-xs">({nPcs})</span>
-            </label>
-            <input
-              data-testid="gwas-npcs-slider"
-              type="range"
-              min={0}
-              max={10}
-              step={1}
-              value={nPcs}
-              onChange={(e) => setNPcs(Number(e.target.value))}
-              className="w-full"
-            />
-          </div>
+          ))}
         </div>
+        <p className="text-muted-foreground text-xs">
+          A trait measured on many dates is averaged over them. For a trait that
+          changes through the season, pick its curve traits (saved in Analyze →
+          Improve a trait → Season curve: one value per plot, such as the peak
+          or its timing), or pick one season and site above.
+        </p>
+        {minLines != null && minLines < 100 && (
+          <p
+            className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200"
+            data-testid="gwas-few-lines"
+          >
+            Only {minLines} genotyped lines. A GWAS on fewer than about 100
+            lines finds only very large effects, and most hits will not repeat;
+            read the results as a first look.
+          </p>
+        )}
       </section>
 
       {/* Advanced (collapsible) */}
@@ -506,74 +557,123 @@ export function GwasSubmitForm({ studyId }: GwasSubmitFormProps) {
           ) : (
             <ChevronRight className="h-4 w-4" />
           )}
-          QC thresholds &amp; aggregation
+          Model and quality filters
         </button>
         {showAdvanced && (
-          <div className="grid gap-4 md:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-sm font-medium">Min MAF</label>
-              <Input
-                data-testid="gwas-qc-maf"
-                type="number"
-                step="0.01"
-                min="0"
-                max="0.5"
-                value={maf}
-                onChange={(e) => setMaf(Number(e.target.value))}
-              />
+          <div className="space-y-4">
+            <div className="grid gap-4 md:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  Association model
+                </label>
+                <select
+                  data-testid="gwas-model-select"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value as Model)}
+                  className={SELECT_CLS}
+                >
+                  <option value="lmm">
+                    Linear mixed model (LMM) — kinship only
+                  </option>
+                  <option value="mvlmm">
+                    Multi-trait LMM (mvLMM) — requires ≥2 traits
+                  </option>
+                  <option value="bslmm">Bayesian sparse LMM (BSLMM)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  LMM test
+                </label>
+                <select
+                  data-testid="gwas-lmm-test-select"
+                  value={lmmTest}
+                  onChange={(e) => setLmmTest(e.target.value as LmmTest)}
+                  disabled={model !== "lmm"}
+                  className={SELECT_CLS}
+                >
+                  <option value="wald">Wald</option>
+                  <option value="lrt">LRT</option>
+                  <option value="score">Score</option>
+                  <option value="all">All three</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  PC covariates{" "}
+                  <span className="text-muted-foreground text-xs">
+                    ({nPcs})
+                  </span>
+                </label>
+                <input
+                  data-testid="gwas-npcs-slider"
+                  type="range"
+                  min={0}
+                  max={10}
+                  step={1}
+                  value={nPcs}
+                  onChange={(e) => setNPcs(Number(e.target.value))}
+                  className="w-full"
+                />
+              </div>
             </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium">
-                Max variant missing rate
-              </label>
-              <Input
-                type="number"
-                step="0.05"
-                min="0"
-                max="1"
-                value={geno}
-                onChange={(e) => setGeno(Number(e.target.value))}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium">
-                Max sample missing rate
-              </label>
-              <Input
-                type="number"
-                step="0.05"
-                min="0"
-                max="1"
-                value={mind}
-                onChange={(e) => setMind(Number(e.target.value))}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium">
-                HWE p-value min
-              </label>
-              <Input
-                type="number"
-                step="1e-6"
-                min="0"
-                max="1"
-                value={hwe}
-                onChange={(e) => setHwe(Number(e.target.value))}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium">
-                Phenotype aggregation (per accession)
-              </label>
-              <select
-                value={phenotypeAgg}
-                onChange={(e) => setPhenotypeAgg(e.target.value as Agg)}
-                className={SELECT_CLS}
-              >
-                <option value="mean">Mean</option>
-                <option value="median">Median</option>
-                <option value="first">First observation</option>
-              </select>
+
+            <div className="grid gap-4 md:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  Min MAF
+                </label>
+                <Input
+                  data-testid="gwas-qc-maf"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="0.5"
+                  value={maf}
+                  onChange={(e) => setMaf(Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  Max variant missing rate
+                </label>
+                <Input
+                  type="number"
+                  step="0.05"
+                  min="0"
+                  max="1"
+                  value={geno}
+                  onChange={(e) => setGeno(Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  Max sample missing rate
+                </label>
+                <Input
+                  type="number"
+                  step="0.05"
+                  min="0"
+                  max="1"
+                  value={mind}
+                  onChange={(e) => setMind(Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  HWE p-value min
+                </label>
+                <Input
+                  type="number"
+                  step="1e-6"
+                  min="0"
+                  max="1"
+                  value={hwe}
+                  onChange={(e) => setHwe(Number(e.target.value))}
+                />
+              </div>
             </div>
           </div>
         )}

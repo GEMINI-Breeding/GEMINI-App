@@ -128,6 +128,29 @@ def datasets(args: dict) -> dict:
     return {"result": {"experiment_id": exp["id"], "datasets": out}}
 
 
+def _run_prefixes_like(prefix: str) -> list[str]:
+    """Run folders whose scope holds every word of a guessed prefix (in any order), e.g.
+    'Processed/DEMO/Davis/2026-08-21/Drone/RGB' -> 'Processed/2026/DEMO/Davis/Sorghum/2026-08-21/Drone/RGB/'."""
+    parts = [p.lower() for p in prefix.strip("/").split("/") if p]
+    root = parts[0].capitalize() if parts and parts[0] in ("raw", "processed") else "Processed"
+    words = [p for p in parts if p not in ("raw", "processed")]
+    if not words:
+        return []
+    try:
+        runs = process_tab(lambda pr: pr.list())
+    except Exception:
+        return []
+    out: list[str] = []
+    for r in runs or []:
+        scope = r.get("scope") or {}
+        vals = [str(scope.get(k) or "") for k in SCOPE_KEYS]
+        if all(vals) and all(w in (v.lower() for v in vals) for w in words):
+            p = root + "/" + "/".join(vals) + "/"
+            if p not in out and p.rstrip("/") != prefix.strip("/"):
+                out.append(p)
+    return out[:3]
+
+
 def browse(args: dict) -> dict:
     """Objects under a storage prefix (one page; the listing is recursive)."""
     limit = int(args.get("limit") or 50)
@@ -146,6 +169,10 @@ def browse(args: dict) -> dict:
         else:
             out["note"] = ("nothing under this prefix. Do not guess prefixes: process_runs lists the runs, and the "
                            "pipeline tools find a run's data from `run` words (site and date).")
+            near = _run_prefixes_like(prefix)
+            if near:
+                out["did_you_mean"] = near
+                out["note"] = "nothing under this prefix, but a run's folder matches its words: browse " + near[0]
     found = next((n for n in names if "/predictions/" in n and n.endswith(".json")), None)
     if found:
         out["next"] = f"to see what a predictions file holds: inference_stats with predictions_path {found}"
@@ -237,6 +264,13 @@ def local_path(given: str) -> Path:
         path = Path.home() / raw
     if path.exists():
         return path
+    if path.parent.is_dir():
+        # flight-0828 for flight_0828, "Flight 0828": one name that differs only in case, spaces, - or _ is it.
+        def norm(n: str) -> str:
+            return re.sub(r"[\s_\-]+", "", n.lower())
+        same = [c for c in path.parent.iterdir() if not c.name.startswith(".") and norm(c.name) == norm(path.name)]
+        if len(same) == 1:
+            return same[0]
     parent = path.parent
     while not parent.exists() and parent != parent.parent:
         parent = parent.parent
@@ -553,7 +587,7 @@ def _marking_outputs(scope: dict, params: dict) -> dict:
     """What the Plot Marking step records when a person saves: where the
     markings are and which version is current."""
     directory = "Processed/" + "/".join(str(scope[k]) for k in ("year", "experiment", "location", "population")) \
-                + "/PlotMarkings"
+                + f"/PlotMarkings/{scope.get('date')}/{scope.get('platform')}"
     out: dict = {"directory": directory, "plots": len(params.get("plots") or [])}
     try:
         versions = client().versions(directory)
@@ -967,7 +1001,7 @@ def register_models(args: dict) -> dict:
                           or m.get("roboflow_model_id") or m.get("weights_path") or m.get("source"),
                           "source": m.get("source")})
     return {"result": {"added": added, "note": "each model a run's inference jobs used is now in that run's "
-                                               "pipeline list (Inference tool), so it can be run again by hand"}}
+                                               "pipeline list (Models step), so it can be run again by hand"}}
 
 
 _app(regroup_runs, "Move runs out of the old 'Agent runs' workspace into their experiment's workspace on the "

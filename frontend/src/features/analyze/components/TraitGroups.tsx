@@ -65,6 +65,7 @@ export function TraitGroups({
   isOn,
   setOn,
   forceOpen = false,
+  stacked = false,
   testId = "trait-groups",
 }: {
   /** The traits shown (one model per trait already chosen). */
@@ -78,6 +79,8 @@ export function TraitGroups({
   setOn?: (names: string[], on: boolean) => void
   /** Open every group (e.g. while searching). */
   forceOpen?: boolean
+  /** One trait per line (rows with details) instead of chips in a row. */
+  stacked?: boolean
   testId?: string
 }) {
   const open = useSyncExternalStore(
@@ -139,11 +142,19 @@ export function TraitGroups({
                 {kind === "model" && modelNames && (
                   <TraitModelPicker names={modelNames} dates={dates} />
                 )}
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  {ns.map((n) => (
-                    <span key={n}>{render(n)}</span>
-                  ))}
-                </div>
+                {stacked ? (
+                  <div className="space-y-0.5">
+                    {ns.map((n) => (
+                      <div key={n}>{render(n)}</div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {ns.map((n) => (
+                      <span key={n}>{render(n)}</span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

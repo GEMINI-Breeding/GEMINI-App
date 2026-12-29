@@ -10,11 +10,10 @@
  * The rule is stored in the pipeline's settings; the stitch worker picks
  * the rule for each plot.
  */
+
 import { useQuery } from "@tanstack/react-query"
 import { Check, ChevronLeft, ChevronRight, Shuffle, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
-
-import { PlotGeometryService } from "@/client"
 import { authHeaders } from "@/components/Common/PlotImage"
 import { Button } from "@/components/ui/button"
 import {
@@ -37,6 +36,7 @@ import {
   type PlotMarkingSnapshot,
   plotMarkingsDirectory,
 } from "@/features/process/lib/groundTrack"
+import { loadDateMarking } from "@/features/process/lib/markingStore"
 import {
   type AerialScope,
   isAerialScopeComplete,
@@ -115,18 +115,9 @@ export function EdgeCropTool({
   // Plot mode needs the plots marked on this track.
   const markingDir = scope ? plotMarkingsDirectory(scope) : ""
   const marking = useQuery<PlotMarkingSnapshot | null>({
-    queryKey: ["plot-marking-active", markingDir],
-    queryFn: async () => {
-      try {
-        const res =
-          (await PlotGeometryService.apiPlotGeometryVersionsLoadLoadVersion({
-            requestBody: { directory: markingDir },
-          })) as { state_snapshot?: PlotMarkingSnapshot }
-        return res.state_snapshot ?? null
-      } catch {
-        return null // no markings yet
-      }
-    },
+    queryKey: ["plot-marking-active", markingDir, scope?.date, scope?.platform],
+    // This date's own markings (never another date's track).
+    queryFn: async () => (scope ? loadDateMarking(scope) : null),
     enabled:
       isLoggedIn() &&
       Boolean(markingDir) &&

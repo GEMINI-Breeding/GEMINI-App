@@ -947,6 +947,12 @@ def cluster_folder(args: dict) -> dict:
             same = same_flight_folders(folder, out, cluster)
         except Exception:
             same = []                                # a look at the neighbours is extra, never in the way
+        if re.search(r"(?m)^sub-folder meta_json/", out) and re.search(r"(?m)^sub-folder rgb_jpg/", out):
+            result["phone_rig"] = (
+                "a phone rig's flight (rgb_jpg + meta_json, often flir_jpg and depth_tiff): the photos carry no EXIF "
+                "GPS, their positions are in meta_json (one .json per photo). Upload rgb_jpg as images, then "
+                "meta_json with the same labels as data_type gps_log; Data Sync (sync_positions) reads each photo's "
+                "position from its .json. flir_jpg can go in as its own sensor (Thermal).")
         if same:
             result["same_flight"] = same
             result["next"] += ("; same_flight lists the flight's other cameras beside this folder (frames taken "

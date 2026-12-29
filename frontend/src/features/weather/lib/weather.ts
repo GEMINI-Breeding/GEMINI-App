@@ -16,6 +16,8 @@ export type Role =
   | "skip"
   | "time"
   | "air_temp"
+  | "air_temp_max"
+  | "air_temp_min"
   | "rh"
   | "solar"
   | "par"
@@ -31,6 +33,17 @@ export const ROLES: { role: Role; label: string; temperature?: boolean }[] = [
   { role: "skip", label: "Leave out" },
   { role: "time", label: "Date & time" },
   { role: "air_temp", label: "Air temperature", temperature: true },
+  // Daily summaries (CIMIS, NOAA, a logger's daily table): the day's extremes.
+  {
+    role: "air_temp_max",
+    label: "Daily maximum air temperature",
+    temperature: true,
+  },
+  {
+    role: "air_temp_min",
+    label: "Daily minimum air temperature",
+    temperature: true,
+  },
   { role: "rh", label: "Relative humidity (%)" },
   { role: "vpd", label: "Vapour pressure deficit (kPa)" },
   { role: "solar", label: "Solar radiation (W/m²)" },
@@ -111,29 +124,70 @@ export function parseTable(text: string, headerRow = 0): ParsedTable {
       rows: lines.slice(4).map((l) => splitCsvLine(l)),
     }
   }
-  const sep = (lines[headerRow] ?? "").includes("\t") ? "\t" : ","
+  const head = lines[headerRow] ?? ""
+  // Tab, then semicolon (Excel's CSV where the decimal mark is a comma), then comma.
+  const sep = head.includes("\t")
+    ? "\t"
+    : (head.match(/;/g)?.length ?? 0) > (head.match(/,/g)?.length ?? 0)
+      ? ";"
+      : ","
   const names = splitCsvLine(lines[headerRow] ?? "", sep)
+  // A line of units under the names ("(°F)", "C", "(Ly/day)"), as CIMIS
+  // and many spreadsheets have: read it as the units, not as data.
+  const next = splitCsvLine(lines[headerRow + 1] ?? "", sep)
+  const unitLine = isUnitLine(next)
   return {
     format: "csv",
     names,
-    units: names.map(() => ""),
-    rows: lines.slice(headerRow + 1).map((l) => splitCsvLine(l, sep)),
+    units: unitLine
+      ? names.map((_, i) => (next[i] ?? "").replace(/^\((.*)\)$/, "$1"))
+      : names.map(() => ""),
+    rows: lines
+      .slice(headerRow + (unitLine ? 2 : 1))
+      .map((l) => splitCsvLine(l, sep)),
   }
+}
+
+const UNIT_CELL =
+  /^\(?\s*(°|º|deg)?\s*[CFK]\s*\)?$|^\(.*\)$|^(%|mm|in|m\/s|mph|kpa|w\/m2|w\/m²|ly\/day|mj\/m2)$/i
+
+/** A row of unit labels: some unit-like cells, no numbers or dates. */
+export function isUnitLine(cells: string[]): boolean {
+  const filled = cells.map((c) => c.trim()).filter(Boolean)
+  if (!filled.length) return false
+  if (filled.some((c) => /\d/.test(c.replace(/[²³]/g, "")))) return false
+  return (
+    filled.filter((c) => UNIT_CELL.test(c)).length >=
+    Math.max(1, filled.length / 2)
+  )
 }
 
 /** A guess at each column's role from its name and unit. */
 export function guessRole(name: string, unit = ""): Role {
   const n = name.toLowerCase()
   const u = unit.toLowerCase()
-  if (/^(timestamp|date.?time|time.?stamp|datetime|ts)$/.test(n)) return "time"
+  // Loggers ("TIMESTAMP") and public weather exports ("time", "date", "time (local)").
+  if (
+    /^(timestamp|date.?time|time.?stamp|datetime|ts|time|date)(\s*\(.*\))?$/.test(
+      n,
+    )
+  )
+    return "time"
   if (n === "record" || u === "rn") return "skip"
   if (/soil.*(temp)|^t_\d+cm|soiltemp/.test(n)) return "soil_temp"
   if (/vwc|soil.?water|soil.?moist|matric|swp/.test(n)) return "soil_moisture"
+  // A daily summary's extremes ("Max Air Temp", "AirTC_Max", "Tmin").
+  if (/(max|high).*(air|temp)|(air|temp).*(max|high)|^t.?max/.test(n))
+    return "air_temp_max"
+  if (/(min|low).*(air|temp)|(air|temp).*(min|low)|^t.?min/.test(n))
+    return "air_temp_min"
   if (/air.?t|^temp|^t_?air|airtc|temperature/.test(n)) return "air_temp"
   if (/^rh|humid/.test(n)) return "rh"
   if (/vpd/.test(n)) return "vpd"
   if (/ppfd|par\b|^par/.test(n)) return "par"
-  if (/solar|srad|slrw|radiation|pyran/.test(n)) return "solar"
+  // Solar in W/m²; a daily total (Ly/day, MJ/m²) is kept as written.
+  if (/solar|srad|slrw|radiation|pyran|sol.?rad/.test(n))
+    return /ly|mj/.test(u) ? "other" : "solar"
   if (/gust/.test(n)) return "skip"
   if (/wind.?dir|wd\b|winddir/.test(n)) return "wind_dir"
   if (/wind|^ws\b|windspeed/.test(n)) return "wind_speed"
@@ -143,7 +197,7 @@ export function guessRole(name: string, unit = ""): Role {
 
 /** A temperature unit from a file's unit text ("°C", "deg F", "K"). */
 export function tempUnitOf(unit: string): TempUnit | undefined {
-  const u = unit.replace(/[°º\s]|deg/gi, "").toUpperCase()
+  const u = unit.replace(/[°º\s()]|deg/gi, "").toUpperCase()
   if (u === "C") return "C"
   if (u === "F") return "F"
   if (u === "K") return "K"
@@ -156,34 +210,85 @@ export function toCelsius(v: number, unit: TempUnit = "C"): number {
   return v
 }
 
+/** How a file writes dates that put day and month in slashes or dots. */
+export type DateOrder = "mdy" | "dmy"
+
 /**
  * A logger or spreadsheet time as "YYYY-MM-DD HH:MM:SS" (its own clock), or
- * null. Reads ISO-like ("2026-08-20 00:00:05", "2026-08-20T00:00"), US
- * ("8/20/2026 13:05", "8/20/26 1:05 PM").
+ * null. Reads ISO-like ("2026-08-20 00:00:05", "2026-08-20T00:00",
+ * "2026/08/20"), and day and month in slashes or dots ("8/20/2026 13:05",
+ * "20.08.2026", "8/20/26 1:05 PM") in the file's order (`order`, US
+ * month/day by default). A month above 12 or a day above 31 is not a date.
  */
-export function parseTime(s: string): string | null {
+export function parseTime(s: string, order: DateOrder = "mdy"): string | null {
   const t = s.trim().replace(/^"|"$/g, "")
   let m = t.match(
-    /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?/,
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?/,
   )
-  if (m) return fmt(+m[1], +m[2], +m[3], +m[4], +m[5], +(m[6] ?? 0))
-  m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
-  if (m) return fmt(+m[1], +m[2], +m[3], 0, 0, 0)
+  if (m)
+    return fmt(+m[1], +m[2], +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0))
   m = t.match(
-    /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i,
+    /^(\d{1,2})[/.](\d{1,2})[/.](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i,
   )
   if (m) {
     let y = +m[3]
     if (y < 100) y += 2000
-    let h = +m[4]
+    const [mo, d] = order === "dmy" ? [+m[2], +m[1]] : [+m[1], +m[2]]
+    let h = +(m[4] ?? 0)
     if (m[7]) {
       const pm = m[7].toUpperCase() === "PM"
       if (pm && h < 12) h += 12
       if (!pm && h === 12) h = 0
     }
-    return fmt(y, +m[1], +m[2], h, +m[5], +(m[6] ?? 0))
+    return fmt(y, mo, d, h, +(m[5] ?? 0), +(m[6] ?? 0))
   }
   return null
+}
+
+/**
+ * Which order a column of dates is written in: a first number above 12 means
+ * day first, a second above 12 month first. "ambiguous" when every date could
+ * be either (then ask), "iso" when they are year first or not dates at all.
+ */
+export function dateOrderOf(values: string[]): DateOrder | "ambiguous" | "iso" {
+  let dmy = false
+  let mdy = false
+  let any = false
+  for (const v of values) {
+    const m = v
+      .trim()
+      .replace(/^"|"$/g, "")
+      .match(/^(\d{1,2})[/.](\d{1,2})[/.]\d{2,4}/)
+    if (!m) continue
+    any = true
+    if (+m[1] > 12) dmy = true
+    if (+m[2] > 12) mdy = true
+  }
+  if (!any) return "iso"
+  if (dmy && !mdy) return "dmy"
+  if (mdy && !dmy) return "mdy"
+  return "ambiguous"
+}
+
+/**
+ * An hour column beside a date-only column (CIMIS hourly: "Hour (PST)" as
+ * 0100…2400), as hours and minutes after midnight; null when unreadable.
+ */
+export function hourOf(s: string): number | null {
+  const t = s.trim().replace(/^"|"$/g, "")
+  let m = t.match(/^(\d{1,2}):(\d{2})/)
+  if (m) return +m[1] * 60 + +m[2]
+  m = t.match(/^(\d{1,4})$/)
+  if (!m) return null
+  const n = +m[1]
+  return t.length >= 3 ? Math.floor(n / 100) * 60 + (n % 100) : n * 60
+}
+
+/** The name of a separate hour column, when the time column holds dates only. */
+export function hourColumn(names: string[]): string | undefined {
+  return names.find((n) =>
+    /^(hour|hr|time of day)(\s*\(.*\))?$/i.test(n.trim()),
+  )
 }
 
 function fmt(
@@ -193,7 +298,8 @@ function fmt(
   h: number,
   mi: number,
   s: number,
-) {
+): string | null {
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 24 || mi > 59) return null
   const p = (n: number) => String(n).padStart(2, "0")
   return `${y}-${p(mo)}-${p(d)} ${p(h)}:${p(mi)}:${p(s)}`
 }
@@ -204,11 +310,13 @@ export function outName(c: ColumnSetup, all: ColumnSetup[]): string {
   const base =
     c.role === "air_temp"
       ? "air_temp_c"
-      : c.role === "soil_temp"
-        ? "soil_temp_c"
-        : c.role === "other"
-          ? c.name
-          : c.role
+      : c.role === "air_temp_max" || c.role === "air_temp_min"
+        ? `${c.role}_c`
+        : c.role === "soil_temp"
+          ? "soil_temp_c"
+          : c.role === "other"
+            ? c.name
+            : c.role
   // Several columns of one role (soil at 5, 10 … cm): keep them apart.
   const same = all.filter((x) => x.role === c.role && x.role !== "other")
   if (same.length > 1)
@@ -248,12 +356,25 @@ export function mainSpan(times: string[]): {
   }
 }
 
+/** A date-only time with a separate hour cell added; 2400 is the next midnight. */
+export function withHour(time: string | null, hour?: string): string | null {
+  if (!time || hour === undefined) return time
+  if (time.slice(11) !== "00:00:00") return time
+  const mins = hourOf(hour)
+  if (mins === null) return null
+  const d = new Date(`${time.slice(0, 10)}T00:00:00Z`)
+  d.setUTCMinutes(mins)
+  return d.toISOString().slice(0, 19).replace("T", " ")
+}
+
 export function tidy(
   tables: ParsedTable[],
   setup: ColumnSetup[],
   minutes = 0,
   /** Keep only these dates (inclusive, YYYY-MM-DD). */
   keep?: { from?: string; to?: string },
+  /** How the file writes day and month (from dateOrderOf, or the person). */
+  order: DateOrder = "mdy",
 ): {
   columns: string[]
   rows: TidyRow[]
@@ -270,8 +391,14 @@ export function tidy(
   for (const t of tables) {
     const ti = timeCol ? t.names.indexOf(timeCol.name) : -1
     const idx = kept.map((c) => t.names.indexOf(c.name))
+    const hourName = timeCol ? hourColumn(t.names) : undefined
+    const hi =
+      hourName && hourName !== timeCol?.name ? t.names.indexOf(hourName) : -1
     for (const r of t.rows) {
-      const time = ti >= 0 ? parseTime(r[ti] ?? "") : null
+      const time =
+        ti >= 0
+          ? withHour(parseTime(r[ti] ?? "", order), hi >= 0 ? r[hi] : undefined)
+          : null
       if (!time) {
         skipped++
         continue
@@ -284,7 +411,10 @@ export function tidy(
       const values: Record<string, number | null> = {}
       kept.forEach((c, k) => {
         const raw = idx[k] >= 0 ? (r[idx[k]] ?? "") : ""
-        const v = Number(raw)
+        // A decimal comma ("12,5", from a semicolon file) is a decimal point.
+        const v = Number(
+          /^\s*-?\d+,\d+\s*$/.test(raw) ? raw.replace(",", ".") : raw,
+        )
         values[columns[k]] =
           raw === "" || /^"?nan"?$/i.test(raw) || !Number.isFinite(v)
             ? null

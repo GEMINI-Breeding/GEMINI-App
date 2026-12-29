@@ -7,10 +7,11 @@
  * reviews instead of stepping through every frame: passes the marking is
  * unsure of are named, and nothing is saved while any is.
  */
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, Wand2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { agentApi } from "@/features/agent/lib/agentApi"
 
 export function AutoMarkBar({
@@ -22,6 +23,28 @@ export function AutoMarkBar({
   hasPlots: boolean
   onSaved: () => void
 }) {
+  const qc = useQueryClient()
+  // The facts the marking needs, asked here (saved on the run for the agent too).
+  const facts = useQuery({
+    queryKey: ["agent", "facts", runId],
+    queryFn: () => agentApi.facts(runId),
+    retry: false,
+  })
+  const save = useMutation({
+    mutationFn: (patch: Record<string, unknown>) =>
+      agentApi.saveFacts(runId, patch),
+    onSuccess: () =>
+      qc.invalidateQueries({ queryKey: ["agent", "facts", runId] }),
+  })
+  const f = facts.data?.facts ?? {}
+  const perBed = Number(f.plots_per_bed) || null
+  const border = f.border_plots == null ? null : Number(f.border_plots)
+  const agentOff = facts.isError
+  const why = agentOff
+    ? "Needs the agent service, which isn't running: start it, or mark the plots by hand."
+    : facts.isSuccess && !perBed
+      ? "Say how many plots each bed has first."
+      : null
   const mark = useMutation({
     mutationFn: () => agentApi.automark(runId),
     onSuccess: (r) => {
@@ -67,7 +90,54 @@ export function AutoMarkBar({
             {hasPlots
               ? "Re-mark the whole track from the crop, then review."
               : "Find every plot from the crop (plants and bare alleys along each pass), then review instead of marking frame by frame."}{" "}
-            Uses the plots per bed and plot spacing recorded for this run.
+          </p>
+        )}
+        {!agentOff && facts.isSuccess && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="pm-automark-perbed"
+              className="flex items-center gap-1"
+            >
+              Plots per bed
+              <Input
+                id="pm-automark-perbed"
+                type="number"
+                min={1}
+                className="h-6 w-16 text-xs"
+                defaultValue={perBed ?? ""}
+                data-testid="pm-automark-perbed"
+                onBlur={(e) => {
+                  const v = Number(e.target.value)
+                  if (v > 0 && v !== perBed) save.mutate({ plots_per_bed: v })
+                }}
+              />
+            </label>
+            <label
+              htmlFor="pm-automark-border"
+              className="flex items-center gap-1"
+            >
+              Border plots at each end
+              <Input
+                id="pm-automark-border"
+                type="number"
+                min={0}
+                className="h-6 w-14 text-xs"
+                defaultValue={border ?? 0}
+                data-testid="pm-automark-border"
+                onBlur={(e) => {
+                  const v = Number(e.target.value)
+                  if (v >= 0 && v !== border) save.mutate({ border_plots: v })
+                }}
+              />
+            </label>
+          </div>
+        )}
+        {why && (
+          <p
+            className="text-muted-foreground mt-1"
+            data-testid="pm-automark-why"
+          >
+            {why}
           </p>
         )}
       </div>
@@ -75,7 +145,7 @@ export function AutoMarkBar({
         size="sm"
         variant={hasPlots ? "outline" : "default"}
         className="h-7"
-        disabled={mark.isPending}
+        disabled={mark.isPending || Boolean(why) || !facts.isSuccess}
         data-testid="pm-automark-run"
         onClick={() => mark.mutate()}
       >

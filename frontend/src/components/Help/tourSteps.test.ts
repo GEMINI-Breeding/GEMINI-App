@@ -10,7 +10,7 @@ describe("tour sections", () => {
     expect(getTourSection("/console").label).toBe("Console")
     expect(getTourSection("/settings").label).toBe("Settings")
     expect(getTourSection("/process/w1/tool", "plot_boundary_prep").label).toBe(
-      "Plot Boundary Prep",
+      "Plot boundaries",
     )
   })
 

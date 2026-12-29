@@ -53,6 +53,11 @@ interface ManifestPlot {
   stitching_direction?: string
 }
 
+export interface StitchManifest {
+  plots?: Record<string, ManifestPlot>
+  source?: { images_prefix?: string; msgs_synced_path?: string }
+}
+
 /** The stitch version association uses: the fullest, newest on a tie. */
 export function placementVersion(
   files: FileMetadata[],
@@ -82,7 +87,7 @@ export function useStitchPlacement(
         { headers: authHeaders() },
       )
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      return (await res.json()) as { plots?: Record<string, ManifestPlot> }
+      return (await res.json()) as StitchManifest
     },
     enabled: Boolean(version?.manifest),
     staleTime: Number.POSITIVE_INFINITY,
@@ -100,14 +105,7 @@ export function useStitchPlacement(
         })),
     [manifest.data],
   )
-  const plotBed = useMemo(() => bedsOf(plots), [plots])
-  const beds = useMemo(
-    () =>
-      [...new Set(Object.values(plotBed))].sort((a, b) =>
-        a.localeCompare(b, undefined, { numeric: true }),
-      ),
-    [plotBed],
-  )
+  const autoBed = useMemo(() => bedsOf(plots), [plots])
 
   const directory = version ? correctionsDirectory(version.prefix) : null
   const saved = useQuery({
@@ -134,6 +132,19 @@ export function useStitchPlacement(
     }
   }, [saved.data])
   const [selectedBed, setSelectedBed] = useState<string | null>(null)
+  // Beds saved with the placement win (Straighten the GPS names them from the
+  // track's own passes); otherwise the rule from the plots' order.
+  const plotBed = useMemo(
+    () => ({ ...autoBed, ...(corrections.plot_bed ?? {}) }),
+    [autoBed, corrections.plot_bed],
+  )
+  const beds = useMemo(
+    () =>
+      [...new Set(Object.values(plotBed))].sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true }),
+      ),
+    [plotBed],
+  )
 
   const full: GpsCorrections = useMemo(
     () => ({ ...corrections, plot_bed: plotBed }),
@@ -159,18 +170,29 @@ export function useStitchPlacement(
     [plots, corrected, plotBed, selectedBed],
   )
 
+  const footprints = useMemo(
+    () => Object.fromEntries(plots.map((p) => [p.id, p.footprint])),
+    [plots],
+  )
+
   const save = useMutation({
-    mutationFn: async () => {
+    /** Saves the placement on the map, or `snapshot` (it then becomes the map's). */
+    mutationFn: async (
+      given?: { snapshot: GpsCorrections; name: string } | undefined,
+    ) => {
       if (!directory) throw new Error("No stitch version")
-      return PlotGeometryService.apiPlotGeometryVersionsSaveSaveVersion({
+      const snapshot = given?.snapshot ?? full
+      await PlotGeometryService.apiPlotGeometryVersionsSaveSaveVersion({
         requestBody: {
           directory,
-          state_snapshot: full as unknown as Record<string, unknown>,
-          name: "GPS placement",
+          state_snapshot: snapshot as unknown as Record<string, unknown>,
+          name: given?.name ?? "GPS placement",
         },
       })
+      return snapshot
     },
-    onSuccess: () => {
+    onSuccess: (snapshot) => {
+      setCorrections(snapshot)
       setDirty(false)
       toast.success("Stitch placement saved; Associate will use it")
     },
@@ -185,6 +207,8 @@ export function useStitchPlacement(
 
   return {
     version,
+    manifest: manifest.data,
+    saved: saved.data,
     loading: manifest.isLoading || saved.isLoading,
     plots,
     beds,
@@ -196,7 +220,7 @@ export function useStitchPlacement(
     selectedBed,
     setSelectedBed,
     overlays,
-    footprints: Object.fromEntries(plots.map((p) => [p.id, p.footprint])),
+    footprints,
   }
 }
 
@@ -480,7 +504,7 @@ export function StitchPlacementPanel({
               size="sm"
               className="w-full"
               disabled={!dirty || save.isPending}
-              onClick={() => save.mutate()}
+              onClick={() => save.mutate(undefined)}
               data-testid="stitch-placement-save"
             >
               <Save className="mr-1.5 h-3.5 w-3.5" />

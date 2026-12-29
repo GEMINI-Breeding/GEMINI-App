@@ -33,16 +33,17 @@ import {
 } from "@/components/ui/dialog"
 import useCustomToast from "@/hooks/useCustomToast"
 import {
-  BATCH_STEPS,
   type BatchOptions,
   type BatchStep,
   type CellState,
   DEFAULT_SOURCES,
+  GROUND_SOURCES,
   type ImageSource,
   modelsToRun,
   planDate,
   SOURCE_LABELS,
   STEP_LABELS,
+  stepsFor,
 } from "../lib/batchPlan"
 import {
   type QueuedStep,
@@ -129,6 +130,10 @@ export function BatchRunDialog({
   const navigate = useNavigate()
   const { showErrorToast, showSuccessToast } = useCustomToast()
   const params = pipeline.params as Record<string, unknown>
+  // A rover or handheld pipeline: plot images from each date's markings,
+  // then models on the frames that do not overlap.
+  const ground = pipeline.type === "ground"
+  const STEPS = stepsFor(ground)
 
   // The RGB flights (a thermal camera's runs are cut with the RGB ones).
   const dated = useMemo(
@@ -159,7 +164,12 @@ export function BatchRunDialog({
 
   // Choices, saved on the pipeline when the batch starts.
   const [steps, setSteps] = useState<Set<BatchStep>>(
-    () => new Set(["plot_images", "trait_extraction", "inference"]),
+    () =>
+      new Set(
+        ground
+          ? ["plot_images", "inference"]
+          : ["plot_images", "trait_extraction", "inference"],
+      ),
   )
   const [plotSource, setPlotSource] = useState<"ortho" | "frames">(
     // Raw frames by default: sharper than any orthomosaic (counts) and the only source
@@ -169,7 +179,7 @@ export function BatchRunDialog({
   const [rerun, setRerun] = useState(false)
   const [sources, setSources] = useState<ImageSource[]>(() => {
     const saved = params.inference_sources as ImageSource[] | undefined
-    return saved?.length ? saved : DEFAULT_SOURCES
+    return saved?.length ? saved : ground ? GROUND_SOURCES : DEFAULT_SOURCES
   })
   // Model keys per crop (an older save holds one key per crop).
   const [byPop, setByPop] = useState<Record<string, string[]>>(() => {
@@ -243,7 +253,7 @@ export function BatchRunDialog({
     const facts = p.facts
     if (!plan || !facts) return []
     const pending = modelsToRun(facts, options)
-    return BATCH_STEPS.filter(
+    return STEPS.filter(
       (s) => plan[s].kind === "ready" || plan[s].kind === "after",
     ).flatMap((s): ToRun[] =>
       s === "inference"
@@ -255,7 +265,7 @@ export function BatchRunDialog({
   })
   const datesToRun = new Set(toRun.map((x) => x.p.run.id)).size
   const needing = plans.filter((p) =>
-    p.plan ? BATCH_STEPS.some((s) => p.plan?.[s].kind === "needs") : false,
+    p.plan ? STEPS.some((s) => p.plan?.[s].kind === "needs") : false,
   )
 
   // This batch's progress, live.
@@ -380,7 +390,7 @@ export function BatchRunDialog({
     next.splice(i + d, 0, x)
     setSources(next)
   }
-  const shownSteps = BATCH_STEPS.filter((s) => steps.has(s))
+  const shownSteps = STEPS.filter((s) => steps.has(s))
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -396,7 +406,7 @@ export function BatchRunDialog({
         <div className="grid gap-4 md:grid-cols-2">
           <div className="space-y-2">
             <p className="text-sm font-medium">Steps</p>
-            {BATCH_STEPS.map((s) => (
+            {STEPS.map((s) => (
               <label key={s} className="flex items-start gap-2 text-sm">
                 <input
                   type="checkbox"
@@ -407,7 +417,7 @@ export function BatchRunDialog({
                 />
                 <span>
                   {STEP_LABELS[s]}
-                  {s === "plot_images" && steps.has(s) && (
+                  {s === "plot_images" && steps.has(s) && !ground && (
                     <span className="ml-2 inline-flex rounded border text-xs">
                       {(["ortho", "frames"] as const).map((k) => (
                         <button
@@ -427,7 +437,9 @@ export function BatchRunDialog({
                     </span>
                   )}
                   <span className="text-muted-foreground block text-xs">
-                    {STEP_HINTS[s]}
+                    {ground && s === "plot_images"
+                      ? "Each marked plot's own frames, no stitch, from the date's saved plot markings. Dates whose markings were carried over from another date need a check in Plot marking first."
+                      : STEP_HINTS[s]}
                   </span>
                 </span>
               </label>
@@ -452,8 +464,8 @@ export function BatchRunDialog({
                 </p>
                 {models.length === 0 && (
                   <p className="text-muted-foreground text-xs">
-                    No models in this pipeline yet: add one from a run's
-                    Inference step or the pipeline settings.
+                    No models in this pipeline yet: add one from a run's Models
+                    step or the pipeline settings.
                   </p>
                 )}
                 {populations.map((pop) => {
@@ -499,7 +511,7 @@ export function BatchRunDialog({
                 <p className="text-sm font-medium">Image source, in order</p>
                 <p className="text-muted-foreground text-xs">
                   Each date uses the first one it has. Also the default in a
-                  run's Inference step.
+                  run's Models step.
                 </p>
                 {sources.map((s, i) => (
                   <div key={s} className="flex items-center gap-1 text-sm">
@@ -569,7 +581,7 @@ export function BatchRunDialog({
                   ))}
                   <td className="px-2 py-1 text-right">
                     {plan &&
-                      BATCH_STEPS.some((s) => plan[s].kind === "needs") &&
+                      STEPS.some((s) => plan[s].kind === "needs") &&
                       facts && (
                         <Button
                           variant="link"

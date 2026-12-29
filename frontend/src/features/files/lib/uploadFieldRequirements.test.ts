@@ -36,12 +36,12 @@ describe("requiredFormFields", () => {
   })
 
   it("leaves out a type's optional fields", () => {
-    // Reference data with no population applies to every population.
+    // Reference data with no population applies to every population; a
+    // whole-season sheet (yield, days to flowering) has no date.
     expect(requiredFormFields("Reference Data")).toEqual([
       "experiment",
       "season",
       "location",
-      "date",
     ])
   })
 })

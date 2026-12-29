@@ -8,8 +8,7 @@ import {
   Image as ImageIcon,
   Trash2,
 } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
-
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   type DatasetOutput,
   type ExperimentOutput,
@@ -35,6 +34,7 @@ import { ImageLightbox } from "@/features/files/components/ImageLightbox"
 import { ThermalViewerDialog } from "@/features/files/components/ThermalViewerDialog"
 import { classify } from "@/features/files/lib/experimentContents"
 import { deriveImagePathAttrs } from "@/features/files/lib/imagePath"
+import { useAerialScopeContext } from "@/features/process/components/AerialScopePicker"
 import useCustomToast from "@/hooks/useCustomToast"
 import { getToken } from "@/lib/auth"
 
@@ -293,7 +293,15 @@ function sourcesOf(experiment: string, datasets: DatasetOutput[]): Source[] {
 }
 
 export function ImageViewer() {
+  const appScope = useAerialScopeContext()
+  // Open on the experiment the rest of the app is on.
   const [experimentName, setExperimentName] = useState<string>("")
+  const seededExp = useRef(false)
+  useEffect(() => {
+    if (seededExp.current || !appScope.experimentName) return
+    seededExp.current = true
+    setExperimentName((cur) => cur || appScope.experimentName)
+  }, [appScope.experimentName])
   const [offset, setOffset] = useState(0)
   const [filenameQuery, setFilenameQuery] = useState<string>("")
   const [filterLocation, setFilterLocation] = useState<Set<string>>(new Set())

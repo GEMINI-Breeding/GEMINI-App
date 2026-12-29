@@ -153,6 +153,15 @@ export interface RunTreatment {
   orthoJobId?: string
 }
 
+export type GroundPlotPath = "stitched" | "frames" | "photos"
+
+/** The ground steps each way to plot images doesn't use. */
+export const NOT_NEEDED_BY_PATH: Record<GroundPlotPath, string[]> = {
+  stitched: [],
+  frames: ["stitching", "plot_boundary_prep"],
+  photos: ["data_sync", "plot_marking", "stitching", "plot_boundary_prep"],
+}
+
 export interface Run {
   id: Id
   pipelineId: Id
@@ -177,6 +186,10 @@ export interface Run {
   aerialFields?: AerialScopeFields
   /** "agent" when the app's agent started this run. */
   createdBy?: "agent"
+  /** A ground run's way to plot images, chosen once: stitched plots, each
+   *  plot's raw frames, or one photo per plot (no GPS). Steps that way
+   *  doesn't use show as not needed. */
+  plotPath?: GroundPlotPath
   /** Who last changed the run's work: the agent, or a person (starting a
    *  step, saving boundaries, marks…). Background bookkeeping (a finished
    *  job's status) changes nothing here. The agent mark shows for "agent". */
@@ -328,8 +341,13 @@ function flushOrder(a: Op, b: Op) {
   return ad ? -k : k || a.seq - b.seq
 }
 
+/** The server refused a write as not allowed (a read-only account or view):
+ *  keep changes in this tab only and stop sending them, instead of retrying
+ *  every few seconds. */
+let readOnly = false
+
 async function flush(): Promise<void> {
-  if (!syncEnabled || flushing || outbox.size === 0) return
+  if (!syncEnabled || readOnly || flushing || outbox.size === 0) return
   flushing = true
   try {
     for (const op of [...outbox.values()].sort(flushOrder)) {
@@ -350,6 +368,12 @@ async function flush(): Promise<void> {
         })
       } catch {
         scheduleRetry()
+        return
+      }
+      if (res.status === 403 || res.status === 405) {
+        readOnly = true
+        outbox.clear()
+        writeOutbox()
         return
       }
       // 409: the parent is gone (deleted elsewhere) — this write is moot.
@@ -435,6 +459,7 @@ const onFocus = () => void pull()
 export async function hydrateRunStore(): Promise<void> {
   if (syncEnabled) return
   syncEnabled = true
+  readOnly = false
   let migrated = false
   try {
     migrated = localStorage.getItem(MIGRATED_KEY) === "1"

@@ -17,8 +17,8 @@
  */
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
-
 import { type FileMetadata, FilesService, OpenAPI } from "@/client"
+import { platformOf } from "@/features/files/lib/sensorKit"
 import { getToken, isLoggedIn } from "@/lib/auth"
 
 const DEFAULT_BUCKET = "gemini"
@@ -300,7 +300,14 @@ export function useAvailableUploads(): {
 export function pipelineKindAccepts(
   pipelineType: "aerial" | "ground",
   dataType: AvailableUpload["dataType"],
+  platform?: string | null,
 ): boolean {
+  // Images are taken by the pipeline of their platform: a drone's by the
+  // aerial one, a rover's or a handheld camera's by the ground one. Names
+  // outside the list (older folders) are offered to both.
+  const kind = platformOf(platform)
+  if (dataType === "Image Data" && kind)
+    return (kind === "Drone") === (pipelineType === "aerial")
   if (pipelineType === "aerial") {
     return dataType === "Image Data" || dataType === "Orthomosaic"
   }

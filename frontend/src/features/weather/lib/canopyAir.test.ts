@@ -40,8 +40,17 @@ function station(name: string, treatment: string, base: number): Station {
 }
 
 describe("canopy − air temperature", () => {
-  it("reads the wall clock as stored", () => {
-    expect(wallClock("2026-07-27T09:34:07-07:00")).toBe("2026-07-27 09:34:07")
+  it("reads the field's wall clock, whatever zone the server writes", () => {
+    const la = "America/Los_Angeles"
+    // The same instant from a cluster (local offset) and from Docker (UTC).
+    expect(wallClock("2026-07-27T09:34:07-07:00", la)).toBe(
+      "2026-07-27 09:34:07",
+    )
+    expect(wallClock("2026-07-27T16:34:07Z", la)).toBe("2026-07-27 09:34:07")
+    expect(wallClock("2026-07-27T16:34:07.250+00:00", la)).toBe(
+      "2026-07-27 09:34:07",
+    )
+    // No offset: already a wall clock.
     expect(wallClock("2026-07-27 09:34")).toBe("2026-07-27 09:34:00")
     expect(wallClock("bad")).toBeNull()
   })
@@ -81,6 +90,7 @@ describe("canopy − air temperature", () => {
     })
     const out = canopyAir([rec(1, 24), rec(2, 26), rec(3, 28)], st, {
       choice: "mean",
+      timeZone: "America/Los_Angeles",
     })
     // Mean of the two stations at 09:50: (25 + 27) / 2 = 26.
     expect(out.rows.map((r) => r.ctd)).toEqual(
@@ -92,7 +102,10 @@ describe("canopy − air temperature", () => {
     expect(out.flights).toHaveLength(1)
     expect(out.flights[0].time).toBe("09:50")
 
-    const one = canopyAir([rec(1, 24)], st, { choice: 1 })
+    const one = canopyAir([rec(1, 24)], st, {
+      choice: 1,
+      timeZone: "America/Los_Angeles",
+    })
     expect(one.rows[0].air).toBeCloseTo(27)
     expect(one.rows[0].station).toBe("S2")
   })

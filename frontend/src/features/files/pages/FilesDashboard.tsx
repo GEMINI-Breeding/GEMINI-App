@@ -1,5 +1,5 @@
+import { useNavigate, useSearch } from "@tanstack/react-router"
 import { Eye, FolderOpen, Upload } from "lucide-react"
-import { useState } from "react"
 import { NavSidebar } from "@/components/Common/NavSidebar"
 import { ManageData } from "./ManageData"
 import { UploadData } from "./UploadData"
@@ -18,7 +18,14 @@ const NAV_GROUPS = [
 type Section = "upload" | "manage" | "view"
 
 export function FilesDashboard() {
-  const [active, setActive] = useState<Section>("upload")
+  const search = useSearch({ from: "/_layout/files/" })
+  const navigate = useNavigate()
+  const active: Section = search.section ?? "upload"
+  const setActive = (id: Section) =>
+    navigate({
+      to: "/files",
+      search: { section: id === "upload" ? undefined : id },
+    })
 
   return (
     <div className="flex flex-col" style={{ height: "calc(100vh - 64px)" }}>

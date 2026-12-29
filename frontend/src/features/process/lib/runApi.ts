@@ -256,6 +256,9 @@ export interface DataSyncParams {
 export interface AssociateBoundariesParams {
   /** The stitch version to associate (`…/AgRowStitch_v{N}/`). */
   stitchPrefix: string
+  /** Re-stitches of some plots, oldest to newest: each plot comes from the
+   *  newest of these that made it, else from `stitchPrefix`. */
+  extraStitchPrefixes?: string[]
   /** The active plot-boundary version's polygons. */
   boundaries: GeoJSON.FeatureCollection
   boundaryVersion: number
@@ -680,6 +683,9 @@ export async function executeStep(
           job_type: "ASSOCIATE_BOUNDARIES",
           parameters: {
             stitch_prefix: a.stitchPrefix,
+            ...(a.extraStitchPrefixes?.length
+              ? { extra_stitch_prefixes: a.extraStitchPrefixes }
+              : {}),
             boundaries: a.boundaries,
             boundary_version: a.boundaryVersion,
             plot_images_prefix: a.plotImagesPrefix,

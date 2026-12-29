@@ -57,9 +57,27 @@ export function parseSensorName(name: string | null | undefined): {
 }
 
 /** The platform from the list a stored name stands for (case-insensitive), or null. */
+/** Device and older platform names, by the platform they are: folders made
+ *  before the list was fixed ("Amiga" in 2026, "Monopod") keep their names
+ *  and are read as the platform they belong to. */
+export const PLATFORM_ALIASES: Record<string, Platform> = {
+  amiga: "Rover",
+  "amiga robot": "Rover",
+  "farm-ng": "Rover",
+  monopod: "Handheld",
+  phone: "Handheld",
+  iphone: "Handheld",
+  camera: "Handheld",
+  uav: "Drone",
+  dji: "Drone",
+  "dji drone": "Drone",
+}
+
 export function platformOf(name: string | null | undefined): Platform | null {
   const n = (name ?? "").trim().toLowerCase()
-  return PLATFORMS.find((p) => p.toLowerCase() === n) ?? null
+  return (
+    PLATFORMS.find((p) => p.toLowerCase() === n) ?? PLATFORM_ALIASES[n] ?? null
+  )
 }
 
 /** Makers of drones and drone cameras: their photos suggest the Drone platform. */

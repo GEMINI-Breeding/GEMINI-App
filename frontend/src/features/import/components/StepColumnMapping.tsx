@@ -45,7 +45,14 @@ import {
   NOT_MAPPED,
   reservedColumnSet,
   seedSheetConfig,
+  sheetConfigProblems,
 } from "@/features/import/lib/columnMapping"
+import {
+  COLUMN_USES,
+  type ColumnUse,
+  canCheck,
+  columnUse,
+} from "@/features/import/lib/columnUse"
 import { nonNumericPlotRows } from "@/features/import/lib/recordBuilder"
 import {
   detectSkipRows,
@@ -266,7 +273,7 @@ export function StepColumnMapping({
 
   const updateTraitField = (
     header: string,
-    field: "traitName" | "units" | "zeroIsMissing",
+    field: "traitName" | "units" | "zeroIsMissing" | "use",
     value: string | boolean,
   ) => {
     setConfigs((prev) => {
@@ -351,6 +358,14 @@ export function StepColumnMapping({
   const currentValid = currentConfig ? isSheetConfigValid(currentConfig) : false
   const hasAnyUnskipped = configs.length > 0 && configs.some((c) => !c.skipped)
   const canContinue = allSheetsValid && hasAnyUnskipped && !loading
+  // Why Continue is off: the first sheet that still lacks something.
+  const firstIncomplete = configs.findIndex(
+    (c) => c && sheetConfigProblems(c).length > 0,
+  )
+  const missing =
+    firstIncomplete >= 0 ? sheetConfigProblems(configs[firstIncomplete]) : []
+  const missingSheet =
+    firstIncomplete >= 0 ? (sheets[firstIncomplete]?.name ?? "") : ""
 
   const handleContinue = () => {
     if (!canContinue) return
@@ -495,6 +510,12 @@ export function StepColumnMapping({
             onLabelChange={updateMetadataLabel}
           />
 
+          <ColumnUseSection
+            sheet={currentSheet}
+            config={currentConfig}
+            onUse={(header, use) => updateTraitField(header, "use", use)}
+          />
+
           <MappedPreviewSection sheet={currentSheet} config={currentConfig} />
         </>
       )}
@@ -531,10 +552,19 @@ export function StepColumnMapping({
         </div>
       )}
 
-      <div className="flex justify-between">
+      <div className="flex items-center justify-between gap-3">
         <Button variant="outline" onClick={onBack} data-testid="mapping-back">
           Back
         </Button>
+        {!loading && !canContinue && missing.length > 0 && (
+          <p
+            className="text-muted-foreground ml-auto text-right text-xs"
+            data-testid="mapping-missing"
+          >
+            Still needed{sheets.length > 1 ? ` (${missingSheet})` : ""}:{" "}
+            {missing.join(", ")}.
+          </p>
+        )}
         <Button
           onClick={handleContinue}
           disabled={!canContinue}
@@ -1501,6 +1531,100 @@ function MappedPreviewSection({
             ))}
           </TableBody>
         </Table>
+      </div>
+    </div>
+  )
+}
+
+/** Mockup 6: what each measured column is for. */
+function ColumnUseSection({
+  sheet,
+  config,
+  onUse,
+}: {
+  sheet: ParsedSheet
+  config: SheetMapping
+  onUse: (header: string, use: ColumnUse) => void
+}) {
+  const enabled = config.traitColumns.filter((tc) => tc.enabled)
+  if (enabled.length === 0) return null
+  const checkable = canCheck(config)
+  const dateText =
+    config.collectionDateMode === "fixed" && config.collectionDate
+      ? config.collectionDate
+      : config.collectionDateMode === "column"
+        ? "from a column"
+        : "none: whole season"
+  const filled = (header: string) =>
+    sheet.rows.filter((r) => r[header] != null && r[header] !== "").length
+  return (
+    <div className="space-y-3 rounded-lg border p-4" data-testid="column-use">
+      <h3 className="font-medium">How should each column be used?</h3>
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="text-muted-foreground text-left text-xs">
+            <th className="py-1 font-normal">Column</th>
+            <th className="py-1 font-normal">Rows</th>
+            <th className="py-1 font-normal">Date</th>
+            <th className="py-1 font-normal">Use</th>
+          </tr>
+        </thead>
+        <tbody>
+          {enabled.map((tc) => {
+            const use = columnUse(config, tc)
+            return (
+              <tr key={tc.columnHeader} className="border-t">
+                <td className="py-1.5">{tc.traitName || tc.columnHeader}</td>
+                <td className="py-1.5">
+                  {checkable ? "per plot" : "per line"} (
+                  {filled(tc.columnHeader)})
+                </td>
+                <td className="py-1.5">{dateText}</td>
+                <td className="py-1.5">
+                  <fieldset className="bg-muted inline-flex rounded-md p-0.5">
+                    <legend className="sr-only">{`Use of ${tc.traitName || tc.columnHeader}`}</legend>
+                    {COLUMN_USES.map((u) => {
+                      const off = !checkable && u.value !== "analyze"
+                      return (
+                        <button
+                          key={u.value}
+                          type="button"
+                          aria-pressed={use === u.value}
+                          disabled={off}
+                          data-testid={`column-use-${tc.columnHeader}-${u.value}`}
+                          onClick={() => onUse(tc.columnHeader, u.value)}
+                          className={`rounded px-2.5 py-1 text-xs ${
+                            use === u.value
+                              ? "bg-background font-medium shadow-sm"
+                              : "text-muted-foreground"
+                          } ${off ? "line-through opacity-50" : ""}`}
+                        >
+                          {u.label}
+                        </button>
+                      )
+                    })}
+                  </fieldset>
+                  {!checkable && (
+                    <span className="text-muted-foreground ml-2 text-xs">
+                      a check needs a plot column
+                    </span>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      <div className="grid gap-2 text-xs sm:grid-cols-2">
+        <p className="rounded-md border p-2">
+          <b>Analyze</b>: becomes a trait in Explore, Single trait
+          (heritability, ANOVA), Compare plantings, Multivariate and GWAS.
+        </p>
+        <p className="rounded-md border p-2">
+          <b>Check</b>: shown as Field data in Table and over season curves, and
+          offered in Field check and Calibrate. <b>Check only</b> keeps it out
+          of every analysis.
+        </p>
       </div>
     </div>
   )

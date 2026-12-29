@@ -168,12 +168,30 @@ export function AnalyzeMap() {
       ),
     [catalog.data, orthosQuery.data, mapScope],
   )
+  const dateScopes = useDateScopes()
+  // Open on a flight: the latest date with per-date traits (not one that
+  // only carries whole-season values such as saved curve traits), a map
+  // first.
+  const flightDates = useMemo(
+    () =>
+      dates.filter(
+        (d) =>
+          d.traits &&
+          [...traitsOnDate(catalog.data ?? [], mapScope, d.date)].some(
+            (t) => dateScopes.get(t) !== "season",
+          ),
+      ),
+    [dates, catalog.data, mapScope, dateScopes],
+  )
   const date = dates.some((d) => d.date === fields.date)
     ? fields.date
-    : (dates.find((d) => d.traits)?.date ?? dates[0]?.date ?? "")
+    : (flightDates.find((d) => d.ortho)?.date ??
+      flightDates[0]?.date ??
+      dates.find((d) => d.traits)?.date ??
+      dates[0]?.date ??
+      "")
   // The date's traits, plus those measured once for the season (yield,
   // seed weight), which belong to every date.
-  const dateScopes = useDateScopes()
   const dateTraits = useMemo(() => {
     const on = traitsOnDate(catalog.data ?? [], mapScope, date)
     if (date)
@@ -620,8 +638,8 @@ export function AnalyzeMap() {
             className="text-sm text-muted-foreground"
             data-testid="analyze-map-no-polygons"
           >
-            No plot boundaries saved for this scope yet. Run the Plot Boundary
-            Prep tool in the Process pipeline first.
+            No plot boundaries saved for this scope yet: make them in Process →
+            run → Plot boundaries.
           </p>
         )}
 

@@ -503,9 +503,19 @@ export function WorkspaceDashboard() {
         ) : workspaces.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 text-center gap-3">
             <FolderOpen className="h-10 w-10 text-muted-foreground" />
-            <p className="text-muted-foreground text-sm">
-              No workspaces yet. Create one to get started.
+            <p className="text-sm font-medium">No workspaces yet</p>
+            <p
+              className="text-muted-foreground text-sm max-w-md"
+              data-testid="workspaces-empty-hint"
+            >
+              A workspace holds the processing settings for a project: drone
+              flights become orthomosaics and plot traits, rover passes become
+              stitched plots. Make one, then add a pipeline to it.
             </p>
+            <Button onClick={() => setOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              New Workspace
+            </Button>
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">

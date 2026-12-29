@@ -102,12 +102,16 @@ function PipelineCard({
               >
                 Settings
               </Button>
-              {pipeline.type === "aerial" && runs.length > 0 && (
+              {runs.length > 0 && (
                 <Button
                   size="sm"
                   variant="outline"
                   onClick={() => setBatchOpen(true)}
-                  title="Start steps on every date at once: plot images, trait extraction, inference"
+                  title={
+                    isAerial
+                      ? "Start steps on every date at once: plot images, trait extraction, models"
+                      : "Start steps on every date at once: plot images from each date's markings, then models"
+                  }
                   data-testid="batch-run-open"
                 >
                   <Play className="mr-1 h-4 w-4" />

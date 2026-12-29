@@ -249,3 +249,43 @@ describe("suggestSheetConfig on a workbook tab", () => {
     ])
   })
 })
+
+describe("suggestSheetConfig on a legume master sheet", () => {
+  // The 2025 grain-legume master: plot id, Line.ID, yield in two units.
+  const legumes = sheet(
+    [
+      "LocYearCropPlot",
+      "Line.ID",
+      "Crop",
+      "Plot",
+      "Yield g/plot",
+      "Yield kg/ha",
+      "100SW",
+      "FT",
+    ],
+    [
+      ["Davis2025Cowpea1", "IT89KD-288", "Cowpea", 1, 521, 1120.15, 24.4, 75],
+      ["Davis2025Cowpea2", "Suvita2", "Cowpea", 2, 322.5, 693.4, 19.9, 72],
+      ["Davis2025Cowpea3", "IT00K-1263", "Cowpea", 3, 12.9, 27.7, 14.1, "NA"],
+    ],
+  )
+  const c = suggestSheetConfig(legumes)
+  it("keeps both yields, each with its unit in the name", () => {
+    expect(
+      c.traitColumns.map((t) => [t.columnHeader, t.traitName, t.units]),
+    ).toEqual([
+      ["Yield g/plot", "Yield (g/plot)", "g/plot"],
+      ["Yield kg/ha", "Yield (kg/ha)", "kg/ha"],
+      ["100SW", "100SW", ""],
+      ["FT", "FT", ""],
+    ])
+  })
+  it("takes Line.ID as the genotype and Plot as the plot", () => {
+    expect(c.accessionNameColumn).toBe("Line.ID")
+    expect(c.plotNumberColumn).toBe("Plot")
+  })
+  it("reads a unit ratio at the end of a header", () => {
+    expect(splitUnits("Yield kg/ha")).toEqual(["Yield", "kg/ha"])
+    expect(splitUnits("Pods per plant")).toEqual(["Pods per plant", ""])
+  })
+})

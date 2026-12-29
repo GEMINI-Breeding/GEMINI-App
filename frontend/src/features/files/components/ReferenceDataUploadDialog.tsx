@@ -247,6 +247,9 @@ export function ReferenceDataUploadDialog({
         location: formValues.location || undefined,
         population: formValues.population || undefined,
         date: formValues.date || undefined,
+        // The season it belongs to: whole-season values (no date) count
+        // for this season only.
+        season: formValues.season || undefined,
         columnMappingJson: JSON.stringify(toServerMapping(mapping)),
         originalObject: originalObject ?? undefined,
         sheets: sheetsParam,

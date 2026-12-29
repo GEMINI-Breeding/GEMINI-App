@@ -90,3 +90,58 @@ crops = {p["plot"]: p["crop"] for p in read_layout(wb)["plots"]}
 assert crops == {"1": "Sorghum", "2": "Check"}, crops
 
 print("field layout ok")
+
+
+def test_trial_files_name_their_plot_column_in_other_ways(tmp_path):
+    """2024 Davis trial files: "Field.plot.num" with blank bed/row (positions from the map), "Fieldplots"."""
+    from gemi_agent import field_layout as FL
+
+    (tmp_path / "kaz.csv").write_text("Line,Field.plot.num,Bed,Row,Crop\nMAGIC015,1,,,Cowpea\nMAGIC043,2,,,Cowpea\n")
+    (tmp_path / "be.csv").write_text("Fieldplots,Rep,Line,Bed,Row,Crop\n901,1,BE1962,17,2,Blackeye\n")
+    got = {p["plot"]: p for p in FL.read_layout([str(tmp_path / "kaz.csv"), str(tmp_path / "be.csv")])["plots"]}
+    assert got["1"]["genotype"] == "MAGIC015" and got["1"]["crop"] == "Cowpea"
+    assert got["901"]["crop"] == "Cowpea" and (got["901"]["tier"], got["901"]["bed"]) == (2, 17)
+
+
+def test_a_treatment_column_is_kept(tmp_path):
+    from gemi_agent import field_layout as fl
+    p = tmp_path / "design.csv"
+    p.write_text("plots,block,entry.list.vect,plant name,treat,bed,tier\n"
+                 "501,1,349,SC56,WW,2,2\n502,1,210,BTx623,WW,2,3\n701,1,349,SC56,WL,10,2\n702,1,210,BTx623,WL,10,3\n")
+    lay = fl.read_layout([str(p)])
+    assert [q["treatment"] for q in lay["plots"]] == ["WW", "WW", "WL", "WL"]
+    assert lay["plots"][0]["genotype"] == "SC56"
+    out = fl.write_csv(lay, tmp_path / "out.csv").read_text().splitlines()
+    assert out[0].endswith(",treatment") and out[1].endswith(",WW")
+
+
+def test_range_and_row_mean_tier_and_bed(tmp_path):
+    from gemi_agent import field_layout
+    f = tmp_path / "rr.csv"
+    f.write_text("Plot,Range,Row,Entry,Rep\n1,1,1,A,1\n2,1,2,B,1\n3,2,1,C,1\n")
+    got = {p["plot"]: p for p in field_layout.read_layout([str(f)])["plots"]}
+    assert (got["2"]["tier"], got["2"]["bed"]) == (1, 2)
+    assert (got["3"]["tier"], got["3"]["bed"]) == (2, 1)
+
+
+def test_a_tier_without_a_bed_asks(tmp_path):
+    from gemi_agent import field_layout
+    f = tmp_path / "t.csv"
+    f.write_text("Plot,Row,Entry\n1,1,A\n2,1,B\n3,2,C\n")
+    s = field_layout.summarize(field_layout.read_layout([str(f)]))
+    assert s["no_bed_column"]
+
+
+def test_crop_named_outright_beats_shorthand():
+    from gemi_agent.field_layout import crop_of
+    assert crop_of("Wheat MAGIC") == "Wheat"
+    assert crop_of("COWPEA MAGIC") == "Cowpea"
+    assert crop_of("Rep S") is None
+    assert crop_of("S") == "Sorghum"
+    assert crop_of("faba bean") == "Faba bean"
+    assert crop_of("CP B") == "Cowpea"
+
+
+def test_crop_words_separated_by_underscores():
+    from gemi_agent.field_layout import crop_of
+    assert crop_of("Field_Book_Cowpea") == "Cowpea"

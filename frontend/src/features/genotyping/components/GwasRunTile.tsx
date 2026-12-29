@@ -150,9 +150,9 @@ export function GwasRunTile({
             >
               {passing
                 ? passing === 1
-                  ? "1 marker passes"
-                  : `${passing} markers pass`
-                : "No marker passes"}
+                  ? "1 marker passes the strict threshold"
+                  : `${passing} markers pass the strict threshold`
+                : "No marker passes the strict threshold"}
             </span>
             {lines != null && (
               <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5">
@@ -164,7 +164,12 @@ export function GwasRunTile({
                 className="bg-muted text-muted-foreground rounded px-1.5 py-0.5"
                 title="Genomic inflation: near 1 means the p-values are well calibrated"
               >
-                λ {lambda.toFixed(2)}
+                λ {lambda.toFixed(2)}{" "}
+                {lambda < 0.9
+                  ? "deflated"
+                  : lambda > 1.1
+                    ? "inflated"
+                    : "calibrated"}
               </span>
             )}
           </div>

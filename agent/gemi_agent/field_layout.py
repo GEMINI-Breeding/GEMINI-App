@@ -46,12 +46,13 @@ def _norm(h: Any) -> str:
 
 # In order of preference within each kind.
 ALIASES: dict[str, tuple[str, ...]] = {
-    "plot": ("field plot number", "plotid field", "plot id field", "field plot", "field plots", "plot number", "plotno", "plot no", "plot id",
+    "plot": ("field plot number", "field plot num", "field plot no", "fieldplots", "fieldplot", "plotid field",
+             "plot id field", "field plot", "field plots", "plot number", "plotno", "plot no", "plot id",
              "plotid", "plot", "plots"),
-    "tier": ("tier", "row", "range", "tier number", "row number"),
-    "bed": ("bed", "col", "column", "bed number", "column number"),
+    "tier": ("tier", "row", "range", "tier number", "row number", "range number"),
+    "bed": ("bed", "col", "column", "bed number", "column number", "pass", "pass number", "plot column"),
     "rowbed": ("row bed number", "row bed", "bed tier"),
-    "genotype": ("genotype", "entry list vect", "variety name", "accession", "line id", "line", "entry", "codes",
+    "genotype": ("genotype", "plant name", "entry list vect", "variety name", "accession", "line id", "line", "entry", "codes",
                  "variety", "germplasm", "name", "varietyname", "pedigree"),
     "crop": ("crop", "population exact", "population general", "population", "species"),
     "crop_hint": ("experiment", "locyearcropplot", "trial", "study"),
@@ -59,27 +60,42 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "location": ("location", "site", "loc", "environment", "env"),
     "block": ("block",),
     "rep": ("rep", "replicate", "replication"),
+    # Management: irrigation (WW/WL), nitrogen rate, sowing date, ...
+    "treatment": ("treatment", "treat", "trt", "management", "irrigation", "water regime", "regime",
+                  "water treatment", "n rate", "nitrogen"),
 }
 BORDER = re.compile(r"^(b|border|buffer|f|fill|filler|bf)$", re.I)
 
 # Words in trial labels and crop columns → the crop.
 CROP_WORDS = [
-    (re.compile(r"\bcowpea|\bcp\b|vigna unguiculata|magic", re.I), "Cowpea"),
-    (re.compile(r"tepary|acutifolius|interspecific", re.I), "Common bean / tepary"),
-    (re.compile(r"common bean|\bcb\b|cdbn|phaseolus vulgaris|\bbean", re.I), "Common bean"),
+    # A crop named outright wins over the shorthand further down.
+    (re.compile(r"\bcowpea|vigna unguiculata|black[- ]?eye|southern ?pea", re.I), "Cowpea"),
+    (re.compile(r"tepary|acutifolius", re.I), "Common bean / tepary"),
     (re.compile(r"lima|lunatus", re.I), "Lima bean"),
-    (re.compile(r"sorghum|\bs\b", re.I), "Sorghum"),
+    (re.compile(r"faba|fava|vicia faba", re.I), "Faba bean"),
+    (re.compile(r"common bean|cdbn|phaseolus vulgaris", re.I), "Common bean"),
+    (re.compile(r"sorghum", re.I), "Sorghum"),
     (re.compile(r"garbanzo|chickpea", re.I), "Chickpea"),
+    (re.compile(r"\bwheat|\bmaize|\bcorn\b|soybean|\bsoy\b|\bbarley|\brice\b|\boats?\b", re.I), None),
+    # Shorthand seen in trial labels ("CP B", "COWPEA MAGIC", "CB", "S"),
+    # used only when no crop is named outright.
+    (re.compile(r"\bcp\b|\bmagic\b", re.I), "Cowpea"),
+    (re.compile(r"interspecific", re.I), "Common bean / tepary"),
+    (re.compile(r"\bcb\b|\bbeans?\b", re.I), "Common bean"),
+    (re.compile(r"^\s*s\s*\d*\s*$", re.I), "Sorghum"),
 ]
 
 
 def crop_of(label: Any) -> Optional[str]:
-    t = str(label or "").strip()
+    # "Field_Book_Cowpea": underscores are word characters, so read them as spaces.
+    t = re.sub(r"[_]+", " ", str(label or "")).strip()
     if not t:
         return None
     for pat, crop in CROP_WORDS:
-        if pat.search(t):
-            return crop
+        m = pat.search(t)
+        if m:
+            # Another crop named outright: say it as written.
+            return crop or m.group(0).strip().capitalize()
     return None
 
 
@@ -170,6 +186,13 @@ def _header_map(header: list[str]) -> dict[str, list[int]]:
         for k in ("tier", "bed"):
             if i in found.get(k, []):
                 found[k].remove(i)
+    # Range × Row (US breeding programs): with a range column and no bed
+    # column, the range is the tier and the row runs across, as the bed.
+    ranges = [i for i, n in enumerate(names) if n in ("range", "range number")]
+    rows_ = [i for i, n in enumerate(names) if n in ("row", "row number")]
+    if ranges and rows_ and not found.get("bed"):
+        found["tier"] = ranges + [i for i in found.get("tier", []) if i not in ranges + rows_]
+        found["bed"] = rows_
     return {k: v for k, v in found.items() if v}
 
 
@@ -216,7 +239,7 @@ def _long_table(sheet: dict) -> Optional[dict]:
         ip, it, ib, irb = pick("plot"), pick("tier"), pick("bed"), pick("rowbed")
         ig, ic = pick("genotype", prefer_text=True), pick("crop", prefer_text=True)
         ih = pick("crop_hint", prefer_text=True)
-        iblock, irep = pick("block"), pick("rep")
+        iblock, irep, itrt = pick("block"), pick("rep"), pick("treatment")
         iyear, iloc = pick("year"), pick("location")
         plots = []
         for r in body:
@@ -241,10 +264,12 @@ def _long_table(sheet: dict) -> Optional[dict]:
                           # "…_Sorghum.csv") may name it.
                           "crop_hint": r[ih] if ih is not None else re.sub(r"[_.-]+", " ", sheet["name"]),
                           "block": r[iblock] if iblock is not None else "", "rep": r[irep] if irep is not None else "",
+                          "treatment": r[itrt] if itrt is not None else "",
                           **_environment(r[iyear] if iyear is not None else "", r[iloc] if iloc is not None else "")})
         if plots:
             used = {k: rows[h][v] for k, v in (("plot", ip), ("tier", it), ("bed", ib), ("row+bed", irb),
-                                                 ("genotype", ig), ("crop", ic), ("block", iblock), ("rep", irep))
+                                                 ("genotype", ig), ("crop", ic), ("block", iblock), ("rep", irep),
+                                                 ("treatment", itrt))
                     if v is not None}
             return {"kind": "table", "sheet": sheet["name"], "header_row": h + 1, "columns_used": used,
                     "plots": plots}
@@ -533,13 +558,17 @@ def summarize(layout: dict) -> dict:
                                  "them has the two columns the other way round. Ask the person which is right."
                                  if layout.get("swap_suspected") else None),
             "without_position": len(missing), "examples_without_position": missing[:8],
+            "no_bed_column": ("the design gives a tier (row or range) for its plots but no bed (column or pass): "
+                              "ask the person which column runs across the field before placing plots."
+                              if plots and all(p.get("bed") is None for p in plots)
+                              and any(p.get("tier") is not None for p in plots) else None),
             "border_plots": sum(1 for p in layout["plots"] if p.get("border"))}
 
 
 def write_csv(layout: dict, out: Path) -> Path:
     """The plots as the app's field-design CSV (row = tier, col = bed)."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    cols = ["plot", "row", "col", "bed_span", "accession", "crop", "trial", "block", "rep"]
+    cols = ["plot", "row", "col", "bed_span", "accession", "crop", "trial", "block", "rep", "treatment"]
     with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(cols)
@@ -549,5 +578,5 @@ def write_csv(layout: dict, out: Path) -> Path:
             w.writerow([p.get("plot") or "", p.get("tier") if p.get("tier") is not None else "",
                         p.get("bed") if p.get("bed") is not None else "", p.get("bed_span") or 1,
                         p.get("genotype") or "", p.get("crop") or "", p.get("trial") or "",
-                        p.get("block") or "", p.get("rep") or ""])
+                        p.get("block") or "", p.get("rep") or "", p.get("treatment") or ""])
     return out

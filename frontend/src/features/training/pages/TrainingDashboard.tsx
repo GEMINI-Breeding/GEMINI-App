@@ -11,12 +11,20 @@
  * on; models compared on the same test set).
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { ArrowRight, BarChart3, Boxes, ListChecks, Tags } from "lucide-react"
+import {
+  ArrowRight,
+  BarChart3,
+  Boxes,
+  LayoutGrid,
+  ListChecks,
+  Tags,
+} from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 import { LabelsView } from "../components/LabelsView"
 import { ModelsView } from "../components/ModelsView"
 import { PerformanceView } from "../components/PerformanceView"
+import { PlotClassLabeler } from "../components/PlotClassLabeler"
 import { StartLabeling } from "../components/StartLabeling"
 import { ValidatePlan } from "../components/ValidatePlan"
 import type { AdviceAction } from "../lib/advice"
@@ -31,10 +39,11 @@ import type { ModelEntry } from "../lib/models"
 import { scopeKey } from "../lib/runs"
 import type { SetFamily } from "../lib/sets"
 
-type Tab = "validate" | "labels" | "models" | "performance"
+type Tab = "validate" | "classes" | "labels" | "models" | "performance"
 
 const TABS: { id: Tab; label: string; icon: typeof Tags }[] = [
-  { id: "validate", label: "Validate", icon: ListChecks },
+  { id: "validate", label: "Counting track", icon: ListChecks },
+  { id: "classes", label: "Plot classes", icon: LayoutGrid },
   { id: "labels", label: "Labels", icon: Tags },
   { id: "models", label: "Models", icon: Boxes },
   { id: "performance", label: "Performance", icon: BarChart3 },
@@ -140,44 +149,52 @@ export function TrainingDashboard() {
             see how well they count, across experiments.
           </p>
         </div>
-        <ol
-          className="flex flex-wrap items-center gap-1.5 text-xs"
-          data-testid="training-flow"
-        >
-          {steps.map((s, i) => (
-            <li
-              key={s.text}
-              className="flex items-center gap-1.5"
-              title={s.hint}
-            >
-              <span className="bg-muted/60 rounded-md px-2 py-1">
-                <span className="font-semibold">{s.n.toLocaleString()}</span>{" "}
-                {s.text}
-              </span>
-              {i < steps.length - 1 && (
-                <ArrowRight className="text-muted-foreground h-3.5 w-3.5" />
-              )}
-            </li>
-          ))}
-        </ol>
-        <div className="flex gap-1" role="tablist">
+        {steps.some((x) => x.n > 0) && (
+          <ol
+            className="flex flex-wrap items-center gap-1.5 text-xs"
+            data-testid="training-flow"
+          >
+            {steps.map((s, i) => (
+              <li
+                key={s.text}
+                className="flex items-center gap-1.5"
+                title={s.hint}
+              >
+                <span className="bg-muted/60 rounded-md px-2 py-1">
+                  <span className="font-semibold">{s.n.toLocaleString()}</span>{" "}
+                  {s.text}
+                </span>
+                {i < steps.length - 1 && (
+                  <ArrowRight className="text-muted-foreground h-3.5 w-3.5" />
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+        <div className="flex items-center gap-1" role="tablist">
           {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              onClick={() => go({ tab: t.id })}
-              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm ${
-                tab === t.id
-                  ? "bg-primary/10 text-primary font-medium"
-                  : "text-muted-foreground hover:bg-muted"
-              }`}
-              data-testid={`training-tab-${t.id}`}
-            >
-              <t.icon className="h-4 w-4" />
-              {t.label}
-            </button>
+            <span key={t.id} className="contents">
+              {t.id === "labels" && (
+                <span className="text-muted-foreground ml-3 mr-1 text-xs uppercase tracking-wide">
+                  Library
+                </span>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                onClick={() => go({ tab: t.id })}
+                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm ${
+                  tab === t.id
+                    ? "bg-primary/10 text-primary font-medium"
+                    : "text-muted-foreground hover:bg-muted"
+                }`}
+                data-testid={`training-tab-${t.id}`}
+              >
+                <t.icon className="h-4 w-4" />
+                {t.label}
+              </button>
+            </span>
           ))}
         </div>
       </div>
@@ -185,6 +202,7 @@ export function TrainingDashboard() {
         {tab === "validate" && (
           <ValidatePlan families={families} entries={entries} />
         )}
+        {tab === "classes" && <PlotClassLabeler />}
         {tab === "labels" && (
           <>
             <StartLabeling
