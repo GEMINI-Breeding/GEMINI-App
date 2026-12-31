@@ -362,7 +362,7 @@ def vegetation_fraction(args: dict) -> dict:
             return None
         from PIL import ImageFilter
 
-        img = Image.open(io.BytesIO(c.thumbnail(name, 1024))).convert("RGBA")
+        img = Image.open(io.BytesIO(c.thumbnail(name, 800))).convert("RGBA")  # the API caps thumbnails at 800 px
         a = np.asarray(img, dtype=np.float32) / 255.0
         valid = (a[..., 3] > 0) & (a[..., :3].sum(axis=2) > 0.05)
         # Excess green on normalized channels above 0.1, then a 5x5 closing
