@@ -548,3 +548,73 @@ export const fetchTreatments = (
       ...(population ? { population } : {}),
     })}`,
   ).then((r) => r.treatments ?? [])
+
+/** Plots whose value changed far more than the field's usual change since the date before. */
+export interface ChangedPlotsRequest {
+  experiment_name: string
+  season_name: string
+  date: string
+  site_name?: string | null
+  population?: string | null
+  trait_name?: string
+}
+
+export type PlotDecision = "expected" | "left_out"
+
+export interface ChangedPlot {
+  plot: string
+  accession: string | null
+  before: number
+  after: number
+  change: number
+  z: number
+  check_plot: boolean
+  image_before: string | null
+  image_after: string | null
+  decision: PlotDecision | null
+  reason: string | null
+}
+
+export interface ChangedPlotsResponse {
+  date: string
+  previous_date: string | null
+  trait: string
+  plots: ChangedPlot[]
+  n_compared: number
+  usual_change: [number, number] | null
+  median_change?: number
+  spread: number | null
+  scale?: number
+  notes: string[]
+}
+
+export interface BlockCheckResponse {
+  date: string
+  previous_date: string | null
+  blocks: {
+    block: string
+    compared: number
+    neighbor_better: number
+    share: number
+    warn: boolean
+    plots: string[]
+  }[]
+  notes: string[]
+}
+
+export const changedPlots = (req: ChangedPlotsRequest) =>
+  postJson<ChangedPlotsResponse>("/api/season_curves/changed_plots", req)
+
+export const blockCheck = (req: ChangedPlotsRequest) =>
+  postJson<BlockCheckResponse>("/api/season_curves/block_check", req)
+
+export const setPlotFlag = (req: {
+  experiment_name: string
+  season_name: string
+  site_name?: string | null
+  population?: string | null
+  plot: string
+  date: string
+  decision: PlotDecision | "clear"
+  reason?: string | null
+}) => postJson<{ flags: unknown[] }>("/api/season_curves/plot_flags", req)

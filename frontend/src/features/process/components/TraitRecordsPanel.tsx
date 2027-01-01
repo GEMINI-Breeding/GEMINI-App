@@ -15,7 +15,6 @@ import { type Query, useQueries, useQuery } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { ChartLine, Download, Loader2, Table2, Trash2 } from "lucide-react"
 import { useState } from "react"
-
 import { type JobOutput, JobsService } from "@/client"
 import { Button } from "@/components/ui/button"
 import { useConfirm } from "@/components/ui/confirm-dialog"
@@ -27,6 +26,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { ChangedPlotsCard } from "@/features/analyze/components/ChangedPlotsCard"
 import { apiUrl, readJson } from "@/features/files/lib/download"
 import {
   useDeleteRunResults,
@@ -165,6 +165,20 @@ function TraitResultsSummary({
           </div>
         ))}
       </div>
+      {u?.experiment && u.year && u.date && (
+        <ChangedPlotsCard
+          scope={{
+            experiment: u.experiment,
+            season: u.year,
+            site: u.location ?? null,
+            population: u.population ?? null,
+            date: u.date,
+            traitName: traits.data.some((t) => t.key === "Vegetation_Fraction")
+              ? "Vegetation_Fraction"
+              : traits.data[0].key,
+          }}
+        />
+      )}
     </div>
   )
 }

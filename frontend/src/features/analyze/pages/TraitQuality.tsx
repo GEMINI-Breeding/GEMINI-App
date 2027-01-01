@@ -13,13 +13,14 @@
 
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { MultivariateAnalysisService, type TraitOutput } from "@/client"
 import {
   ProcessScopeSelectors,
   useAerialScopeContext,
 } from "@/features/process/components/AerialScopePicker"
 import { traitLabel } from "@/lib/traitName"
+import { ChangedPlotsCard } from "../components/ChangedPlotsCard"
 import { FieldCheck } from "../components/FieldCheck"
 import { useTraitStatus } from "../components/FieldCheckBadge"
 import { PlatformCheck } from "../components/PlatformCheck"
@@ -414,6 +415,16 @@ export function TraitQuality({ traits }: { traits: TraitOutput[] }) {
                   onSeasonCurve={() => go({ step: "curve" })}
                 />
                 <PlatformCheck traitName={selectedName} {...scope} />
+                {ctx.experimentName && ctx.seasonName && (
+                  <ChangedPlotsPicker
+                    experiment={ctx.experimentName}
+                    season={ctx.seasonName}
+                    site={ctx.siteName || null}
+                    population={ctx.populationName || null}
+                    traitName={target.name}
+                    dates={[...(inScope.get(target.name) ?? [])].sort()}
+                  />
+                )}
                 <RoverDronePositions
                   experimentName={ctx.experimentName}
                   seasonName={ctx.seasonName}
@@ -436,6 +447,55 @@ export function TraitQuality({ traits }: { traits: TraitOutput[] }) {
         )}
       </div>
     </div>
+  )
+}
+
+/**
+ * Check plots: the plots that changed a lot on a date, against the date before.
+ */
+function ChangedPlotsPicker({
+  experiment,
+  season,
+  site,
+  population,
+  traitName,
+  dates,
+}: {
+  experiment: string
+  season: string
+  site: string | null
+  population: string | null
+  traitName: string
+  dates: string[]
+}) {
+  const [date, setDate] = useState<string | null>(null)
+  const later = dates.slice(1)
+  const pick = date && later.includes(date) ? date : later.at(-1)
+  if (!pick) return null
+  return (
+    <section className="space-y-2" data-testid="quality-changed-plots">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-sm font-medium">Check plots</h3>
+        <span className="text-muted-foreground text-xs">
+          plots that changed a lot on
+        </span>
+        <select
+          aria-label="Date to check"
+          className="bg-background h-7 rounded-md border px-1.5 text-xs"
+          value={pick}
+          onChange={(e) => setDate(e.target.value)}
+        >
+          {later.map((d) => (
+            <option key={d} value={d}>
+              {d}
+            </option>
+          ))}
+        </select>
+      </div>
+      <ChangedPlotsCard
+        scope={{ experiment, season, site, population, date: pick, traitName }}
+      />
+    </section>
   )
 }
 

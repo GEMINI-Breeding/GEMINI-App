@@ -7,7 +7,7 @@ description: Answer questions about measured traits with the Analyze tab's analy
 
 ## Quick path
 
-Comparing an image trait with field or hand counts ("are these real flower numbers?", "we counted by hand"): go straight to `trait_check` with the trait and the field measurement (`reference`) in the person's words; it lists the field data that is loaded. Over the season (curves, onset, peak, smoothing): `season_curve`. Otherwise:
+Comparing an image trait with field or hand counts ("are these real flower numbers?", "we counted by hand"): go straight to `trait_check` with the trait and the field measurement (`reference`) in the person's words; it lists the field data that is loaded. Over the season (curves, onset, peak, smoothing): `season_curve`. Plots that changed a lot since the date before (cut, harvested, lodged, boxes on the wrong spot): `changed_plots` (`block_check` true to check placement per block); the person marks each plot expected or left out in the app. Otherwise:
 
 1. `traits_available` (with `experiment` if the person named one): which experiments, seasons, sites and traits there are.
 2. `analyze` with `kind`, `experiment`, and `traits` in the person's own words. Send nothing else unless they named a season or a site, or the field has more than one population (crop): then send `population` too, or sorghum and cowpea plots are mixed.

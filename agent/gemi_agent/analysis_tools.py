@@ -680,3 +680,47 @@ _tool(season_curve, "Turn a trait measured on many flights (flower count, pod co
        "site": {**_str, "description": "a site if only one is wanted"},
        "population": {**_str, "description": "the population (crop) when the field has more than one"}},
       ["experiment", "trait"], track=False, group="analysis")
+
+
+def changed_plots(args: dict) -> dict:
+    """Plots whose value changed far more than the rest since the date before, and a block check of placement."""
+    body, rows = _scope(args)
+    exps, seasons = body.get("experiment_names") or [], body.get("season_names") or []
+    if len(exps) != 1 or len(seasons) != 1:
+        raise ValueError("name one experiment and one season")
+    sites = body.get("site_names") or []
+    pops = body.get("populations") or []
+    trait = args.get("trait") or "Vegetation_Fraction"
+    dates = sorted({str(c["collection_date"])[:10] for c in rows if trait in c["trait_names"]})
+    day = str(args.get("date") or (dates[-1] if dates else ""))[:10]
+    if not day:
+        raise ValueError(f"no dates with {trait} in this scope")
+    req = {"experiment_name": exps[0], "season_name": seasons[0], "date": day, "trait_name": trait,
+           "site_name": sites[0] if len(sites) == 1 else None, "population": pops[0] if len(pops) == 1 else None}
+    res = client().post_json("/api/season_curves/changed_plots", req)
+    out = {"date": day, "previous_date": res.get("previous_date"), "compared": res.get("n_compared"),
+           "flagged": [{k: p.get(k) for k in ("plot", "accession", "before", "after", "change", "decision", "reason")}
+                       for p in res.get("plots") or []], "notes": res.get("notes")}
+    if args.get("block_check"):
+        b = client().post_json("/api/season_curves/block_check", req)
+        out["blocks"] = [{k: x.get(k) for k in ("block", "compared", "neighbor_better", "warn")} for x in b.get("blocks") or []]
+    q = [("area", "quality"), ("trait", trait), ("step", "check")]
+    q += [(k, args[k]) for k in ("experiment", "season", "site", "population") if args.get(k)]
+    out["open_in_app"] = link("/analyze?" + "&".join(f"{k}={quote(str(v))}" for k, v in q), "Check plots")
+    out["tell_the_person"] = (f"{len(out['flagged'])} plots changed much more than the rest between "
+                              f"{out['previous_date']} and {day}; they can mark each expected or leave it out in the app.")
+    return {"result": out}
+
+
+_tool(changed_plots, "Plots whose value (vegetation fraction by default) changed far more than the field's usual change "
+      "since the date before: cut, harvested or lodged plots, or boxes on the wrong spot. With block_check, also says "
+      "whether most plots of a block look more like their neighbor than themselves (boxes possibly one bed off). "
+      "Reads only; the person marks plots expected or left out in the app.",
+      {"experiment": {**_str, "description": "words naming the experiment"},
+       "season": {**_str, "description": "the season"},
+       "site": {**_str, "description": "the site"},
+       "population": {**_str, "description": "the population (crop)"},
+       "date": {**_str, "description": "YYYY-MM-DD; default the latest date"},
+       "trait": {**_str, "description": "exact trait name; default Vegetation_Fraction"},
+       "block_check": {"type": "boolean", "description": "true to also check each block's placement (slower)"}},
+      ["experiment"], track=False, group="analysis")
