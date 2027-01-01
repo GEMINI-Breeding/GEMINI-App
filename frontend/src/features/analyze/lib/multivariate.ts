@@ -312,6 +312,8 @@ export interface TraitCheckRequest {
   trait_name: string
   /** A column of a reference dataset… */
   reference_dataset_id?: string
+  /** The same column of several reference sheets (one per date), pooled. */
+  reference_dataset_ids?: string[]
   reference_column?: string
   /** …or another trait in the app (field data uploaded as trait records). */
   reference_trait?: string
@@ -323,6 +325,56 @@ export interface TraitCheckRequest {
   max_days?: number
   /** One value per plot for the season: pair with every flight, ignoring the sheet's date. */
   season_value?: boolean
+  /** Objects annotated in images (visible only) or measured in the field. */
+  reference_kind?: ReferenceKind
+  /** Flight dates left out of the comparison and the fit. */
+  excluded_dates?: string[]
+}
+
+export type ReferenceKind = "annotated" | "field"
+export type FitKey = "one_line" | "ratio" | "per_date" | "per_genotype"
+
+/** One fit of the calibration, scored on data it was not fitted on. */
+export interface FitChoice {
+  key: FitKey
+  allowed: boolean
+  reason: string | null
+  scores: {
+    /** R² on genotypes left out (how it does on genotypes without a reference). */
+    new_genotypes: number | null
+    /** R² on dates left out (one line and ratio only). */
+    new_dates: number | null
+    /** R² on plots left out (other plots of the same genotypes). */
+    other_plots: number | null
+  }
+  intercept?: number
+  slope?: number
+  per_date?: Record<string, [number, number]>
+  n_shifted?: number
+}
+
+export interface FitDateRow {
+  date: string
+  n: number
+  mean_image: number
+  mean_reference: number
+  slope: number | null
+  intercept: number | null
+  flag?: "disagrees" | "few"
+  ratio?: number
+}
+
+export interface FitChoices {
+  fits: FitChoice[]
+  recommended: FitKey
+  dates_disagree: boolean
+  date_table: FitDateRow[]
+  genotype_share: {
+    share: number | null
+    genotypes_repeated: number
+    genotypes: number
+  } | null
+  reference_kind: ReferenceKind | null
 }
 
 export interface TraitCheckBlock {
@@ -354,7 +406,12 @@ export interface TraitCheckResponse {
     date: string | null
     /** Set when the reference is another trait in the app. */
     trait?: string
+    dataset_ids?: string[]
+    dates?: string[]
   }
+  excluded_dates?: string[]
+  /** Same quantity: the fit choices, their scores and the per-date table. */
+  fit_choices?: FitChoices
   overall?: TraitCheckBlock
   dates: ({ date: string } & TraitCheckBlock)[]
   /** With more than one flight date: the date that ranks plots most like the reference. */
@@ -441,6 +498,7 @@ export function saveCalibratedCopy(body: {
   check: TraitCheckRequest
   name?: string
   force?: boolean
+  fit?: FitKey
 }): Promise<CalibratedCopyResponse> {
   return postJson(
     "/api/multivariate_analysis/trait_check/calibrated_copy",

@@ -48,7 +48,9 @@ import { sheetSeason, useReferenceDatasets } from "../hooks/useScopeReference"
 import { useSeasonSheets } from "../hooks/useSeasonSheets"
 import {
   type FieldCheckStatus,
+  type FitKey,
   fetchTraitCheck,
+  type ReferenceKind,
   saveCalibratedCopy,
   saveTraitCheckStatus,
   serverWords,
@@ -58,6 +60,7 @@ import {
   type TraitCheckResponse,
 } from "../lib/multivariate"
 import { isSeasonColumn } from "../lib/traitQuality"
+import { FIT_LABEL, FitChoices, ReferenceKindSwitch } from "./FitChoices"
 
 const DATE_COLORS = [
   "#2563eb",
@@ -229,6 +232,8 @@ export function FieldCheck({
     const out: {
       key: string
       datasetId: string
+      /** The same column of several dated sheets, pooled. */
+      datasetIds?: string[]
       dataset: string
       column: string
       date: string | null
@@ -282,6 +287,42 @@ export function FieldCheck({
         season: ds.size === 1,
       })
     }
+    // The same column of one sheet over several dates: pooled, so a line
+    // per date and the per-date table can be compared.
+    const pools = new Map<
+      string,
+      { ids: string[]; dataset: string; column: string; dates: string[] }
+    >()
+    for (const d of refs) {
+      if (!d.dataset_date) continue
+      for (const c of d.trait_columns ?? []) {
+        if (isSeasonColumn(c)) continue
+        const name = (d.name ?? "").replace(/\s*(·\s*)?\d{4}-\d{2}-\d{2}$/, "")
+        const k = `${name}|${c}`
+        const e = pools.get(k) ?? {
+          ids: [],
+          dataset: name,
+          column: c,
+          dates: [],
+        }
+        e.ids.push(idAsString(d.id))
+        e.dates.push(String(d.dataset_date).slice(0, 10))
+        pools.set(k, e)
+      }
+    }
+    for (const [k, e] of pools) {
+      if (e.ids.length < 2) continue
+      out.push({
+        key: `pool|${k}`,
+        datasetId: e.ids[0],
+        datasetIds: e.ids,
+        dataset: e.dataset,
+        column: e.column,
+        date: `${e.ids.length} dates`,
+        // Listed just above its single dates.
+        score: overlap(traitLabel(traitName), e.column) + 0.001,
+      })
+    }
     for (const d of refs) {
       const analyzed = new Set(analyzedColumns(d))
       for (const c of d.trait_columns ?? []) {
@@ -322,24 +363,43 @@ export function FieldCheck({
 
   const [pick, setPick] = useState<string | null>(null)
   const [mode, setMode] = useState<TraitCheckMode>("related")
+  const [kind, setKind] = useState<ReferenceKind | null>(null)
+  const [excluded, setExcluded] = useState<string[]>([])
   const chosen = options.find((o) => o.key === pick) ?? null
+  // Objects marked in images unless the sheet says otherwise; the person can switch.
+  const kindNow: ReferenceKind =
+    kind ??
+    (/validat|annotat|label/i.test(chosen?.dataset ?? "")
+      ? "annotated"
+      : "field")
 
-  const request = (): TraitCheckRequest => ({
+  const request = (
+    over: { kind?: ReferenceKind; excluded?: string[] } = {},
+  ): TraitCheckRequest => ({
     trait_name: traitName,
     ...(chosen?.trait
       ? { reference_trait: chosen.trait }
       : {
           reference_dataset_id: chosen?.datasetId ?? "",
+          ...(chosen?.datasetIds
+            ? { reference_dataset_ids: chosen.datasetIds }
+            : {}),
           reference_column: chosen?.column ?? "",
           ...(chosen?.season ? { season_value: true } : {}),
         }),
+    ...(mode === "same" ? { reference_kind: over.kind ?? kindNow } : {}),
+    ...((over.excluded ?? excluded).length
+      ? { excluded_dates: over.excluded ?? excluded }
+      : {}),
     mode,
     experiment_names: experimentNames.length ? experimentNames : undefined,
     season_names: seasonNames.length ? seasonNames : undefined,
     site_names: siteNames.length ? siteNames : undefined,
     populations: populations?.length ? populations : undefined,
   })
-  const run = useMutation({ mutationFn: () => fetchTraitCheck(request()) })
+  const run = useMutation({
+    mutationFn: (req: TraitCheckRequest) => fetchTraitCheck(req),
+  })
   const save = useMutation({
     mutationFn: (status: FieldCheckStatus) =>
       saveTraitCheckStatus({
@@ -424,6 +484,8 @@ export function FieldCheck({
               value={pick ?? ""}
               onValueChange={(k) => {
                 setPick(k)
+                setKind(null)
+                setExcluded([])
                 // A season value is a different quantity: only "related" fits.
                 if (options.find((o) => o.key === k)?.season) setMode("related")
               }}
@@ -483,7 +545,7 @@ export function FieldCheck({
           <Button
             size="sm"
             disabled={!chosen || run.isPending}
-            onClick={() => run.mutate()}
+            onClick={() => run.mutate(request())}
             data-testid="field-check-run"
           >
             {run.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
@@ -547,6 +609,19 @@ export function FieldCheck({
           saving={save.isPending}
           onSave={() => save.mutate("checked")}
           request={request()}
+          kind={kindNow}
+          onKind={(k) => {
+            setKind(k)
+            run.mutate(request({ kind: k }))
+          }}
+          excluded={excluded}
+          onToggleDate={(d) => {
+            const next = excluded.includes(d)
+              ? excluded.filter((x) => x !== d)
+              : [...excluded, d].sort()
+            setExcluded(next)
+            run.mutate(request({ excluded: next }))
+          }}
           saved={
             (state?.status === "checked" || state?.status === "calibrated") &&
             sameCheck(state.summary, res)
@@ -579,6 +654,10 @@ function Result({
   saved,
   onSave,
   request,
+  kind,
+  onKind,
+  excluded,
+  onToggleDate,
 }: {
   res: TraitCheckResponse
   traitName: string
@@ -586,8 +665,19 @@ function Result({
   saved: boolean
   onSave: () => void
   request: TraitCheckRequest
+  kind: ReferenceKind
+  onKind: (k: ReferenceKind) => void
+  excluded: string[]
+  onToggleDate: (date: string) => void
 }) {
   const same = res.mode === "same"
+  const choices = same ? res.fit_choices : undefined
+  const [fitPick, setFitPick] = useState<FitKey | null>(null)
+  const fit: FitKey =
+    fitPick && choices?.fits.find((f) => f.key === fitPick)?.allowed
+      ? fitPick
+      : (choices?.recommended ?? "one_line")
+  const chosenFit = choices?.fits.find((f) => f.key === fit)
   // A reference measured once pairs with every flight; all of them in one
   // cloud says little, so the scatter shows the date that ranks best.
   const best = !res.reference?.date ? res.best_date?.date : undefined
@@ -665,11 +755,21 @@ function Result({
                   ifOverflow="extendDomain"
                 />
               )}
-              {same && cal && (
+              {same && cal && fit !== "per_date" && (
                 <ReferenceLine
                   segment={[
-                    { x: lo, y: cal.intercept + cal.slope * lo },
-                    { x: hi, y: cal.intercept + cal.slope * hi },
+                    {
+                      x: lo,
+                      y:
+                        (chosenFit?.intercept ?? cal.intercept) +
+                        (chosenFit?.slope ?? cal.slope) * lo,
+                    },
+                    {
+                      x: hi,
+                      y:
+                        (chosenFit?.intercept ?? cal.intercept) +
+                        (chosenFit?.slope ?? cal.slope) * hi,
+                    },
                   ]}
                   stroke="#16a34a"
                   ifOverflow="hidden"
@@ -741,7 +841,7 @@ function Result({
               </tbody>
             </table>
           </div>
-          {same && cal && (
+          {same && cal && !choices && (
             <p data-testid="field-check-calibration">
               Calibration: field ≈ {n3(cal.intercept)} + {n3(cal.slope)} × image
               (green line; gray: equal values).
@@ -757,6 +857,7 @@ function Result({
                 res.reference?.trait ?? res.reference?.column ?? "field"
               }
               request={request}
+              fit={choices ? fit : undefined}
             />
           )}
           {!same && (
@@ -776,6 +877,24 @@ function Result({
           </Button>
         </div>
       </div>
+      {same && (
+        <div className="space-y-3 rounded-md border p-3">
+          <ReferenceKindSwitch value={kind} onChange={onKind} />
+          {choices ? (
+            <FitChoices
+              choices={choices}
+              value={fit}
+              onChange={setFitPick}
+              excluded={excluded}
+              onToggleDate={onToggleDate}
+            />
+          ) : (
+            <p className="text-muted-foreground text-xs">
+              Too few pairs to compare fits.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -789,10 +908,13 @@ function CalibratedCopy({
   traitName,
   reference,
   request,
+  fit,
 }: {
   traitName: string
   reference: string
   request: TraitCheckRequest
+  /** The chosen fit (one line when not given). */
+  fit?: FitKey
 }) {
   const qc = useQueryClient()
   const [name, setName] = useState(
@@ -800,7 +922,12 @@ function CalibratedCopy({
   )
   const copy = useMutation({
     mutationFn: (force: boolean) =>
-      saveCalibratedCopy({ check: request, name: name.trim(), force }),
+      saveCalibratedCopy({
+        check: request,
+        name: name.trim(),
+        force,
+        ...(fit ? { fit } : {}),
+      }),
     onSuccess: () => {
       for (const key of [
         "trait-status",
@@ -839,7 +966,9 @@ function CalibratedCopy({
           data-testid="calibrated-copy-save"
         >
           {copy.isPending && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-          {copy.isSuccess ? "Saved" : "Save calibrated copy"}
+          {copy.isSuccess
+            ? "Saved"
+            : `Save calibrated copy${fit && fit !== "one_line" ? ` · ${FIT_LABEL[fit].toLowerCase()}` : ""}`}
         </Button>
       </div>
       {copy.isSuccess && (
