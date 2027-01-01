@@ -544,22 +544,23 @@ def _curve_key(words: Optional[str]) -> Optional[str]:
                      "single peak (weibull), gaussian peak, log-normal peak, beta, double logistic, or none")
 
 
-def _smoother(words: Optional[str]) -> tuple[str, float, float]:
-    """(method, width in days, LOESS span) from words like "gaussian 7 days", "loess 0.5"."""
+def _smoother(words: Optional[str]) -> tuple[str, Optional[float], float]:
+    """(method, width in days, LOESS span) from words like "gaussian 7 days", "loess 0.5".
+    No width said: None, which the app reads as half the usual gap between flights."""
     import re as _re
     w = str(words or "none").lower()
     num = _re.search(r"(\d+(?:\.\d+)?)", w)
     n = float(num.group(1)) if num else None
     if "gauss" in w or "kernel" in w or "week" in w or "day" in w:
-        days = (n * 7 if n else 7.0) if "week" in w else (n or 7.0)
+        days = (n * 7 if n else 7.0) if "week" in w else n
         return "gaussian", days, 0.5
     if "loess" in w or "lowess" in w:
-        return "loess", 7.0, n if n and n < 1 else 0.5
+        return "loess", None, n if n and n < 1 else 0.5
     if "moving" in w or "average" in w:
-        return "moving", 7.0, 0.5
+        return "moving", None, 0.5
     if "increas" in w or "isotonic" in w or "monoton" in w:
-        return "increasing", 7.0, 0.5
-    return "none", 7.0, 0.5
+        return "increasing", None, 0.5
+    return "none", None, 0.5
 
 
 def _season_curve_page(args: dict, trait: str) -> dict:

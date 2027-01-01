@@ -538,7 +538,7 @@ export function ComparePlantings() {
       x_axis: axis,
       smoother:
         m === "smoothed" ? (smoother === "none" ? "loess" : smoother) : "none",
-      width: 7,
+      width: null,
       span: 0.5,
       curve: m === "curve" ? curve : null,
       onset_share: 0.5,

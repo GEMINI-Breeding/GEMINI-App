@@ -47,7 +47,8 @@ export interface FitRequest extends Scope {
   trait_name: string
   planting_date?: string | null
   smoother: Smoother
-  width: number
+  /** Gaussian width in days; null: half the usual gap between flights. */
+  width: number | null
   span: number
   curve: string | null
   onset_share: number
@@ -121,6 +122,9 @@ export interface Environment {
   planting_date: string | null
   x_axis: "dap" | "first_flight" | "gdd"
   gdd_days_filled?: number | null
+  /** The smoothing width used (days), and whether it was chosen from the flights. */
+  width_days?: number
+  width_auto?: boolean
   first_date: string
   last_date: string
   dates: string[]
@@ -363,7 +367,7 @@ export interface CompareRequest {
   years: CompareYear[]
   x_axis: "days" | "gdd"
   smoother: Smoother
-  width: number
+  width: number | null
   span: number
   curve: string | null
   onset_share: number

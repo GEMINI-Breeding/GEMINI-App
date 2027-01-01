@@ -224,7 +224,8 @@ export function SeasonCurve({
       : 0
 
   const [smoother, setSmoother] = useState<Smoother>(preset?.smoother ?? "none")
-  const [width, setWidth] = useState(7)
+  // null: half the usual gap between flights (the backend works it out per planting)
+  const [width, setWidth] = useState<number | null>(null)
   const [span, setSpan] = useState(preset?.span ?? 0.5)
   const shape = traitShape(traitName)
   const suggestedKeys = suggestedCurves(traitName)
@@ -272,6 +273,8 @@ export function SeasonCurve({
       : {}),
   })
   const preview = useMutation({ mutationFn: () => fitCurves(request(false)) })
+  const autoWidth =
+    (preview.data ?? null)?.environments?.[0]?.width_days ?? null
   const save = useMutation({ mutationFn: () => fitCurves(request(true)) })
   const h2 = useMutation({
     mutationFn: () => compareHeritability(traitName, scope),
@@ -679,12 +682,21 @@ export function SeasonCurve({
                       min={1}
                       max={60}
                       className="h-7 w-16 text-xs"
-                      value={width}
-                      onChange={(e) => setWidth(Number(e.target.value) || 7)}
+                      value={width ?? ""}
+                      placeholder="auto"
+                      onChange={(e) =>
+                        setWidth(
+                          e.target.value === ""
+                            ? null
+                            : Number(e.target.value) || null,
+                        )
+                      }
                       data-testid="season-curve-width"
                     />
-                    days (each point averaged with its neighbours, weighted by
-                    distance)
+                    days.{" "}
+                    {width == null
+                      ? `Auto: half the usual gap between flights${autoWidth != null ? ` (${autoWidth} days here)` : ""}, so a peak seen on one flight keeps most of its height.`
+                      : "Each point averaged with its neighbors, weighted by distance; wider blurs more."}
                   </label>
                 )}
                 {smoother === "loess" && (
