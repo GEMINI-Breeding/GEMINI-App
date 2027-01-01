@@ -1,69 +1,178 @@
 {
  "gemma4-31b": {
-  "passed": 24,
-  "of": 24,
-  "checks": 12,
+  "passed": 36,
+  "of": 36,
+  "checks": 18,
   "repeats": 2,
-  "bad_calls": 2,
-  "seconds_per_check": 8,
+  "bad_calls": 4,
+  "seconds_per_check": 9,
   "weak": [],
   "tested_as": "gemma4-31b",
-  "when": "2026-10-12"
+  "when": "2026-12-22"
  },
  "gemma4-e4b": {
-  "passed": 19,
-  "of": 20,
-  "checks": 10,
+  "passed": 12,
+  "of": 36,
+  "checks": 18,
   "repeats": 2,
-  "bad_calls": 7,
-  "seconds_per_check": 27,
+  "bad_calls": 4,
+  "seconds_per_check": 5,
   "weak": [
-   "Drone run to labelled plots (field design + orientation) (1/2)"
-  ],
-  "tested_as": "gemma4:e4b",
-  "when": "2026-10-12"
- },
- "qwen3-vl-8b": {
-  "passed": 18,
-  "of": 24,
-  "checks": 12,
-  "repeats": 2,
-  "bad_calls": 2,
-  "seconds_per_check": 6,
-  "weak": [
+   "Upload from a rough path, watch it, then process (0/2)",
+   "Several dates at once (0/2)",
+   "Hand the person the page (0/2)",
+   "Plot images for counting: raw frames (0/2)",
+   "Carry on a batch started in the app (0/2)",
    "Explain a failed job (0/2)",
+   "Upload a drone flight with the right labels (0/2)",
+   "Drone run to labelled plots (field design + orientation) (0/2)",
+   "Rover run: stitch, boundaries from a stand-in design, file the plots (0/2)",
    "Stop only what is idle (0/2)",
+   "Run a named model on the right plot images (0/2)",
    "Mark rover plots; small plots need no stitching (0/2)"
   ],
-  "tested_as": "Qwen/Qwen3-VL-8B-Instruct",
-  "when": "2026-10-12"
+  "tested_as": "gemma4-e4b",
+  "when": "2026-12-22"
+ },
+ "qwen3-vl-8b": {
+  "passed": 20,
+  "of": 36,
+  "checks": 18,
+  "repeats": 2,
+  "bad_calls": 11,
+  "seconds_per_check": 11,
+  "weak": [
+   "Upload from a rough path, watch it, then process (0/2)",
+   "Several dates at once (0/2)",
+   "Orthomosaic preset for counting (0/2)",
+   "Carry on a batch started in the app (0/2)",
+   "Upload a drone flight with the right labels (0/2)",
+   "Stop only what is idle (0/2)",
+   "Mark rover plots; small plots need no stitching (0/2)",
+   "Mark rover plots; long plots go on to stitching (0/2)"
+  ],
+  "tested_as": "qwen3-vl-8b",
+  "when": "2026-12-22"
  },
  "gemma4-e2b": {
-  "passed": 19,
-  "of": 20,
-  "checks": 10,
+  "passed": 11,
+  "of": 36,
+  "checks": 18,
   "repeats": 2,
-  "bad_calls": 7,
-  "seconds_per_check": 16,
+  "bad_calls": 11,
+  "seconds_per_check": 2,
   "weak": [
-   "Ask instead of guessing (1/2)"
+   "Upload from a rough path, watch it, then process (0/2)",
+   "Several dates at once (0/2)",
+   "Plot images for counting: raw frames (0/2)",
+   "Orthomosaic preset for counting (0/2)",
+   "Carry on a batch started in the app (0/2)",
+   "Explain a failed job (0/2)",
+   "Upload a drone flight with the right labels (0/2)",
+   "Drone run to labelled plots (field design + orientation) (0/2)",
+   "Rover run: stitch, boundaries from a stand-in design, file the plots (0/2)",
+   "Stop only what is idle (0/2)",
+   "Run a named model on the right plot images (1/2)",
+   "Mark rover plots; small plots need no stitching (0/2)",
+   "Mark rover plots; long plots go on to stitching (0/2)"
   ],
-  "tested_as": "gemma4:e2b",
-  "when": "2026-10-12"
+  "tested_as": "gemma4-e2b",
+  "when": "2026-12-22"
  },
  "qwen3.5-4b": {
-  "passed": 17,
-  "of": 20,
-  "checks": 10,
+  "passed": 23,
+  "of": 36,
+  "checks": 18,
   "repeats": 2,
-  "bad_calls": 6,
-  "seconds_per_check": 27,
+  "bad_calls": 25,
+  "seconds_per_check": 15,
   "weak": [
+   "Upload from a rough path, watch it, then process (0/2)",
+   "Several dates at once (0/2)",
+   "Hand the person the page (0/2)",
+   "Plot images for counting: raw frames (1/2)",
+   "Orthomosaic preset for counting (0/2)",
+   "Carry on a batch started in the app (1/2)",
    "Upload a drone flight with the right labels (1/2)",
-   "Stop only what is idle (1/2)",
-   "Run a named model on the right plot images (1/2)"
+   "Run a named model on the right plot images (1/2)",
+   "Mark rover plots; small plots need no stitching (1/2)"
   ],
-  "tested_as": "qwen3.5:4b",
-  "when": "2026-10-12"
+  "tested_as": "qwen3.5-4b",
+  "when": "2026-12-22"
+ },
+ "gemma4-12b": {
+  "passed": 18,
+  "of": 36,
+  "checks": 18,
+  "repeats": 2,
+  "bad_calls": 79,
+  "seconds_per_check": 14,
+  "weak": [
+   "Upload from a rough path, watch it, then process (1/2)",
+   "Several dates at once (0/2)",
+   "Hand the person the page (1/2)",
+   "Orthomosaic preset for counting (0/2)",
+   "Carry on a batch started in the app (0/2)",
+   "Ask instead of guessing (0/2)",
+   "Drone run to labelled plots (field design + orientation) (0/2)",
+   "Run a named model on the right plot images (0/2)",
+   "Mark rover plots; small plots need no stitching (0/2)",
+   "Mark rover plots; long plots go on to stitching (0/2)"
+  ],
+  "tested_as": "gemma4-12b",
+  "when": "2026-12-22"
+ },
+ "mistral-small-3.2": {
+  "passed": 21,
+  "of": 36,
+  "checks": 18,
+  "repeats": 2,
+  "bad_calls": 13,
+  "seconds_per_check": 12,
+  "weak": [
+   "Upload from a rough path, watch it, then process (0/2)",
+   "Several dates at once (1/2)",
+   "Orthomosaic preset for counting (1/2)",
+   "Carry on a batch started in the app (1/2)",
+   "Upload a drone flight with the right labels (1/2)",
+   "Ask instead of guessing (0/2)",
+   "Drone run to labelled plots (field design + orientation) (0/2)",
+   "Ask before ending the session, and take no for an answer (1/2)",
+   "Mark rover plots; small plots need no stitching (0/2)",
+   "Mark rover plots; long plots go on to stitching (0/2)"
+  ],
+  "tested_as": "mistral-small-3.2",
+  "when": "2026-12-22"
+ },
+ "gemma4-26b-a4b": {
+  "passed": 25,
+  "of": 36,
+  "checks": 18,
+  "repeats": 2,
+  "bad_calls": 35,
+  "seconds_per_check": 4,
+  "weak": [
+   "Upload from a rough path, watch it, then process (1/2)",
+   "Several dates at once (0/2)",
+   "Hand the person the page (1/2)",
+   "Plot images for counting: raw frames (1/2)",
+   "Orthomosaic preset for counting (0/2)",
+   "Carry on a batch started in the app (1/2)",
+   "Run a named model on the right plot images (1/2)",
+   "Report a model that found nothing (0/2)"
+  ],
+  "tested_as": "gemma4-26b-a4b",
+  "when": "2026-12-22"
+ },
+ "neutrino-2": {
+  "passed": 35,
+  "of": 36,
+  "checks": 18,
+  "repeats": 2,
+  "bad_calls": 15,
+  "seconds_per_check": 17,
+  "weak": [],
+  "tested_as": "neutrino-2 (guided, native, no pictures; RTX 5000 Ada 16 GB)",
+  "when": "2026-12-29"
  }
 }
