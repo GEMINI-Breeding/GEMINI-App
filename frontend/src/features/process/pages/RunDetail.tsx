@@ -3318,6 +3318,7 @@ export function RunDetail() {
                             jobId={run.steps.data_sync?.jobIds?.at(-1)}
                             status={status}
                             imageCount={imageFiles.length || undefined}
+                            aerial={pipeline?.type === "aerial"}
                           />
                         ) : step.key === "inference" && pipeline ? (
                           <InferenceStepPanel
@@ -3512,6 +3513,7 @@ export function RunDetail() {
       <DataSyncDialog
         open={dataSyncOpen}
         scope={scope}
+        aerial={pipeline?.type === "aerial"}
         busy={false}
         onClose={() => setDataSyncOpen(false)}
         onStart={(choice) => {
