@@ -9,9 +9,10 @@
  * unsaved work — nothing is written here until the user saves.
  *
  * Dates of the same field and season are listed first, earliest at the top:
- * boundaries drawn before the canopy closed carry to later dates. "Align to
- * this orthomosaic" moves them by how far the two maps differ (measured from
- * the images by the agent service); crops can be picked, for a flight of one
+ * boundaries drawn before the canopy closed carry to later dates. "Line up
+ * with this date's map" moves them by how the two maps differ, measured in 9
+ * parts of the field by the agent service: a shift, or a shift with a small
+ * scale and turn (maps placed by phone GPS); crops can be picked, for a flight of one
  * crop. Each plot keeps its label, crop and genotype from the field design.
  */
 
@@ -20,12 +21,18 @@ import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
-import { agentApi } from "@/features/agent/lib/agentApi"
+import {
+  type AlignMode,
+  agentApi,
+  type LineUp,
+} from "@/features/agent/lib/agentApi"
+import { LineUpCard } from "@/features/process/components/LineUpCard"
 import {
   useAllPlotGeometryVersions,
   useLoadPlotGeometryVersion,
 } from "@/features/process/hooks/usePlotGeometry"
 import useCustomToast from "@/hooks/useCustomToast"
+import { cn } from "@/lib/utils"
 
 /** `Processed/{season}/{exp}/{site}/{pop}/{date}/{platform}/{sensor}/` → parts. */
 export function describeDirectory(directory: string) {
@@ -133,7 +140,13 @@ export function BoundaryImportPicker({
     version: number
     plotCount: number
   } | null>(null)
-  const [align, setAlign] = useState(true)
+  const [alignMode, setAlignMode] = useState<AlignMode>("auto")
+  const align = alignMode !== "none"
+  const [lineUp, setLineUp] = useState<{
+    shift: LineUp
+    maps?: (LineUp & { map: string; plots: number })[]
+    from: { directory: string; version: number; plotCount: number }
+  } | null>(null)
   const [crops, setCrops] = useState<string[] | null>(null)
 
   const { rows, others } = useMemo(() => {
@@ -178,43 +191,27 @@ export function BoundaryImportPicker({
 
   const { showErrorToast } = useCustomToast()
   const move = useMutation({
-    mutationFn: () =>
-      agentApi.moveBoundaries({
-        from_directory: picked!.directory,
-        from_version: picked!.version,
-        to_directory: directory,
-        crops: chosen.length < available.length ? chosen : undefined,
-        align,
-      }),
-    onSuccess: (r) => {
-      const s = r.shift
-      const subset = available.length > 0 && chosen.length < available.length
-      // A weak match is no measurement: the two maps could not be lined up, and
-      // flights of one field (RTK) usually agree to centimetres. Keep the plots
-      // where they were saved rather than move them by a guess.
-      if (
-        align &&
-        s &&
-        s.match != null &&
-        s.match < 0.05 &&
-        !subset &&
-        picked
-      ) {
-        onImport(picked.directory, picked.version, picked.plotCount)
-        showErrorToast(
-          `The two orthomosaics could not be lined up reliably (match ${s.match}), so the plots were kept where they are on ${describeDirectory(picked.directory).date}. Check them on the map and move them by hand if needed.`,
-        )
-        setPicked(null)
-        return
-      }
-      const moved =
-        align && s
-          ? ` moved ${s.dx.toFixed(2)} m east, ${s.dy.toFixed(2)} m north (match ${s.match ?? "?"})`
-          : ""
+    mutationFn: (v: {
+      from: { directory: string; version: number; plotCount: number }
+      mode: AlignMode
+    }) =>
+      agentApi
+        .moveBoundaries({
+          from_directory: v.from.directory,
+          from_version: v.from.version,
+          to_directory: directory,
+          crops: chosen.length < available.length ? chosen : undefined,
+          align: v.mode,
+        })
+        .then((r) => ({ r, ...v })),
+    onSuccess: ({ r, from, mode }) => {
+      // A map the field's parts could not line up keeps its plots where they
+      // were saved (the agent applies no move); the card says so.
       onImportSnapshot?.(
         r.state_snapshot,
-        `Imported ${r.plots} plots${moved}. ${r.check}.`,
+        `Imported ${r.plots} plots. ${r.check.charAt(0).toUpperCase()}${r.check.slice(1)}.`,
       )
+      if (mode !== "none") setLineUp({ shift: r.shift, maps: r.maps, from })
       setPicked(null)
     },
     onError: (e) => {
@@ -232,7 +229,8 @@ export function BoundaryImportPicker({
   const importPicked = () => {
     if (!picked) return
     const subset = available.length > 0 && chosen.length < available.length
-    if ((align || subset) && onImportSnapshot) move.mutate()
+    if ((align || subset) && onImportSnapshot)
+      move.mutate({ from: picked, mode: alignMode })
     else {
       onImport(picked.directory, picked.version, picked.plotCount)
       setPicked(null)
@@ -317,7 +315,8 @@ export function BoundaryImportPicker({
                       plotCount: v.plot_count,
                     })
                     setCrops(null)
-                    setAlign(v.same)
+                    setAlignMode(v.same ? "auto" : "none")
+                    setLineUp(null)
                   }}
                 >
                   Import…
@@ -352,18 +351,47 @@ export function BoundaryImportPicker({
             {describeDirectory(picked.directory).date} · {picked.plotCount}{" "}
             plots
           </p>
-          <div className="flex items-start gap-2">
-            <Checkbox
-              id="boundary-import-align"
-              checked={align}
-              onCheckedChange={(c) => setAlign(c === true)}
-              disabled={!onImportSnapshot}
+          <div className="space-y-1">
+            <p className="text-xs">Line up with this date's map:</p>
+            <div
+              className="flex flex-wrap gap-1"
               data-testid="boundary-import-align"
-            />
-            <label htmlFor="boundary-import-align">
-              Align to this date's orthomosaic (moves every plot by how far the
-              two maps differ; sizes and labels stay)
-            </label>
+            >
+              {(
+                [
+                  ["auto", "Automatic"],
+                  ["shift", "Shift only"],
+                  ["similarity", "Shift, scale and turn"],
+                  ["none", "Don't move"],
+                ] as [AlignMode, string][]
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  aria-pressed={alignMode === k}
+                  disabled={!onImportSnapshot && k !== "none"}
+                  onClick={() => setAlignMode(k)}
+                  className={cn(
+                    "rounded-md border px-2 py-1 text-xs whitespace-nowrap disabled:opacity-50",
+                    alignMode === k
+                      ? "bg-primary text-primary-foreground font-medium"
+                      : "hover:bg-muted",
+                  )}
+                  data-testid={`boundary-import-align-${k}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="text-muted-foreground text-xs">
+              {alignMode === "auto"
+                ? "Measures the offset in 9 parts of the field. If they agree it shifts; if they differ in a way a small scale or turn explains (maps placed by phone GPS), it uses that. Sizes and labels stay."
+                : alignMode === "shift"
+                  ? "Moves every plot by the same amount, whatever the parts of the field say."
+                  : alignMode === "similarity"
+                    ? "Shifts, and also scales and turns the plots (at most 3 % and 3°) to fit all parts of the field."
+                    : "Keeps the plots exactly where they were saved."}
+            </p>
           </div>
           {available.length > 1 && (
             <div className="space-y-1">
@@ -406,13 +434,23 @@ export function BoundaryImportPicker({
               onClick={importPicked}
               data-testid="boundary-import-go"
             >
-              {move.isPending ? "Aligning…" : "Import"}
+              {move.isPending ? "Lining up…" : "Import"}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setPicked(null)}>
               Cancel
             </Button>
           </div>
         </div>
+      )}
+      {lineUp && !picked && (
+        <LineUpCard
+          shift={lineUp.shift}
+          maps={lineUp.maps}
+          fromDate={describeDirectory(lineUp.from.directory).date}
+          busy={move.isPending}
+          onShiftOnly={() => move.mutate({ from: lineUp.from, mode: "shift" })}
+          onDismiss={() => setLineUp(null)}
+        />
       )}
     </div>
   )

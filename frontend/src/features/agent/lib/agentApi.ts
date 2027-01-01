@@ -714,13 +714,15 @@ export const agentApi = {
     from_version: number
     to_directory: string
     crops?: string[]
-    align?: boolean
+    align?: AlignMode | boolean
   }) =>
     call<{
       plots: number
       crops: string[]
-      shift: { dx: number; dy: number; match: number | null; unit: string }
+      shift: LineUp
+      maps?: (LineUp & { map: string; plots: number })[]
       check: string
+      needs_check?: boolean
       state_snapshot: Record<string, unknown>
     }>("/boundaries/move", post(body)),
   /** Mark a run's rover track automatically; saved unless a pass needs a look. */
@@ -755,4 +757,36 @@ export const agentApi = {
     agentUrl(
       `/image?path=${encodeURIComponent(path)}&token=${encodeURIComponent(getToken())}`,
     ),
+}
+
+/** How another date's plots are lined up with this date's map. */
+export type AlignMode = "auto" | "shift" | "similarity" | "none"
+
+/** What lining up measured (agent field_tools._measure_motion). */
+export interface LineUp {
+  dx: number
+  dy: number
+  match: number | null
+  unit: string
+  method?: "shift" | "similarity" | "none"
+  not_applied?: boolean
+  reason?: string | null
+  parts?: {
+    row: number
+    col: number
+    dx: number | null
+    dy: number | null
+    used: boolean
+    agrees?: boolean
+  }[]
+  parts_total?: number
+  parts_measured?: number
+  parts_agree?: number | null
+  tolerance_m?: number
+  spread_m?: number
+  scale_pct?: number
+  turn_deg?: number
+  corner_extra_m?: number
+  rms_fit_m?: number
+  rms_shift_only_m?: number
 }

@@ -1183,6 +1183,125 @@ def _measure_shift(prev: "Ortho", new: "Ortho", cells: list[dict], max_m: float 
             "unit": "m" if prev.zone else "degrees"}
 
 
+# How the plots are lined up with a later map: "auto" picks a shift when the field's parts agree on one,
+# a shift with a small scale and turn when that explains them (maps placed by phone GPS), else none.
+ALIGN_MODES = ("auto", "shift", "similarity", "none")
+MIN_PART_MATCH = 0.015   # a part's phase-correlation peak: good matches on 5 cm maps score 0.02-0.03
+MAX_SCALE, MAX_TURN_DEG = 0.03, 3.0
+
+
+def _align_mode(v) -> str:
+    if v is None or v is True:
+        return "auto"
+    if v is False:
+        return "none"
+    v = str(v).lower().strip()
+    v = {"scale": "similarity", "rotation": "similarity", "rigid": "shift", "off": "none"}.get(v, v)
+    if v not in ALIGN_MODES:
+        raise ValueError(f"align must be one of {', '.join(ALIGN_MODES)}")
+    return v
+
+
+def _measure_motion(prev: "Ortho", new: "Ortho", cells: list[dict], max_m: float = 8.0,
+                    mode: str = "auto") -> dict:
+    """How the field moved between two maps, measured in 9 parts of it (3 x 3) and fitted
+    as a shift or as a shift, scale and turn. Returns what to apply and why, for the
+    result card: method (shift / similarity / none), parts, agreement, scale, turn."""
+    import numpy as np
+
+    whole = _measure_shift(prev, new, cells, max_m)
+    out = {"dx": whole["dx"], "dy": whole["dy"], "match": whole["match"], "unit": whole["unit"],
+           "method": "shift", "parts": [], "parts_total": 0, "parts_agree": None}
+    if mode == "none":
+        return {**out, "dx": 0.0, "dy": 0.0, "method": "none", "not_applied": True, "reason": "not moved, as asked"}
+    if not prev.zone:
+        weak = whole["match"] is not None and whole["match"] < MIN_PART_MATCH
+        return {**out, **({"dx": 0.0, "dy": 0.0, "method": "none", "not_applied": True,
+                           "reason": "the two maps could not be lined up"} if weak else {})}
+    pts = [prev.proj(lon, lat) for f in cells for lon, lat in f["geometry"]["coordinates"][0]]
+    x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+    y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+    xs, ys = np.linspace(x0, x1, 4), np.linspace(y0, y1, 4)
+    P, D, parts = [], [], []
+    for i in range(3):
+        for j in range(3):
+            ring = [prev.unproj(x, y) for x, y in [(xs[j], ys[i]), (xs[j + 1], ys[i]), (xs[j + 1], ys[i + 1]),
+                                                   (xs[j], ys[i + 1]), (xs[j], ys[i])]]
+            cx, cy = (xs[j] + xs[j + 1]) / 2, (ys[i] + ys[i + 1]) / 2
+            try:
+                r = _measure_shift(prev, new, [{"geometry": {"type": "Polygon", "coordinates": [ring]}}], max_m)
+            except ValueError:
+                r = None
+            ok = bool(r and r["match"] is not None and r["match"] >= MIN_PART_MATCH)
+            parts.append({"row": 2 - i, "col": j, "dx": round(r["dx"], 3) if r else None,
+                          "dy": round(r["dy"], 3) if r else None, "match": r["match"] if r else None, "used": ok})
+            if ok:
+                P.append((cx, cy)); D.append((r["dx"], r["dy"]))
+    out["parts"], out["parts_total"] = parts, 9
+    px = max(prev.metres_per_px, new.metres_per_px)
+    tol = max(3 * px, 0.15)
+    if len(P) < 4:
+        # Too little texture in the parts (a small or uniform field): the whole field's match decides.
+        weak = whole["match"] is not None and whole["match"] < MIN_PART_MATCH
+        return {**out, "parts_agree": None, **({"dx": 0.0, "dy": 0.0, "method": "none", "not_applied": True,
+                "reason": "the two maps could not be lined up"} if weak else {"reason": "measured over the whole field"})}
+    P, D = np.array(P), np.array(D)
+    med = np.median(D, axis=0)
+    agree_shift = np.hypot(*(D - med).T) <= tol
+    c = P.mean(axis=0)
+    X = P - c
+    A = np.zeros((2 * len(X), 4))
+    A[0::2, 0], A[0::2, 1], A[0::2, 2] = X[:, 0], -X[:, 1], 1
+    A[1::2, 0], A[1::2, 1], A[1::2, 3] = X[:, 1], X[:, 0], 1
+    y = D.reshape(-1)
+    keep = np.ones(len(X), bool)
+    for _ in range(2):   # fit, drop the parts that disagree, fit again
+        rows = np.repeat(keep, 2)
+        prm, *_ = np.linalg.lstsq(A[rows], y[rows], rcond=None)
+        res = np.hypot(*((A @ prm - y).reshape(-1, 2)).T)
+        keep = res <= tol
+        if keep.sum() < 4:
+            break
+    a, b, tx, ty = (float(v) for v in prm)
+    half = float(np.hypot(x1 - x0, y1 - y0)) / 2
+    shift_used = D[agree_shift] if agree_shift.sum() >= 2 else D
+    sdx, sdy = (float(v) for v in (shift_used.mean(axis=0) if agree_shift.sum() >= 2 else med))
+    rms_shift = float(np.sqrt(((D[agree_shift] - [sdx, sdy]) ** 2).sum(1).mean())) if agree_shift.sum() else None
+    sim = {"scale_pct": round(a * 100, 2), "turn_deg": round(float(np.degrees(b)), 2),
+           "corner_extra_m": round(half * float(np.hypot(a, b)), 2),
+           "rms_fit_m": round(float(np.sqrt((res[keep] ** 2).mean())) if keep.any() else float("nan"), 3),
+           "rms_shift_only_m": round(float(np.sqrt(((D - [sdx, sdy]) ** 2).sum(1).mean())), 3)}
+    sim_ok = keep.sum() >= 6 and abs(a) <= MAX_SCALE and abs(np.degrees(b)) <= MAX_TURN_DEG
+    shift_ok = agree_shift.sum() >= 6
+    if mode == "similarity":
+        method = "similarity" if sim_ok or keep.sum() >= 4 else ("shift" if shift_ok else "none")
+    elif mode == "shift":
+        method = "shift"   # asked for: the parts' median shift, with how many of them agree on it
+    else:
+        method = "shift" if shift_ok and (not sim_ok or sim["corner_extra_m"] <= tol) else \
+                 ("similarity" if sim_ok else "none")
+    used = keep if method == "similarity" else agree_shift
+    for k, part in enumerate(p for p in parts if p["used"]):
+        part["agrees"] = bool(used[k])
+    base = {**out, **sim, "parts_measured": int(len(P)), "parts_agree": int(used.sum()), "tolerance_m": round(tol, 2),
+            "spread_m": round(float(np.ptp(D, axis=0).max()), 2)}
+    if method == "none":
+        return {**base, "dx": 0.0, "dy": 0.0, "method": "none", "not_applied": True,
+                "reason": "the parts of the field disagree and no small scale or turn explains them"}
+    if method == "shift":
+        return {**base, "dx": sdx, "dy": sdy, "method": "shift"}
+    return {**base, "dx": tx, "dy": ty, "method": "similarity", "centre": [float(c[0]), float(c[1])],
+            "a": a, "b": b}
+
+
+def _apply_motion(new: "Ortho", m: dict, lon: float, lat: float) -> tuple:
+    x, y = new.proj(lon, lat)
+    if m.get("method") == "similarity":
+        X, Y = x - m["centre"][0], y - m["centre"][1]
+        return new.unproj(x + m["a"] * X - m["b"] * Y + m["dx"], y + m["b"] * X + m["a"] * Y + m["dy"])
+    return new.unproj(x + m["dx"], y + m["dy"])
+
+
 def shift_boundaries(args: dict) -> dict:
     """Boundaries saved for one date, moved onto another date's orthomosaic of the
     same field: each plot keeps its label, crop and genotype from the design;
@@ -1216,30 +1335,27 @@ def shift_boundaries(args: dict) -> dict:
             owner[i] = min(on or range(len(news)), key=lambda k: centre_dist(news[k], cells[i]))
         groups = [(o, [f for i, f in enumerate(cells) if owner[i] == k]) for k, o in enumerate(news)]
         groups = [g for g in groups if g[1]]
-    prevs = [Ortho(f["object_name"]) for f in _orthos_in(src)] if args.get("align", True) else []
+    mode = _align_mode(args.get("align", True))
+    prevs = [Ortho(f["object_name"]) for f in _orthos_in(src)] if mode != "none" else []
     moved, per_map = [], []
     for new, part in groups:
-        shift = {"dx": 0.0, "dy": 0.0, "match": None, "unit": "m"}
+        shift = {"dx": 0.0, "dy": 0.0, "match": None, "unit": "m", "method": "none",
+                 **({"not_applied": True, "reason": "not moved, as asked"} if mode == "none" else {})}
         if prevs:
             prev = max(prevs, key=lambda o: sum(_on_map(o, f) for f in part))
-            shift = _measure_shift(prev, new, [f for f in part if _on_map(prev, f)] or part, max_m)
-            if shift.get("match") is not None and shift["match"] < 0.05:
-                # No real match: the plots stay where they were saved rather than move by a guess.
-                # Only RTK flights agree to centimetres; without RTK the map can be a metre off,
-                # so the result asks for a look at these plots (it never passes silently).
-                shift = {**shift, "dx": 0.0, "dy": 0.0, "not_applied": True}
+            # A map the parts cannot line up keeps its plots where they were saved rather than move
+            # by a guess; the result asks for a look at them (it never passes silently).
+            shift = _measure_motion(prev, new, [f for f in part if _on_map(prev, f)] or part, max_m, mode)
         per_map.append({"map": new.path.rsplit("/", 1)[-1], "plots": len(part),
-                        **{k: (round(v, 2) if isinstance(v, float) else v) for k, v in shift.items()}})
+                        **{k: (round(v, 2) if isinstance(v, float) and k not in ("a", "b") else v)
+                           for k, v in shift.items() if k not in ("centre",)}})
         for f in part:
-            ring = []
-            for lon, lat in f["geometry"]["coordinates"][0]:
-                x, y = new.proj(lon, lat)
-                ring.append(new.unproj(x + shift["dx"], y + shift["dy"]))
+            ring = [_apply_motion(new, shift, lon, lat) for lon, lat in f["geometry"]["coordinates"][0]]
             props = {k: v for k, v in (f.get("properties") or {}).items() if k not in ("cellId", "blockId", "block")}
             moved.append({"type": "Feature", "properties": props, "geometry": {"type": "Polygon", "coordinates": [ring]}})
     new = news[0]
     shift = per_map[0] if len(per_map) == 1 else {
-        "dx": per_map[0]["dx"], "dy": per_map[0]["dy"], "unit": "m",
+        "dx": per_map[0]["dx"], "dy": per_map[0]["dy"], "unit": "m", "method": per_map[0].get("method"),
         "match": min((m["match"] for m in per_map if m.get("match") is not None), default=None)}
     crops = sorted({str(f["properties"].get("crop")) for f in moved if f["properties"].get("crop")})
     snapshot = {"boundaries": {"type": "FeatureCollection", "features": moved},
@@ -1247,14 +1363,17 @@ def shift_boundaries(args: dict) -> dict:
                 "field_design": snap.get("field_design"),
                 "imported_from": {"directory": src, "version": args.get("from_version"),
                                   "shift_m": [round(shift["dx"], 2), round(shift["dy"], 2)], "match": shift["match"],
+                                  "method": shift.get("method"),
+                                  **({k: shift[k] for k in ("scale_pct", "turn_deg") if shift.get("method") == "similarity"}),
                                   **({"maps": per_map} if len(per_map) > 1 else {})}}
-    weak_maps = [m["map"] for m in per_map if m.get("match") is not None and m["match"] < 0.05]
+    weak_maps = [m["map"] for m in per_map if m.get("not_applied") and mode != "none"]
     result = {"plots": len(moved), "crops": crops, "shift": {k: (round(v, 2) if isinstance(v, float) else v)
                                                              for k, v in shift.items()},
-              "check": ("these maps could not be lined up with the earlier date (weak match): "
+              "check": ("these maps could not be lined up with the earlier date (the parts of the field disagree): "
                         + ", ".join(weak_maps) + ". Their plots were kept where they were saved, which is "
                         "right only if both flights used RTK; look closely at those plots, they may need moving"
                         if weak_maps else "look at the overlay before saving"),
+              "align": mode,
               "needs_check": bool(weak_maps),
               "state_snapshot": snapshot, "_ortho": new}
     if len(per_map) > 1:
@@ -1847,7 +1966,10 @@ _field(move_boundaries, "Bring plot boundaries saved for another date of the sam
        {"from_directory": {**_str, "description": "Processed/... folder of the date whose boundaries to use"},
         "from_version": _int, "orthomosaic_path": _str, "to_directory": _str,
         "crops": {"type": "array", "items": _str, "description": "only these crops' plots"},
-        "align": {**_bool, "description": "measure and apply the shift (default true)"},
+        "align": {"type": "string", "enum": list(ALIGN_MODES),
+                  "description": "how to line the plots up with this map: auto (default: a shift when the field's 9 "
+                                 "parts agree, a shift with a small scale and turn when that explains them, as on "
+                                 "maps placed by phone GPS), shift, similarity (shift, scale and turn) or none"},
         "max_shift_m": _num, "save": {**_bool, "description": "save and activate for this date (default: report only)"},
         "name": _str}, ["from_directory"])
 _field(split_plots, "Cut a date's orthomosaics into one image per plot using the active plot boundaries "

@@ -34,7 +34,7 @@ token (checked against the REST API):
     GET  /agent/next_step?run=<id>     what is due for a Process-tab run (the `next_step` tool)
     GET  /agent/facts/<run id>         what the person has said about a run; PUT {fact: value} to change
     POST /agent/field_layout           {name, content_base64}  any field design file -> clean CSV + summary
-    POST /agent/boundaries/move        {from_directory, from_version?, to_directory, crops?, align?}
+    POST /agent/boundaries/move        {from_directory, from_version?, to_directory, crops?, align?: auto|shift|similarity|none}
                                        another date's plot boundaries moved onto this date's map (not saved)
     POST /agent/automark               {run}  mark the run's rover track automatically (as the agent would)
     GET  /agent/model_setup            open models to choose from, and the setup in flight (steps, estimates)
@@ -654,7 +654,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "from_version": body.get("from_version"),
                                         "to_directory": str(body.get("to_directory") or ""),
                                         "crops": [str(c) for c in body.get("crops") or []] or None,
-                                        "align": body.get("align", True) is not False})["result"]
+                                        "align": body.get("align", True)})["result"]
             except (ValueError, RuntimeError) as e:
                 raise HttpError(400, str(e)) from None
             out.pop("_ortho", None)
