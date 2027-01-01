@@ -37,6 +37,9 @@ CATALOG: list[dict[str, Any]] = [
     {"key": "gemma4-31b", "label": "Gemma 4 31B", "by": "Google", "tested": True, "vision": True,
      "ollama": "gemma4:31b", "hf": "google/gemma-4-31B-it-qat-w4a16-ct", "gpu_gb": 40, "disk_gb": 20,
      "note": "Follows the pipeline steps well; reads pictures roughly."},
+    {"key": "gemma4-26b-a4b", "label": "Gemma 4 26B A4B", "by": "Google", "tested": False, "vision": True,
+     "ollama": "gemma4:26b", "hf": "cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit", "gpu_gb": 24, "disk_gb": 17,
+     "note": "Mixture of experts: large-model knowledge, answers at small-model speed (4B active)."},
     {"key": "gemma4-12b", "label": "Gemma 4 12B", "by": "Google", "tested": False, "vision": True,
      "ollama": "gemma4:12b", "hf": "google/gemma-4-12B-it", "gpu_gb": 32, "disk_gb": 8,
      "note": "Smaller Gemma: fits a laptop GPU or a 16 GB Mac. Expect more mistakes on long tasks."},
@@ -52,6 +55,12 @@ CATALOG: list[dict[str, Any]] = [
     {"key": "mistral-small-3.2", "label": "Mistral Small 3.2 (24B)", "by": "Mistral", "tested": False, "vision": True,
      "ollama": "mistral-small3.2:24b", "hf": "mistralai/Mistral-Small-3.2-24B-Instruct-2506", "gpu_gb": 80,
      "disk_gb": 15, "note": "Good at following tool instructions. On a cluster it needs an 80 GB GPU."},
+    {"key": "neutrino-2", "label": "Neutrino-2", "by": "Fermion Research", "tested": True, "vision": False,
+     "ollama": None, "hf": None, "runtime": "fermion", "gpu_gb": None, "disk_gb": 5,
+     "settings": {"tool_mode": "native", "vision": False, "harness": "guided"},
+     "note": "Laptop option: fits a 16 GB GPU and did as well as Gemma 4 31B on GEMI's checks (79 of 81). "
+             "Reads text only, so picture steps are described to it. Runs in its maker's own program "
+             "(pip install fermion-research); free for research and small organizations, larger ones need a license."},
     {"key": "gemma4-e2b", "label": "Gemma 4 E2B", "by": "Google", "tested": False, "vision": True,
      "ollama": "gemma4:e2b", "hf": None, "gpu_gb": None, "disk_gb": 5,
      "note": "Small and quick. Fits a 6 GB graphics card. This computer only."},
@@ -116,12 +125,13 @@ class _Steps:
             self.cur["status"] = "done" if self.cur["status"] == "running" else self.cur["status"]
 
 
-def _use(base_url: str, model: str, api_key: str = "") -> dict:
-    """Point the agent at the model and ask it one thing."""
+def _use(base_url: str, model: str, api_key: str = "", settings: Optional[dict] = None) -> dict:
+    """Point the agent at the model and ask it one thing. `settings`: the catalog's per-model
+    settings (call mode, pictures, harness), else text calls with pictures."""
     from .runner import save_config, test_connection
 
     cfg = save_config({"base_url": base_url, "model": model, "api_key": api_key or "none", "tool_mode": "text",
-                       "vision": True})
+                       "vision": True, **(settings or {})})
     return test_connection({**cfg, "request_timeout_s": 600})
 
 
@@ -168,8 +178,62 @@ def _start_ollama() -> None:
     raise RuntimeError("Ollama did not start. Open the Ollama app, then try again.")
 
 
+FERMION_PORT = 8011
+FERMION = f"http://127.0.0.1:{FERMION_PORT}"
+
+
+def _fermion_exe() -> Optional[str]:
+    for c in [shutil.which("fermion"), str(Path.home() / ".gemi" / "fermion" / "bin" / "fermion")]:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def _fermion_up() -> bool:
+    try:
+        with urllib.request.urlopen(FERMION + "/v1/models", timeout=3) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _start_fermion_model(model: dict) -> dict:
+    """A model served by Fermion's runtime (Neutrino-2): start `fermion serve` if it is not running, then use it.
+    The runtime is not installed for the person: its license is theirs to accept (pip install fermion-research)."""
+    steps = [_step("Start the model server", 20 + model["disk_gb"] * 60), _step("Ask a test question", 60)]
+
+    def work(job: dict) -> None:
+        step = _Steps(job)
+        with step("Start the model server") as s:
+            if _fermion_up():
+                s["detail"] = "already running"
+            else:
+                exe = _fermion_exe()
+                if not exe:
+                    raise RuntimeError("Fermion's runtime is not installed. Install it with `pip install fermion-research` "
+                                       "(free for research and small organizations; read its license), then try again.")
+                log = open(Path.home() / ".gemi" / "fermion-serve.log", "ab") if (Path.home() / ".gemi").is_dir() \
+                    else subprocess.DEVNULL
+                subprocess.Popen([exe, "serve", "neutrino-2", "--host", "127.0.0.1", "--port", str(FERMION_PORT)],
+                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                t0 = time.time()
+                while not _fermion_up():
+                    if time.time() - t0 > 1800:
+                        raise RuntimeError("The model server did not start in 30 minutes (see ~/.gemi/fermion-serve.log).")
+                    s["detail"] = f"starting (downloads the model the first time), {round(time.time() - t0)} s"
+                    time.sleep(5)
+                s["detail"] = "running"
+        with step("Ask a test question") as s:
+            out = _use(FERMION + "/v1", "neutrino-2", settings=model.get("settings"))
+            s["detail"] = f"answered in {out['seconds']} s"
+
+    return _run("local", model, steps, work)
+
+
 def start_local(key: str) -> dict:
     model = _BY_KEY[key]
+    if model.get("runtime") == "fermion":
+        return _start_fermion_model(model)
     tag = model["ollama"]
     have = tag in local_status()["installed"]
     # Home connections vary a lot; 25 MB/s is a middling guess, replaced by the measured rate once it runs.

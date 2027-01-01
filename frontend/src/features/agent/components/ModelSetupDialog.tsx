@@ -190,7 +190,10 @@ export function ModelSetupPanel({
     (m) => m.key === picked,
   )
   const ollama = data?.local.ollama
-  const installed = model ? data?.local.installed.includes(model.ollama) : false
+  const installed = model?.ollama
+    ? data?.local.installed.includes(model.ollama)
+    : false
+  const ownRuntime = model?.runtime === "fermion"
   const configured = data?.cluster
 
   return (
@@ -281,7 +284,29 @@ export function ModelSetupPanel({
 
           {where === "local" && model && (
             <div className="space-y-2 text-sm" data-testid="model-setup-local">
-              {ollama === "missing" ? (
+              {ownRuntime ? (
+                <>
+                  <p className="text-muted-foreground">
+                    {model.label} runs in its maker's own program, not Ollama.
+                    Install it once with{" "}
+                    <span className="font-mono">
+                      pip install fermion-research
+                    </span>{" "}
+                    (free for research and small organizations; read its
+                    license). GEMI then starts it, downloads about{" "}
+                    {model.disk_gb} GB the first time, and sets the agent to the
+                    settings it was tested with: guided steps, native tool
+                    calls, no pictures.
+                  </p>
+                  <Button
+                    disabled={!canEdit || local.isPending}
+                    data-testid="model-setup-local-start"
+                    onClick={() => local.mutate()}
+                  >
+                    Start and use it
+                  </Button>
+                </>
+              ) : ollama === "missing" ? (
                 <>
                   <p>
                     Running a model here uses Ollama, a free program that

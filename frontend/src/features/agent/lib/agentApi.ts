@@ -155,8 +155,10 @@ export interface OpenModel {
     when: string
   } | null
   note: string
-  /** Ollama tag (this computer). */
-  ollama: string
+  /** Ollama tag (this computer); null for a model served by its maker's own program. */
+  ollama: string | null
+  /** "fermion": served by Fermion's runtime (Neutrino-2), started by GEMI when installed. */
+  runtime?: string
   /** Hugging Face id (cluster); null when it cannot be set up there. */
   hf: string | null
   gpu_gb: number | null
