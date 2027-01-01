@@ -917,6 +917,7 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
   // must not make the page vanish under them).
   const started = useRef(false)
   const appShown = useRef(false)
+  const withoutAgent = useRef(false)
   const [finished, setFinished] = useState(false)
   const [processingDone, setProcessingDone] = useState(false)
   const [styleDone, setStyleDone] = useState(false)
@@ -940,8 +941,12 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
     if (reachable) void autoSignIn()
   }, [reachable])
 
-  // No agent service (a plain browser build): the app as it was.
-  if (info.isError || finished) return <>{children}</>
+  // No agent service (a plain browser build): the app as it was. Asking again
+  // (coming back to the tab does) has no answer meanwhile; the app stays, or
+  // whatever is not saved in it would be lost.
+  if (info.isError) withoutAgent.current = true
+  if (info.isError || finished || (withoutAgent.current && !info.data))
+    return <>{children}</>
   if (!info.data || (isDesktopApp() && desktop.isLoading))
     return (
       <div className="text-muted-foreground flex min-h-screen items-center justify-center text-sm">
