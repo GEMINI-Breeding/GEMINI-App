@@ -10,6 +10,11 @@
  * straighten the raw track onto the beds (lib/droneMarking). The markings
  * then load into the editor to review and save like any other; the
  * correction is saved with them and the stitch uses the corrected GPS.
+ *
+ * The beds say nothing about the direction along them, where a drone map
+ * without ground control can be metres short. "Match points" corrects that:
+ * the person picks a frame with something they can recognise in its middle
+ * (a flag, a plot end) and clicks the same spot on the drone map.
  */
 
 import { useQuery } from "@tanstack/react-query"
@@ -27,12 +32,14 @@ import {
   ChevronRight,
   Loader2,
   Magnet,
+  MapPin,
   Plane,
   RotateCcw,
+  X,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
-import { PlotGeometryService } from "@/client"
+import { type FileMetadata, FilesService, PlotGeometryService } from "@/client"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -41,20 +48,29 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { DEFAULT_BUCKET } from "@/features/files/lib/download"
 import {
   describeDirectory,
   rankCandidates,
 } from "@/features/process/components/BoundaryImportPicker"
 import { useAllPlotGeometryVersions } from "@/features/process/hooks/usePlotGeometry"
 import {
+  buildTitilerTileUrl,
+  resolveActiveOrtho,
+  s3UrlForOrtho,
+} from "@/features/process/lib/activeOrtho"
+import {
   applyTrackCorrection,
   dronePlots,
   estimateOffsets,
+  type FrameTie,
   fieldDirection,
   isEmptyCorrection,
   markFromDrone,
-  snapToBeds,
+  refitTies,
+  snapTrack,
   type TrackCorrection,
+  tieReport,
   trackFit,
   trackGeometry,
   type XY,
@@ -110,23 +126,77 @@ export function droneCandidates<
 
 const fmt = (m: number) => `${m >= 0 ? "" : "−"}${Math.abs(m).toFixed(2)} m`
 
+/** The drone flight's own orthomosaic, to see on the map what a frame shows. */
+function useOrthoTiles(directory: string | undefined, enabled: boolean) {
+  const files = useQuery({
+    queryKey: ["files", "drone-ortho", directory],
+    enabled: enabled && Boolean(directory),
+    staleTime: 10 * 60_000,
+    queryFn: async () =>
+      ((await FilesService.apiFilesListFilePathListFiles({
+        filePath: `${DEFAULT_BUCKET}/${directory}`,
+      })) as FileMetadata[] | null) ?? [],
+  })
+  const url = useMemo(() => {
+    if (!directory || !files.data) return null
+    const d = describeDirectory(directory)
+    const ortho = resolveActiveOrtho(
+      undefined,
+      {
+        year: d.season,
+        experiment: d.experiment,
+        location: d.site,
+        population: d.population,
+        date: d.date,
+        platform: d.platform,
+        sensor: d.sensor,
+      },
+      files.data,
+    )
+    return ortho ? buildTitilerTileUrl(s3UrlForOrtho(ortho)) : null
+  }, [directory, files.data])
+  return { url, missing: !url && !files.isLoading }
+}
+
+/** Map zoom for placing a point: about 1.5 cm a pixel. */
+const PLACE_ZOOM = 23
+
+type LatLon = { lat: number; lon: number }
+
 function DroneTrackMap({
   points,
   raw,
   moved,
   plots,
   crossed,
+  orthoUrl,
+  ties,
+  at,
+  onClick,
+  children,
 }: {
   points: TrackPoint[]
-  raw: { lat: number; lon: number }[]
-  moved: { lat: number; lon: number }[]
+  raw: LatLon[]
+  moved: LatLon[]
   plots: GeoJSON.FeatureCollection | null
   crossed: Set<string>
+  /** The drone orthomosaic, drawn under everything. */
+  orthoUrl: string | null
+  /** Matched points: the spot on the drone map, and the frame's position. */
+  ties: { map: LatLon; track: LatLon | null }[]
+  /** The frame being matched. */
+  at: LatLon | null
+  /** Set while matching points: where the map was clicked. */
+  onClick: ((p: LatLon) => void) | null
+  children?: React.ReactNode
 }) {
   const el = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
   const layers = useRef<L.LayerGroup | null>(null)
+  const marks = useRef<L.LayerGroup | null>(null)
   const fitted = useRef(false)
+  const click = useRef(onClick)
+  click.current = onClick
 
   useEffect(() => {
     if (!el.current || map.current) return
@@ -134,12 +204,17 @@ function DroneTrackMap({
       zoomControl: true,
       attributionControl: false,
     })
-    L.tileLayer(SATELLITE, { maxZoom: 23, maxNativeZoom: 19 }).addTo(m)
+    L.tileLayer(SATELLITE, { maxZoom: 24, maxNativeZoom: 19 }).addTo(m)
     layers.current = L.layerGroup().addTo(m)
+    marks.current = L.layerGroup().addTo(m)
+    m.on("click", (e: L.LeafletMouseEvent) =>
+      click.current?.({ lat: e.latlng.lat, lon: e.latlng.lng }),
+    )
     map.current = m
     return () => {
       m.remove()
       map.current = null
+      fitted.current = false // a new map (React's double mount) has no view yet
     }
   }, [])
 
@@ -191,9 +266,66 @@ function DroneTrackMap({
     }
   }, [plots, raw, moved, crossed])
 
+  useEffect(() => {
+    const m = map.current
+    if (!m || !orthoUrl) return
+    const layer = L.tileLayer(orthoUrl, {
+      maxNativeZoom: 24, // about 1 cm a pixel, enough to see a flag
+      maxZoom: 24,
+      zIndex: 2,
+    }).addTo(m)
+    return () => {
+      layer.remove()
+    }
+  }, [orthoUrl])
+
+  useEffect(() => {
+    const g = marks.current
+    if (!g) return
+    g.clearLayers()
+    ties.forEach((t, i) => {
+      if (t.track)
+        L.polyline(
+          [
+            [t.track.lat, t.track.lon],
+            [t.map.lat, t.map.lon],
+          ],
+          { color: "#facc15", weight: 2 },
+        ).addTo(g)
+      L.circleMarker([t.map.lat, t.map.lon], {
+        radius: 5,
+        color: "#facc15",
+        weight: 2,
+        fillOpacity: 0.4,
+      })
+        .bindTooltip(String(i + 1), { permanent: true, direction: "right" })
+        .addTo(g)
+    })
+    if (at)
+      L.circleMarker([at.lat, at.lon], {
+        radius: 6,
+        color: "#dc2626",
+        weight: 2,
+        fillOpacity: 0,
+      }).addTo(g)
+  }, [ties, at])
+
+  // Close enough to see a flag, and following the frame as it is stepped.
+  useEffect(() => {
+    const m = map.current
+    if (!m || !at) return
+    if (m.getZoom() < PLACE_ZOOM) m.setView([at.lat, at.lon], PLACE_ZOOM)
+    else if (!m.getBounds().pad(-0.2).contains([at.lat, at.lon]))
+      m.panTo([at.lat, at.lon])
+  }, [at])
+
   return (
-    <div className="relative h-[380px] w-full overflow-hidden rounded border">
+    // The cursor is set from here: Leaflet keeps its own classes on the map.
+    <div
+      className={`relative h-[380px] w-full overflow-hidden rounded border [&_.leaflet-interactive]:outline-none ${onClick ? "[&_.leaflet-grab]:cursor-crosshair" : ""}`}
+    >
       <div ref={el} className="absolute inset-0" data-testid="dm-map" />
+      {children}
       {!points.length && (
         <div className="bg-background/80 absolute inset-0 z-[500] flex items-center justify-center text-sm">
           No GPS on this track.
@@ -225,6 +357,8 @@ export function DroneMarkingPanel({
   initialCorrection,
   initialSource,
   hasPlots,
+  frame,
+  onFrame,
   onMarked,
   onCorrection,
 }: {
@@ -235,6 +369,10 @@ export function DroneMarkingPanel({
   initialCorrection?: TrackCorrection | null
   initialSource?: DroneSource | null
   hasPlots: boolean
+  /** The frame shown in the viewer, and its picture once loaded. */
+  frame: { image: string | null; url: string | null }
+  /** Show another frame. */
+  onFrame: (image: string) => void
   /** New markings from the drone plots, for the editor (not saved yet). */
   onMarked: (
     selections: PlotSelection[],
@@ -289,11 +427,13 @@ export function DroneMarkingPanel({
   )
   useEffect(() => setCorrection(initialCorrection ?? null), [initialCorrection])
   const change = (c: TrackCorrection | null) => {
-    const next = isEmptyCorrection(c) ? null : c
+    // Matched points hold whatever else changed.
+    const fitted = c && geo ? refitTies(points, geo, c) : c
+    const next = isEmptyCorrection(fitted) ? null : fitted
     setCorrection(next)
     onCorrection(next)
   }
-  const [direction, setDirection] = useState(defaultDirection || "down")
+  const [direction, setDirection] = useState(defaultDirection)
   useEffect(() => {
     if (defaultDirection) setDirection(defaultDirection)
   }, [defaultDirection])
@@ -383,23 +523,59 @@ export function DroneMarkingPanel({
     })
   }
   const snap = () => {
+    if (geo) change(snapTrack(points, geo, plots, correction))
+  }
+
+  // Matching points along the beds: first the frame, then its spot on the map.
+  const [matching, setMatching] = useState(false)
+  const [placing, setPlacing] = useState(false)
+  const ortho = useOrthoTiles(chosen?.directory, open && matching)
+  const ties = correction?.ties
+  const report = useMemo(
+    () => (geo && correction?.ties ? tieReport(points, geo, correction) : null),
+    [geo, points, correction],
+  )
+  /** Where each frame is drawn: on the corrected track. */
+  const frameAt = useMemo(() => {
+    const m = new Map<string, LatLon>()
+    geo?.located.forEach((i, k) => {
+      m.set(points[i].image, movedLL[k])
+    })
+    return m
+  }, [geo, points, movedLL])
+  const tieMarks = useMemo(
+    () =>
+      (ties ?? []).map((t) => ({
+        map: { lat: t.lat, lon: t.lon },
+        track: frameAt.get(t.image) ?? null,
+      })),
+    [ties, frameAt],
+  )
+  const setTies = (next: FrameTie[]) =>
+    change({ ...(correction ?? {}), ties: next })
+  const mapClick = (p: LatLon) => {
     if (!geo) return
-    // Keep any along-travel offset the person set; the rest is estimated.
-    const est = estimateOffsets(geo.xy, geo.passes, plots)
-    const base = est?.correction ?? {}
-    const fwd = correction?.rover_m?.[0] ?? 0
-    const along = correction?.shift_m ?? [0, 0]
-    // A whole-track shift along the beds (the person's) is kept as well.
-    const u = fieldDirection(geo.passes)
-    const alongM = along[0] * u[0] + along[1] * u[1]
-    const withKept: TrackCorrection = {
-      shift_m: [
-        (base.shift_m?.[0] ?? 0) + u[0] * alongM,
-        (base.shift_m?.[1] ?? 0) + u[1] * alongM,
-      ],
-      rover_m: [fwd, base.rover_m?.[1] ?? 0],
+    if (placing) {
+      if (!frame.image || !frameAt.has(frame.image)) return
+      setTies([
+        ...(ties ?? []).filter((t) => t.image !== frame.image),
+        { image: frame.image, ...p },
+      ])
+      setPlacing(false)
+      return
     }
-    change(snapToBeds(geo.xy, geo.passes, plots, withKept))
+    const near = nearestFrame(points, geo, moved, p)
+    if (near) {
+      onFrame(near)
+      setPlacing(true)
+    }
+  }
+  const stepFrame = (d: number) => {
+    // Only frames with a GPS position can be matched.
+    const at = geo?.located ?? []
+    const k = at.findIndex((i) => points[i].image === frame.image)
+    if (k < 0) return
+    onFrame(points[at[Math.min(at.length - 1, Math.max(0, k + d))]].image)
   }
   const bedStep = nowFit?.spacing_m || 1
 
@@ -484,14 +660,23 @@ export function DroneMarkingPanel({
               </SelectContent>
             </Select>
             <span className="ml-2">Stitch direction</span>
-            <Select value={direction} onValueChange={setDirection}>
+            <Select
+              value={direction || "__none__"}
+              onValueChange={(v) => setDirection(v === "__none__" ? "" : v)}
+            >
               <SelectTrigger
-                className="h-7 w-24 text-xs"
+                className={`h-7 text-xs ${direction ? "w-24" : "w-44 text-amber-600"}`}
                 data-testid="dm-direction"
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem
+                  value="__none__"
+                  className="text-muted-foreground text-xs"
+                >
+                  — Select direction —
+                </SelectItem>
                 {["down", "up", "left", "right"].map((d) => (
                   <SelectItem key={d} value={d} className="text-xs capitalize">
                     {d}
@@ -600,9 +785,9 @@ export function DroneMarkingPanel({
             )}
             <span
               className="text-muted-foreground ml-1"
-              title="The GPS antenna ahead of (+) or behind (−) the camera: moves each pass along its own direction of travel, so plot starts and ends line up on passes driven both ways"
+              title="The camera ahead of (+) or behind (−) the GPS antenna: moves each pass along its own direction of travel, so plot starts and ends line up on passes driven both ways"
             >
-              Antenna ahead {(correction?.rover_m?.[0] ?? 0).toFixed(2)} m
+              Camera ahead {(correction?.rover_m?.[0] ?? 0).toFixed(2)} m
             </span>
             <Button
               size="sm"
@@ -622,6 +807,20 @@ export function DroneMarkingPanel({
             </Button>
             <Button
               size="sm"
+              variant={matching ? "default" : "outline"}
+              className="h-7"
+              onClick={() => {
+                setMatching((v) => !v)
+                setPlacing(false)
+              }}
+              disabled={!plots.length}
+              data-testid="dm-match"
+              title="Correct the track along the beds, where the drone map can be too short or too long: match spots you can see in both"
+            >
+              <MapPin className="h-3.5 w-3.5" /> Match points
+            </Button>
+            <Button
+              size="sm"
               variant="ghost"
               className="h-7"
               onClick={() => change(null)}
@@ -632,19 +831,146 @@ export function DroneMarkingPanel({
             </Button>
           </div>
 
+          {(matching || Boolean(ties?.length)) && (
+            <div className="space-y-1" data-testid="dm-ties">
+              {matching && (
+                <p>
+                  {placing
+                    ? "2. Step until the thing you recognise is on the red cross, then click that same spot on the drone map."
+                    : "1. Click the track where something shows in both, like a plot flag or a plot end. Start at one end of the beds: alleys look alike, and matching the wrong one puts everything a plot off."}
+                  {ortho.missing &&
+                    " This flight has no orthomosaic here, so go by the plot outlines."}
+                </p>
+              )}
+              {report && (
+                <p className="text-muted-foreground">
+                  {report.places === 1
+                    ? "One place moves the whole track along the beds. Add one a plot or two along next, then work to the other end: on a map that is short, a far alley can be mistaken for its neighbour."
+                    : `${report.places} places correct a ${report.shape}.${report.places === 2 ? " Add a third to check them." : ""}`}
+                  {report.places > 1 &&
+                    report.span_m < 0.6 * report.track_m &&
+                    ` They cover ${report.span_m.toFixed(0)} of ${report.track_m.toFixed(0)} m along the beds; past them the correction is a guess.`}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-1">
+                {(ties ?? []).map((t, i) => {
+                  const off = report?.off[i] ?? null
+                  const checked = off !== null && (report?.places ?? 0) > 2
+                  return (
+                    <span
+                      key={t.image}
+                      className={`flex items-center gap-1 rounded border px-1.5 py-0.5 ${checked && Math.abs(off) > 0.5 ? "border-amber-400 text-amber-700" : ""}`}
+                      data-testid="dm-tie"
+                    >
+                      <button
+                        type="button"
+                        title={
+                          frameAt.has(t.image)
+                            ? `Show ${t.image}`
+                            : "Matched on another drive"
+                        }
+                        onClick={() => onFrame(t.image)}
+                      >
+                        {i + 1}
+                        {off === null && ": not on this track"}
+                        {checked && `: ${Math.abs(off).toFixed(2)} m off`}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove point ${i + 1}`}
+                        onClick={() =>
+                          setTies((ties ?? []).filter((_, k) => k !== i))
+                        }
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           <DroneTrackMap
             points={points}
             raw={rawLL}
             moved={movedLL}
             plots={keyed}
             crossed={crossed}
-          />
+            orthoUrl={matching ? ortho.url : null}
+            ties={tieMarks}
+            at={
+              placing && frame.image ? (frameAt.get(frame.image) ?? null) : null
+            }
+            onClick={matching ? mapClick : null}
+          >
+            {placing && (
+              <div
+                className="bg-background/90 absolute top-2 right-2 z-[500] w-72 space-y-1 rounded border p-1"
+                data-testid="dm-frame"
+              >
+                <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded bg-black">
+                  {frame.url ? (
+                    <img
+                      src={frame.url}
+                      alt={frame.image ?? ""}
+                      className="h-full w-full object-contain"
+                    />
+                  ) : (
+                    <Loader2 className="h-4 w-4 animate-spin text-white/60" />
+                  )}
+                  <div className="absolute top-0 bottom-0 left-1/2 border-red-500/70 border-l" />
+                  <div className="absolute top-1/2 right-0 left-0 border-red-500/70 border-t" />
+                </div>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      [-10, "−10", "10 frames back"],
+                      [-1, "−1", "Frame before"],
+                      [1, "+1", "Frame after"],
+                      [10, "+10", "10 frames on"],
+                    ] as const
+                  ).map(([d, text, label]) => (
+                    <Button
+                      key={d}
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2"
+                      aria-label={label}
+                      onClick={() => stepFrame(d)}
+                    >
+                      {text}
+                    </Button>
+                  ))}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="ml-auto h-6 px-2"
+                    onClick={() => setPlacing(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+          </DroneTrackMap>
 
           <div className="flex flex-wrap items-center gap-3">
             <p className="text-muted-foreground min-w-0 flex-1">
               {marked
                 ? `${marked.selections.length} plots on this track (of ${marked.near} drone plots near it)${marked.repeated.length ? `; ${marked.repeated.length} crossed on two passes, the longer kept` : ""}. Each plot is the frames inside its drone boundary. They replace the markings in the editor to review; nothing is saved until you save.`
                 : "Loading the drone plots…"}
+              {marked && !direction && (
+                <span
+                  className="mt-1 flex items-start gap-1.5 text-amber-600"
+                  data-testid="dm-no-direction"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  No stitch direction picked. These plots would be stitched
+                  top-to-bottom ("Down"), which may not match how the rover
+                  moved.
+                </span>
+              )}
             </p>
             <Button
               size="sm"
@@ -669,6 +995,26 @@ export function DroneMarkingPanel({
       )}
     </div>
   )
+}
+
+/** The frame drawn nearest a spot on the map. */
+export function nearestFrame(
+  points: TrackPoint[],
+  geo: NonNullable<ReturnType<typeof trackGeometry>>,
+  moved: XY[],
+  p: LatLon,
+): string | null {
+  const [x, y] = geo.frame.toM(p.lon, p.lat)
+  let best = -1
+  let d = Number.POSITIVE_INFINITY
+  moved.forEach((q, k) => {
+    const e = Math.hypot(q[0] - x, q[1] - y)
+    if (e < d) {
+      d = e
+      best = k
+    }
+  })
+  return best < 0 ? null : points[geo.located[best]].image
 }
 
 function fieldN(passes: Parameters<typeof fieldDirection>[0]): XY {
