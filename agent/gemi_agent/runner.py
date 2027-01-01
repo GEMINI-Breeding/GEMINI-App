@@ -744,6 +744,15 @@ class Run:
                 try:
                     msg = chat(cfg, self._window(), native_tools(self.names) if native else None)
                 except RuntimeError as e:
+                    if self.cfg.get("vision") and re.search(r"image[s]? (are|is) not supported|does not support image|text only", str(e), re.I):
+                        # A text-only model: stop sending pictures, for this call and the rest of the run.
+                        self.cfg["vision"] = False
+                        for m in self.messages:
+                            if m.pop("_images", None):
+                                m["content"] = str(m.get("content") or "") + "\n(pictures were produced, but this model cannot see images)"
+                        self.event("status", text="this model reads text only; pictures are described instead of sent")
+                        self.steps -= 1
+                        continue
                     if not re.search(r"context (size|length|window)|exceed_context|too many tokens|maximum context", str(e), re.I) \
                             or self._shrink < 0.2:
                         raise
@@ -771,6 +780,17 @@ class Run:
                     parsed = parse_text_call(text)
                     if parsed:
                         call = (parsed[0], parsed[1], None)
+                    elif msg.get("tool_calls"):
+                        # Text mode, but the model server parsed the call out of the reply itself (Fermion's
+                        # runtime does this whether or not tools were sent): take it, and keep it in the text.
+                        fn = msg["tool_calls"][0].get("function") or {}
+                        try:
+                            args = json.loads(fn.get("arguments") or "{}")
+                        except json.JSONDecodeError:
+                            args = {}
+                        if fn.get("name"):
+                            call = (fn["name"], args if isinstance(args, dict) else {}, None)
+                            text = (text + "\n" if text else "") + json.dumps({"tool": fn["name"], "args": call[1]})
                     self.messages.append({"role": "assistant", "content": text})
                 if call is None and not self._nudged and _ANNOUNCES.search(text[-400:]):
                     # Said what it will do next and stopped. Once per turn of the person: ask for the call.
