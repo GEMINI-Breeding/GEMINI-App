@@ -475,221 +475,231 @@ export function AnalyzeMap() {
     <div className="flex flex-col gap-4" data-testid="analyze-map">
       <ProcessScopeSelectors allowAllPopulations onlyWithData />
 
-      <div className="flex flex-wrap items-end gap-4">
-        <div className="space-y-1">
-          <Label
-            htmlFor="analyze-map-date"
-            className="text-xs text-muted-foreground"
-          >
-            Date
-          </Label>
-          <Select
-            value={date || "__none__"}
-            onValueChange={(v) =>
-              setFields((f) => ({ ...f, date: v === "__none__" ? "" : v }))
-            }
-            disabled={dates.length === 0}
-          >
-            <SelectTrigger
-              id="analyze-map-date"
-              data-testid="analyze-map-date"
-              className="w-56"
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+        <div
+          className="flex flex-wrap items-end gap-4 lg:sticky lg:top-2 lg:w-72 lg:shrink-0 lg:flex-col lg:flex-nowrap lg:items-stretch lg:rounded-lg lg:border lg:p-3 lg:[&_[data-slot=select-trigger]]:w-full lg:[&_[data-slot=select-trigger]]:min-w-0"
+          data-testid="analyze-map-rail"
+        >
+          <div className="space-y-1">
+            <Label
+              htmlFor="analyze-map-date"
+              className="text-xs text-muted-foreground"
             >
-              <SelectValue
-                placeholder={catalog.isLoading ? "Loading dates…" : "No dates"}
-              />
-            </SelectTrigger>
-            <SelectContent>
-              {dates.map((d) => (
-                <SelectItem key={d.date} value={d.date}>
-                  {d.date}
-                  <span className="text-muted-foreground ml-2 text-xs">
-                    {d.traits && d.ortho
-                      ? "traits · image"
-                      : d.traits
-                        ? "traits"
-                        : "image only"}
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="space-y-1">
-          <Label
-            htmlFor="analyze-map-trait"
-            className="text-xs text-muted-foreground"
-          >
-            Trait (heatmap)
-          </Label>
-          <Select
-            value={fields.traitId}
-            onValueChange={(v) =>
-              setFields((f) => ({ ...f, traitId: v === "__none__" ? "" : v }))
-            }
-          >
-            <SelectTrigger
-              id="analyze-map-trait"
-              data-testid="analyze-map-trait"
-              className="w-60"
+              Date
+            </Label>
+            <Select
+              value={date || "__none__"}
+              onValueChange={(v) =>
+                setFields((f) => ({ ...f, date: v === "__none__" ? "" : v }))
+              }
+              disabled={dates.length === 0}
             >
-              <SelectValue
-                placeholder={
-                  traitsQuery.isLoading
-                    ? "Loading traits…"
-                    : traits.length
-                      ? "Outline only"
-                      : "No traits on this date"
-                }
-              />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__none__">Outline only</SelectItem>
-              {traits.map((t) => (
-                <SelectItem key={idAsString(t.id)} value={idAsString(t.id)}>
-                  {shortTraitLabel(t.trait_name ?? "", traitLabel)}
-                  {t.trait_units ? ` (${t.trait_units})` : ""}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <TraitModelPicker
-            names={dateTraitList.map((t) => t.trait_name ?? "")}
-          />
-        </div>
+              <SelectTrigger
+                id="analyze-map-date"
+                data-testid="analyze-map-date"
+                className="w-56"
+              >
+                <SelectValue
+                  placeholder={
+                    catalog.isLoading ? "Loading dates…" : "No dates"
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {dates.map((d) => (
+                  <SelectItem key={d.date} value={d.date}>
+                    {d.date}
+                    <span className="text-muted-foreground ml-2 text-xs">
+                      {d.traits && d.ortho
+                        ? "traits · image"
+                        : d.traits
+                          ? "traits"
+                          : "image only"}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
 
-        <div className="space-y-1">
-          <Label
-            htmlFor="analyze-map-underlay"
-            className="text-xs text-muted-foreground"
-          >
-            Ortho underlay
-          </Label>
-          <Select
-            value={showOrtho && dayOrthos.length ? "date" : "__none__"}
-            onValueChange={(v) => setShowOrtho(v === "date")}
-            disabled={dayOrthos.length === 0}
-          >
-            <SelectTrigger
-              id="analyze-map-underlay"
-              data-testid="analyze-map-underlay"
-              className="w-72"
+          <div className="space-y-1">
+            <Label
+              htmlFor="analyze-map-trait"
+              className="text-xs text-muted-foreground"
             >
-              <SelectValue
-                placeholder={
-                  listing.isLoading ? "Loading orthos…" : "None for this date"
-                }
-              />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__none__">None</SelectItem>
-              {dayOrthos.length > 0 && (
-                <SelectItem value="date">
-                  {date}
-                  {dayOrthos.length > 1
-                    ? ` (${dayOrthos.length} orthomosaics)`
-                    : ""}
-                </SelectItem>
-              )}
-            </SelectContent>
-          </Select>
-        </div>
+              Trait (heatmap)
+            </Label>
+            <Select
+              value={fields.traitId}
+              onValueChange={(v) =>
+                setFields((f) => ({ ...f, traitId: v === "__none__" ? "" : v }))
+              }
+            >
+              <SelectTrigger
+                id="analyze-map-trait"
+                data-testid="analyze-map-trait"
+                className="w-60"
+              >
+                <SelectValue
+                  placeholder={
+                    traitsQuery.isLoading
+                      ? "Loading traits…"
+                      : traits.length
+                        ? "Outline only"
+                        : "No traits on this date"
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">Outline only</SelectItem>
+                {traits.map((t) => (
+                  <SelectItem key={idAsString(t.id)} value={idAsString(t.id)}>
+                    {shortTraitLabel(t.trait_name ?? "", traitLabel)}
+                    {t.trait_units ? ` (${t.trait_units})` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <TraitModelPicker
+              names={dateTraitList.map((t) => t.trait_name ?? "")}
+            />
+          </div>
 
-        <OpacitySlider
-          id="analyze-map-fill-opacity"
-          label="Plot fill"
-          value={fillOpacity}
-          onChange={setFillOpacity}
-        />
-        {tileUrls.length > 0 && (
+          <div className="space-y-1">
+            <Label
+              htmlFor="analyze-map-underlay"
+              className="text-xs text-muted-foreground"
+            >
+              Ortho underlay
+            </Label>
+            <Select
+              value={showOrtho && dayOrthos.length ? "date" : "__none__"}
+              onValueChange={(v) => setShowOrtho(v === "date")}
+              disabled={dayOrthos.length === 0}
+            >
+              <SelectTrigger
+                id="analyze-map-underlay"
+                data-testid="analyze-map-underlay"
+                className="w-72"
+              >
+                <SelectValue
+                  placeholder={
+                    listing.isLoading ? "Loading orthos…" : "None for this date"
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">None</SelectItem>
+                {dayOrthos.length > 0 && (
+                  <SelectItem value="date">
+                    {date}
+                    {dayOrthos.length > 1
+                      ? ` (${dayOrthos.length} orthomosaics)`
+                      : ""}
+                  </SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+
           <OpacitySlider
-            id="analyze-map-ortho-opacity"
-            label="Ortho"
-            value={orthoOpacity}
-            onChange={setOrthoOpacity}
+            id="analyze-map-fill-opacity"
+            label="Plot fill"
+            value={fillOpacity}
+            onChange={setFillOpacity}
           />
-        )}
+          {tileUrls.length > 0 && (
+            <OpacitySlider
+              id="analyze-map-ortho-opacity"
+              label="Ortho"
+              value={orthoOpacity}
+              onChange={setOrthoOpacity}
+            />
+          )}
+        </div>
+        <div className="min-w-0 flex-1 space-y-2">
+          {!hasScopeIds && (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="analyze-map-needs-scope"
+            >
+              Pick an experiment, season, and site to load saved plot
+              boundaries.
+            </p>
+          )}
+
+          {hasScopeIds && (polygonsQuery.isLoading || boundariesLoading) && (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="analyze-map-loading"
+            >
+              Loading plot boundaries…
+            </p>
+          )}
+
+          {hasScopeIds &&
+            !polygonsQuery.isLoading &&
+            !boundariesLoading &&
+            !hasPolygons && (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="analyze-map-no-polygons"
+              >
+                No plot boundaries saved for this scope yet: make them in
+                Process → run → Plot boundaries.
+              </p>
+            )}
+
+          {overlap && (
+            <p
+              className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800"
+              data-testid="analyze-map-no-trait-overlap"
+            >
+              {traitLabel(selectedTrait?.trait_name)} has {overlap.recordCount}{" "}
+              record
+              {overlap.recordCount === 1 ? "" : "s"} in this scope, but none
+              match the plot numbering of these boundaries
+              {overlap.recordRange
+                ? ` (records use plots ${overlap.recordRange.min}–${overlap.recordRange.max}`
+                : ""}
+              {overlap.recordRange && overlap.boundaryRange
+                ? `; boundaries use ${overlap.boundaryRange.min}–${overlap.boundaryRange.max})`
+                : overlap.recordRange
+                  ? ")"
+                  : ""}
+              .{" "}
+              {overlap.populationScoped
+                ? "Set a plot-number offset / fill pattern in the Plot Boundary tool, or upload the matching field-design CSV, so the boundary plot numbers match the records."
+                : "Select the matching Population above to join by plot number, or set a plot-number offset in the Plot Boundary tool."}
+            </p>
+          )}
+
+          {hasPolygons && joinedFc && (
+            <TraitMap
+              data={joinedFc}
+              traitColumn={
+                selectedTrait && traitValues && traitValues.size > 0
+                  ? selectedTrait.trait_name
+                  : undefined
+              }
+              traitTitle={
+                selectedTrait
+                  ? `${traitLabel(selectedTrait.trait_name)}${
+                      selectedTrait.trait_units
+                        ? ` (${selectedTrait.trait_units})`
+                        : ""
+                    }`
+                  : undefined
+              }
+              onPlotClick={(plot, props) => setClickedPlot({ plot, props })}
+              orthoTileUrl={tileUrls}
+              orthoOpacity={orthoOpacity}
+              fillOpacity={fillOpacity}
+              height="max(480px, calc(100vh - 210px))"
+            />
+          )}
+        </div>
       </div>
-
-      {!hasScopeIds && (
-        <p
-          className="text-sm text-muted-foreground"
-          data-testid="analyze-map-needs-scope"
-        >
-          Pick an experiment, season, and site to load saved plot boundaries.
-        </p>
-      )}
-
-      {hasScopeIds && (polygonsQuery.isLoading || boundariesLoading) && (
-        <p
-          className="text-sm text-muted-foreground"
-          data-testid="analyze-map-loading"
-        >
-          Loading plot boundaries…
-        </p>
-      )}
-
-      {hasScopeIds &&
-        !polygonsQuery.isLoading &&
-        !boundariesLoading &&
-        !hasPolygons && (
-          <p
-            className="text-sm text-muted-foreground"
-            data-testid="analyze-map-no-polygons"
-          >
-            No plot boundaries saved for this scope yet: make them in Process →
-            run → Plot boundaries.
-          </p>
-        )}
-
-      {overlap && (
-        <p
-          className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800"
-          data-testid="analyze-map-no-trait-overlap"
-        >
-          {traitLabel(selectedTrait?.trait_name)} has {overlap.recordCount}{" "}
-          record
-          {overlap.recordCount === 1 ? "" : "s"} in this scope, but none match
-          the plot numbering of these boundaries
-          {overlap.recordRange
-            ? ` (records use plots ${overlap.recordRange.min}–${overlap.recordRange.max}`
-            : ""}
-          {overlap.recordRange && overlap.boundaryRange
-            ? `; boundaries use ${overlap.boundaryRange.min}–${overlap.boundaryRange.max})`
-            : overlap.recordRange
-              ? ")"
-              : ""}
-          .{" "}
-          {overlap.populationScoped
-            ? "Set a plot-number offset / fill pattern in the Plot Boundary tool, or upload the matching field-design CSV, so the boundary plot numbers match the records."
-            : "Select the matching Population above to join by plot number, or set a plot-number offset in the Plot Boundary tool."}
-        </p>
-      )}
-
-      {hasPolygons && joinedFc && (
-        <TraitMap
-          data={joinedFc}
-          traitColumn={
-            selectedTrait && traitValues && traitValues.size > 0
-              ? selectedTrait.trait_name
-              : undefined
-          }
-          traitTitle={
-            selectedTrait
-              ? `${traitLabel(selectedTrait.trait_name)}${
-                  selectedTrait.trait_units
-                    ? ` (${selectedTrait.trait_units})`
-                    : ""
-                }`
-              : undefined
-          }
-          onPlotClick={(plot, props) => setClickedPlot({ plot, props })}
-          orthoTileUrl={tileUrls}
-          orthoOpacity={orthoOpacity}
-          fillOpacity={fillOpacity}
-        />
-      )}
 
       <PlotImageDialog
         open={clickedPlot !== null}

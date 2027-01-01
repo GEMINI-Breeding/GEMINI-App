@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { Database, Dna, FlaskConical, Radio, Ruler, Users } from "lucide-react"
+import { Link } from "@tanstack/react-router"
 
 import {
   DatasetsService,
@@ -9,7 +9,6 @@ import {
   SensorsService,
   TraitsService,
 } from "@/client"
-import { StatCard } from "./StatCard"
 
 const STAT_LIMIT = 500
 
@@ -68,51 +67,58 @@ export function StatsDashboard() {
       }),
   })
 
+  // One muted line of counts (it used to be six cards above every View tab).
+  const items: [string, ReturnType<typeof formatCount>, boolean, string?][] = [
+    [
+      "experiments",
+      formatCount(experiments.data ?? undefined),
+      experiments.isLoading,
+    ],
+    ["datasets", formatCount(datasets.data ?? undefined), datasets.isLoading],
+    [
+      "traits",
+      formatCount(traits.data ?? undefined),
+      traits.isLoading,
+      "/admin/traits",
+    ],
+    [
+      "sensors",
+      formatCount(sensors.data ?? undefined),
+      sensors.isLoading,
+      "/admin/sensors",
+    ],
+    [
+      "populations",
+      formatCount(populations.data ?? undefined),
+      populations.isLoading,
+      "/admin/populations",
+    ],
+    [
+      "genotyping studies",
+      formatCount(studies.data ?? undefined),
+      studies.isLoading,
+      "/genotyping",
+    ],
+  ]
   return (
-    <div
-      className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+    <p
+      className="text-muted-foreground flex flex-wrap gap-x-1 text-xs"
       data-testid="stats-dashboard"
     >
-      <StatCard
-        title="Experiments"
-        value={formatCount(experiments.data ?? undefined)}
-        icon={FlaskConical}
-        loading={experiments.isLoading}
-      />
-      <StatCard
-        title="Datasets"
-        value={formatCount(datasets.data ?? undefined)}
-        icon={Database}
-        loading={datasets.isLoading}
-      />
-      <StatCard
-        title="Traits"
-        value={formatCount(traits.data ?? undefined)}
-        icon={Ruler}
-        loading={traits.isLoading}
-        href="/admin/traits"
-      />
-      <StatCard
-        title="Sensors"
-        value={formatCount(sensors.data ?? undefined)}
-        icon={Radio}
-        loading={sensors.isLoading}
-        href="/admin/sensors"
-      />
-      <StatCard
-        title="Populations"
-        value={formatCount(populations.data ?? undefined)}
-        icon={Users}
-        loading={populations.isLoading}
-        href="/admin/populations"
-      />
-      <StatCard
-        title="Genotyping Studies"
-        value={formatCount(studies.data ?? undefined)}
-        icon={Dna}
-        loading={studies.isLoading}
-        href="/genotyping"
-      />
-    </div>
+      {items.map(([label, n, loading, href], i) => (
+        <span key={label}>
+          {i > 0 && "· "}
+          {href ? (
+            <Link to={href} className="hover:text-foreground hover:underline">
+              {loading ? "…" : n} {label}
+            </Link>
+          ) : (
+            <>
+              {loading ? "…" : n} {label}
+            </>
+          )}
+        </span>
+      ))}
+    </p>
   )
 }

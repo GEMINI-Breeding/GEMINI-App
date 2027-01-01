@@ -43,10 +43,13 @@ export function TraitModelPicker({
         Model per trait:
       </span>
       {[...groups].map(([base, ns]) => (
-        <label key={base} className="flex items-center gap-1">
-          <span className="capitalize">{base}</span>
+        <label
+          key={base}
+          className="flex min-w-0 max-w-full items-center gap-1"
+        >
+          <span className="shrink-0 capitalize">{base}</span>
           <select
-            className="bg-background rounded border px-1 py-0.5"
+            className="bg-background min-w-0 max-w-full flex-1 truncate rounded border px-1 py-0.5"
             value={chosen.get(base)}
             onChange={(e) => setTraitSource(base, e.target.value)}
             data-testid={`trait-model-${base}`}

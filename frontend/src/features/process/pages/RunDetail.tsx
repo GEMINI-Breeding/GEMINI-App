@@ -2935,8 +2935,11 @@ export function RunDetail() {
 
   return (
     <div className="bg-background">
-      <div className="mx-auto max-w-6xl px-6 pt-3 pb-3">
-        <div className="mb-3 flex items-center gap-3">
+      <div className="mx-auto max-w-[1800px] px-6 pt-2 pb-3">
+        <div
+          className="bg-background sticky top-0 z-20 -mx-6 mb-2 flex items-center gap-3 border-b px-6 py-1.5"
+          data-testid="run-header"
+        >
           <Button
             variant="ghost"
             size="icon"
@@ -2947,17 +2950,16 @@ export function RunDetail() {
           >
             <ArrowLeft className="h-5 w-5" />
           </Button>
-          <div className="flex-1">
-            <h1 className="flex items-center gap-2 text-xl font-semibold">
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+            <h1 className="flex items-center gap-2 text-lg font-semibold">
               {run.name ?? `Run ${run.id.slice(0, 8)}`}
               <AgentRunMark run={run} className="h-5 w-5" />
             </h1>
-            <p className="text-muted-foreground text-xs">
-              {run.uploadScope?.location
-                ? `${run.uploadScope.location} · ${run.uploadScope.population ?? ""} · `
-                : ""}
-              {pipeline?.name ?? "Pipeline"} · added{" "}
-              {new Date(run.createdAt).toLocaleString()}
+            <p
+              className="text-muted-foreground truncate text-xs"
+              title={`Added ${new Date(run.createdAt).toLocaleString()}`}
+            >
+              {pipeline?.name ?? "Pipeline"}
             </p>
           </div>
           <Button

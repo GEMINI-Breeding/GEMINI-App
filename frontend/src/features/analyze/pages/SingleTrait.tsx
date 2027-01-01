@@ -119,6 +119,8 @@ export function SingleTrait({
   const [showAll, setShowAll] = useState(false)
   const [q, setQ] = useState("")
   const [traitId, setTraitId] = useState("")
+  // The list folds into one button once a trait is picked.
+  const [listOpen, setListOpen] = useState(false)
 
   // Opened from a link: that trait.
   useEffect(() => {
@@ -171,97 +173,123 @@ export function SingleTrait({
     ctx.populationName,
   ].join("|")
 
+  const folded = Boolean(selected) && !listOpen && !q.trim()
+
   return (
     <div className="flex flex-col gap-4" data-testid="single-trait">
       <ProcessScopeSelectors allowAllPopulations onlyWithData />
 
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1">
-            <label
-              htmlFor="analyze-trait-find"
-              className="text-muted-foreground block text-xs"
-            >
-              Trait
+      {folded && selected ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="hover:bg-muted inline-flex h-8 items-center gap-2 rounded-md border px-3 text-sm font-medium"
+            onClick={() => setListOpen(true)}
+            data-testid="analyze-trait-picker"
+          >
+            {shortTraitLabel(selected.trait_name ?? "", traitLabel)}
+            {selected.trait_units ? ` (${selected.trait_units})` : ""}
+            <span className="text-muted-foreground font-normal">
+              · {inScope.get(selected.trait_name as string)?.size ?? 0} dates
+            </span>
+            <span className="text-muted-foreground">▾</span>
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="space-y-1">
+              <label
+                htmlFor="analyze-trait-find"
+                className="text-muted-foreground block text-xs"
+              >
+                Trait
+              </label>
+              <Input
+                id="analyze-trait-find"
+                className="h-8 w-64 text-sm"
+                placeholder="Search traits…"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                data-testid="analyze-trait-search"
+              />
+            </div>
+            <label className="flex h-8 items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                className="accent-primary size-3.5"
+                checked={showAll}
+                onChange={(e) => setShowAll(e.target.checked)}
+              />
+              Also traits not measured here ({traits.length} in all)
             </label>
-            <Input
-              id="analyze-trait-find"
-              className="h-8 w-64 text-sm"
-              placeholder="Search traits…"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              data-testid="analyze-trait-search"
-            />
           </div>
-          <label className="flex h-8 items-center gap-1.5 text-xs">
-            <input
-              type="checkbox"
-              className="accent-primary size-3.5"
-              checked={showAll}
-              onChange={(e) => setShowAll(e.target.checked)}
+          <div
+            className="max-h-72 overflow-auto"
+            data-testid="analyze-trait-list"
+          >
+            <TraitGroups
+              names={listed.map((t) => t.trait_name as string)}
+              modelNames={
+                ctx.seasonName && ctx.siteName
+                  ? traits
+                      .map((t) => t.trait_name ?? "")
+                      .filter((n) => showAll || inScope.has(n))
+                  : undefined
+              }
+              dates={inScope}
+              forceOpen={q.trim().length > 0}
+              render={(name) => {
+                const t = byName.get(name)
+                if (!t) return null
+                const id = idAsString(t.id)
+                const n = inScope.get(t.trait_name as string)?.size ?? 0
+                const on = id === traitId
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setTraitId(id)
+                      setListOpen(false)
+                      setQ("")
+                    }}
+                    className={`rounded-full border px-3 py-1 text-xs ${
+                      on
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : n
+                          ? "hover:bg-muted"
+                          : "text-muted-foreground hover:bg-muted border-dashed"
+                    }`}
+                    title={t.trait_name ?? ""}
+                    data-testid={`analyze-trait-${t.trait_name}`}
+                  >
+                    {shortTraitLabel(t.trait_name ?? "", traitLabel)}
+                    {t.trait_units ? ` (${t.trait_units})` : ""}
+                    <FieldCheckDot name={t.trait_name ?? ""} />
+                    <span
+                      className={on ? "opacity-80" : "text-muted-foreground"}
+                    >
+                      {" "}
+                      · {n ? `${n} date${n === 1 ? "" : "s"}` : "not here"}
+                    </span>
+                  </button>
+                )
+              }}
+              testId="analyze-single-traits"
             />
-            Also traits not measured here ({traits.length} in all)
-          </label>
+            {listed.length === 0 && (
+              <p className="text-muted-foreground text-sm">
+                {traitsLoading || catalog.isLoading
+                  ? "Loading traits…"
+                  : q
+                    ? "No trait matches."
+                    : "No traits measured in this scope yet. Tick “Also traits not measured here” to see every trait."}
+              </p>
+            )}
+          </div>
         </div>
-        <div
-          className="max-h-72 overflow-auto"
-          data-testid="analyze-trait-list"
-        >
-          <TraitGroups
-            names={listed.map((t) => t.trait_name as string)}
-            modelNames={
-              ctx.seasonName && ctx.siteName
-                ? traits
-                    .map((t) => t.trait_name ?? "")
-                    .filter((n) => showAll || inScope.has(n))
-                : undefined
-            }
-            dates={inScope}
-            forceOpen={q.trim().length > 0}
-            render={(name) => {
-              const t = byName.get(name)
-              if (!t) return null
-              const id = idAsString(t.id)
-              const n = inScope.get(t.trait_name as string)?.size ?? 0
-              const on = id === traitId
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTraitId(id)}
-                  className={`rounded-full border px-3 py-1 text-xs ${
-                    on
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : n
-                        ? "hover:bg-muted"
-                        : "text-muted-foreground hover:bg-muted border-dashed"
-                  }`}
-                  title={t.trait_name ?? ""}
-                  data-testid={`analyze-trait-${t.trait_name}`}
-                >
-                  {shortTraitLabel(t.trait_name ?? "", traitLabel)}
-                  {t.trait_units ? ` (${t.trait_units})` : ""}
-                  <FieldCheckDot name={t.trait_name ?? ""} />
-                  <span className={on ? "opacity-80" : "text-muted-foreground"}>
-                    {" "}
-                    · {n ? `${n} date${n === 1 ? "" : "s"}` : "not here"}
-                  </span>
-                </button>
-              )
-            }}
-            testId="analyze-single-traits"
-          />
-          {listed.length === 0 && (
-            <p className="text-muted-foreground text-sm">
-              {traitsLoading || catalog.isLoading
-                ? "Loading traits…"
-                : q
-                  ? "No trait matches."
-                  : "No traits measured in this scope yet. Tick “Also traits not measured here” to see every trait."}
-            </p>
-          )}
-        </div>
-      </div>
+      )}
 
       {!selected ? (
         <p

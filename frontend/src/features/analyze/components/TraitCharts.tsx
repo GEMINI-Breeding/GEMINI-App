@@ -306,6 +306,12 @@ export function TraitCharts({
     initialChart ?? null,
   )
   const [groupBy, setGroupBy] = useState<GroupBy>("none")
+  // The page's scope already sets these: fold the repeated pickers behind
+  // one button unless the chart is grouped across them.
+  const scopeFromPage = Boolean(
+    initialFilters?.experiment || initialFilters?.season,
+  )
+  const [showScope, setShowScope] = useState(false)
   const one = (v?: string) => new Set(v ? [v] : [])
   const [filterExperiment, setFilterExperiment] = useState<Set<string>>(() =>
     one(initialFilters?.experiment),
@@ -547,30 +553,51 @@ export function TraitCharts({
 
         <div className="h-6 w-px bg-border mx-1" />
 
-        <MultiSelectFilter
-          label="Experiment"
-          options={experiments}
-          selected={filterExperiment}
-          onChange={setFilterExperiment}
-          width="w-44"
-          testId="filter-experiment"
-        />
-        <MultiSelectFilter
-          label="Season"
-          options={seasons}
-          selected={filterSeason}
-          onChange={setFilterSeason}
-          width="w-40"
-          testId="filter-season"
-        />
-        <MultiSelectFilter
-          label="Site"
-          options={sites}
-          selected={filterSite}
-          onChange={setFilterSite}
-          width="w-40"
-          testId="filter-site"
-        />
+        {scopeFromPage && !showScope && groupBy === "none" && (
+          <button
+            type="button"
+            className="text-muted-foreground hover:bg-muted h-8 self-end rounded-md border px-3 text-xs"
+            onClick={() => setShowScope(true)}
+            title="Compare across experiments, seasons, sites or populations"
+            data-testid="trait-charts-more-filters"
+          >
+            {[
+              [...filterExperiment].join(", ") || "all experiments",
+              [...filterSeason].join(", ") || "all seasons",
+              [...filterSite].join(", ") || "all sites",
+              [...filterPopulation].join(", ") || "all populations",
+            ].join(" · ")}{" "}
+            ▾
+          </button>
+        )}
+        {(!scopeFromPage || showScope || groupBy !== "none") && (
+          <>
+            <MultiSelectFilter
+              label="Experiment"
+              options={experiments}
+              selected={filterExperiment}
+              onChange={setFilterExperiment}
+              width="w-44"
+              testId="filter-experiment"
+            />
+            <MultiSelectFilter
+              label="Season"
+              options={seasons}
+              selected={filterSeason}
+              onChange={setFilterSeason}
+              width="w-40"
+              testId="filter-season"
+            />
+            <MultiSelectFilter
+              label="Site"
+              options={sites}
+              selected={filterSite}
+              onChange={setFilterSite}
+              width="w-40"
+              testId="filter-site"
+            />
+          </>
+        )}
         <MultiSelectFilter
           label="Dataset"
           options={datasets}
@@ -579,16 +606,17 @@ export function TraitCharts({
           width="w-40"
           testId="filter-dataset"
         />
-        {populations.length > 0 && (
-          <MultiSelectFilter
-            label="Population"
-            options={populations}
-            selected={filterPopulation}
-            onChange={setFilterPopulation}
-            width="w-44"
-            testId="filter-population"
-          />
-        )}
+        {populations.length > 0 &&
+          (!scopeFromPage || showScope || groupBy !== "none") && (
+            <MultiSelectFilter
+              label="Population"
+              options={populations}
+              selected={filterPopulation}
+              onChange={setFilterPopulation}
+              width="w-44"
+              testId="filter-population"
+            />
+          )}
 
         <Button
           variant="outline"

@@ -547,12 +547,15 @@ export function ComparePlantings() {
   const pointsRun = useMutation({
     mutationFn: (ex: Record<number, string[]>) => request("points", ex),
   })
+  // The setup folds into one line once a comparison is shown.
+  const [setupOpen, setSetupOpen] = useState(true)
   const run = useMutation({
     mutationFn: (o?: {
       mode?: ReadMode
       excluded?: Record<number, string[]>
     }) => request(o?.mode ?? mode, o?.excluded ?? excluded),
     onMutate: () => pointsRun.reset(),
+    onSuccess: () => setSetupOpen(false),
   })
 
   const curves = lib.data?.curves ?? []
@@ -562,216 +565,254 @@ export function ComparePlantings() {
     ...curves.filter((c) => !suggested.includes(c.key)),
   ] as typeof curves
 
+  const folded = Boolean(run.data) && !setupOpen
   return (
     <div className="space-y-4" data-testid="compare-seasons">
-      <p className="text-muted-foreground max-w-3xl text-sm">
-        One trait across plantings (seasons, sites, crops or treatments),
-        genotype by genotype. Each planting can use its own trait (another
-        model's counts, or a calibrated copy) and is put on the same time axis.
-        For many environments at once, use the GGE biplot in Explore.
-      </p>
-
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-muted-foreground">Time axis</span>
-        {(
-          [
-            ["days", "Days after planting"],
-            ["gdd", "Growing degree days"],
-          ] as const
-        ).map(([k, label]) => (
-          <Button
-            key={k}
-            size="sm"
-            variant={axis === k ? "default" : "outline"}
-            className="h-7 text-xs"
-            onClick={() => setAxis(k)}
-            data-testid={`compare-axis-${k}`}
-          >
-            {label}
-          </Button>
-        ))}
-        {axis === "gdd" && (
-          <span className="text-muted-foreground">
-            from each season's weather, above its base temperature (°C)
-          </span>
-        )}
-      </div>
-
-      <table className="text-sm" data-testid="compare-rows">
-        <thead className="text-muted-foreground text-xs">
-          <tr className="text-left">
-            <th />
-            <th className="pb-1 pr-3 font-normal">
-              Planting (season · site · crop)
-            </th>
-            <th className="pb-1 pr-3 font-normal">Trait</th>
-            <th className="pb-1 pr-3 font-normal">Treatment</th>
-            <th className="pb-1 pr-3 font-normal">Planted</th>
-            {axis === "gdd" && (
-              <>
-                <th className="pb-1 pr-3 font-normal">Weather</th>
-                <th className="pb-1 pr-3 font-normal">Base °C</th>
-              </>
-            )}
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {picks.map((p, i) => (
-            <YearRow
-              key={p.id}
-              index={i}
-              pick={p}
-              scopes={scopes}
-              axis={axis}
-              removable={picks.length > 2}
-              onPick={(np) =>
-                setPicks((ps) => ps.map((x) => (x.id === p.id ? np : x)))
-              }
-              onRemove={() => setPicks((ps) => ps.filter((x) => x.id !== p.id))}
-              onState={(s) =>
-                setStates((st) =>
-                  JSON.stringify(st[p.id]) === JSON.stringify(s)
-                    ? st
-                    : { ...st, [p.id]: s },
-                )
-              }
-            />
-          ))}
-        </tbody>
-      </table>
-      {picks.length < 6 && scopes.length > picks.length && (
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7 text-xs"
-          onClick={() => {
-            const n = nextScope(
-              scopes,
-              picks.map((p) => p.scope),
-              firstTrait || null,
-              scopes.find((s) => s.key === picks[0]?.scope)?.population ?? null,
-            )
-            if (!n) return
-            setPicks((ps) => [
-              ...ps,
-              {
-                id: Math.max(0, ...ps.map((x) => x.id)) + 1,
-                scope: n.key,
-                trait: matchingTrait(firstTrait, n.traits) ?? "",
-              },
-            ])
-          }}
-          data-testid="compare-add"
+      {folded ? (
+        <div
+          className="bg-muted/40 flex flex-wrap items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+          data-testid="compare-setup-summary"
         >
-          <Plus className="mr-1 size-3" /> Add a planting
-        </Button>
-      )}
-
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Read the season from</span>
-          <div
-            className="inline-flex overflow-hidden rounded-md border"
-            data-testid="compare-mode"
+          <span className="font-medium">
+            {picks.length} planting{picks.length === 1 ? "" : "s"}
+          </span>
+          <span className="text-muted-foreground">
+            · {axis === "gdd" ? "growing degree days" : "days after planting"} ·{" "}
+            {mode === "points"
+              ? "points"
+              : mode === "smoothed"
+                ? "smoothed points"
+                : "a curve"}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="ml-auto h-6 px-2 text-xs"
+            onClick={() => setSetupOpen(true)}
+            data-testid="compare-setup-edit"
           >
+            Edit
+          </Button>
+        </div>
+      ) : (
+        <>
+          <p className="text-muted-foreground max-w-3xl text-sm">
+            One trait across plantings (seasons, sites, crops or treatments),
+            genotype by genotype. Each planting can use its own trait (another
+            model's counts, or a calibrated copy) and is put on the same time
+            axis. For many environments at once, use the GGE biplot in Explore.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">Time axis</span>
             {(
               [
-                ["points", "Points"],
-                ["smoothed", "Smoothed points"],
-                ["curve", "A curve"],
+                ["days", "Days after planting"],
+                ["gdd", "Growing degree days"],
               ] as const
             ).map(([k, label]) => (
-              <button
+              <Button
                 key={k}
-                type="button"
-                className={`h-7 px-2.5 text-xs ${mode === k ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
-                onClick={() => setMode(k)}
-                data-testid={`compare-mode-${k}`}
+                size="sm"
+                variant={axis === k ? "default" : "outline"}
+                className="h-7 text-xs"
+                onClick={() => setAxis(k)}
+                data-testid={`compare-axis-${k}`}
               >
                 {label}
-              </button>
+              </Button>
             ))}
+            {axis === "gdd" && (
+              <span className="text-muted-foreground">
+                from each season's weather, above its base temperature (°C)
+              </span>
+            )}
           </div>
-          {mode === "smoothed" && (
-            <Select
-              value={smoother === "none" ? "loess" : smoother}
-              onValueChange={(v) => setSmoother(v as Smoother)}
+
+          <table className="text-sm" data-testid="compare-rows">
+            <thead className="text-muted-foreground text-xs">
+              <tr className="text-left">
+                <th />
+                <th className="pb-1 pr-3 font-normal">
+                  Planting (season · site · crop)
+                </th>
+                <th className="pb-1 pr-3 font-normal">Trait</th>
+                <th className="pb-1 pr-3 font-normal">Treatment</th>
+                <th className="pb-1 pr-3 font-normal">Planted</th>
+                {axis === "gdd" && (
+                  <>
+                    <th className="pb-1 pr-3 font-normal">Weather</th>
+                    <th className="pb-1 pr-3 font-normal">Base °C</th>
+                  </>
+                )}
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {picks.map((p, i) => (
+                <YearRow
+                  key={p.id}
+                  index={i}
+                  pick={p}
+                  scopes={scopes}
+                  axis={axis}
+                  removable={picks.length > 2}
+                  onPick={(np) =>
+                    setPicks((ps) => ps.map((x) => (x.id === p.id ? np : x)))
+                  }
+                  onRemove={() =>
+                    setPicks((ps) => ps.filter((x) => x.id !== p.id))
+                  }
+                  onState={(s) =>
+                    setStates((st) =>
+                      JSON.stringify(st[p.id]) === JSON.stringify(s)
+                        ? st
+                        : { ...st, [p.id]: s },
+                    )
+                  }
+                />
+              ))}
+            </tbody>
+          </table>
+          {picks.length < 6 && scopes.length > picks.length && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              onClick={() => {
+                const n = nextScope(
+                  scopes,
+                  picks.map((p) => p.scope),
+                  firstTrait || null,
+                  scopes.find((s) => s.key === picks[0]?.scope)?.population ??
+                    null,
+                )
+                if (!n) return
+                setPicks((ps) => [
+                  ...ps,
+                  {
+                    id: Math.max(0, ...ps.map((x) => x.id)) + 1,
+                    scope: n.key,
+                    trait: matchingTrait(firstTrait, n.traits) ?? "",
+                  },
+                ])
+              }}
+              data-testid="compare-add"
             >
-              <SelectTrigger
-                className="h-8 w-40 text-xs"
-                data-testid="compare-smoother"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(lib.data?.smoothers ?? { loess: "LOESS" })
-                  .filter(([k]) => k !== "none")
-                  .map(([k, l]) => (
-                    <SelectItem key={k} value={k} className="text-xs">
-                      {l}
-                    </SelectItem>
-                  ))}
-              </SelectContent>
-            </Select>
+              <Plus className="mr-1 size-3" /> Add a planting
+            </Button>
           )}
-          {mode === "curve" && (
-            <Select
-              value={curve ?? suggested[0] ?? "logistic"}
-              onValueChange={(v) => setCurve(v)}
-            >
-              <SelectTrigger
-                className="h-8 w-56 text-xs"
-                data-testid="compare-curve"
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-muted-foreground">
+                Read the season from
+              </span>
+              <div
+                className="inline-flex overflow-hidden rounded-md border"
+                data-testid="compare-mode"
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {curveOptions.map((c) => (
-                  <SelectItem key={c.key} value={c.key} className="text-xs">
-                    {splitCitation(c.label).name}
-                    {suggested.includes(c.key) ? " · suggested" : ""}
-                  </SelectItem>
+                {(
+                  [
+                    ["points", "Points"],
+                    ["smoothed", "Smoothed points"],
+                    ["curve", "A curve"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`h-7 px-2.5 text-xs ${mode === k ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
+                    onClick={() => setMode(k)}
+                    data-testid={`compare-mode-${k}`}
+                  >
+                    {label}
+                  </button>
                 ))}
-              </SelectContent>
-            </Select>
-          )}
-          <Button
-            size="sm"
-            className="h-8"
-            disabled={!ready || run.isPending}
-            onClick={() => run.mutate({})}
-            data-testid="compare-run"
-          >
-            {run.isPending ? "Fitting…" : "Compare"}
-          </Button>
-          {!ready && picks.length > 0 && (
-            <span className="text-amber-700" data-testid="compare-needs">
-              Needs {needs.filter((n) => n !== "…").join(", ") || "a moment"}
-            </span>
-          )}
-        </div>
-        <details className="text-muted-foreground max-w-3xl text-xs">
-          <summary className="cursor-pointer select-none">
-            When to use which
-          </summary>
-          <ul className="mt-1 list-disc space-y-0.5 pl-5">
-            <li>
-              <b>Points</b>: many flights. Peak, timing and area come from what
-              was measured, and plantings that grow differently stay different.
-            </li>
-            <li>
-              <b>Smoothed points</b>: many flights but noisy counts. Evens out
-              flight-to-flight noise without assuming a shape.
-            </li>
-            <li>
-              <b>A curve</b>: few flights (about 5 or fewer) or long gaps. The
-              curve fills in between flights, but its shape becomes part of the
-              answer: check how well it fits each planting.
-            </li>
-          </ul>
-        </details>
-      </div>
+              </div>
+              {mode === "smoothed" && (
+                <Select
+                  value={smoother === "none" ? "loess" : smoother}
+                  onValueChange={(v) => setSmoother(v as Smoother)}
+                >
+                  <SelectTrigger
+                    className="h-8 w-40 text-xs"
+                    data-testid="compare-smoother"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(lib.data?.smoothers ?? { loess: "LOESS" })
+                      .filter(([k]) => k !== "none")
+                      .map(([k, l]) => (
+                        <SelectItem key={k} value={k} className="text-xs">
+                          {l}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              )}
+              {mode === "curve" && (
+                <Select
+                  value={curve ?? suggested[0] ?? "logistic"}
+                  onValueChange={(v) => setCurve(v)}
+                >
+                  <SelectTrigger
+                    className="h-8 w-56 text-xs"
+                    data-testid="compare-curve"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {curveOptions.map((c) => (
+                      <SelectItem key={c.key} value={c.key} className="text-xs">
+                        {splitCitation(c.label).name}
+                        {suggested.includes(c.key) ? " · suggested" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <Button
+                size="sm"
+                className="h-8"
+                disabled={!ready || run.isPending}
+                onClick={() => run.mutate({})}
+                data-testid="compare-run"
+              >
+                {run.isPending ? "Fitting…" : "Compare"}
+              </Button>
+              {!ready && picks.length > 0 && (
+                <span className="text-amber-700" data-testid="compare-needs">
+                  Needs{" "}
+                  {needs.filter((n) => n !== "…").join(", ") || "a moment"}
+                </span>
+              )}
+            </div>
+            <details className="text-muted-foreground max-w-3xl text-xs">
+              <summary className="cursor-pointer select-none">
+                When to use which
+              </summary>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                <li>
+                  <b>Points</b>: many flights. Peak, timing and area come from
+                  what was measured, and plantings that grow differently stay
+                  different.
+                </li>
+                <li>
+                  <b>Smoothed points</b>: many flights but noisy counts. Evens
+                  out flight-to-flight noise without assuming a shape.
+                </li>
+                <li>
+                  <b>A curve</b>: few flights (about 5 or fewer) or long gaps.
+                  The curve fills in between flights, but its shape becomes part
+                  of the answer: check how well it fits each planting.
+                </li>
+              </ul>
+            </details>
+          </div>
+        </>
+      )}
       {run.isError && (
         <p className="text-destructive text-sm">
           {(run.error as Error).message}

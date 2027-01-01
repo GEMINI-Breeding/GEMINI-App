@@ -150,14 +150,11 @@ export function ManageData() {
   }
 
   return (
-    <div className="flex flex-col gap-6 p-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Manage Data</h1>
-        <p className="text-muted-foreground">
-          Each experiment's uploads and results, by season. Deleting an
-          experiment removes everything it owns.
-        </p>
-      </div>
+    <div className="flex flex-col gap-4">
+      <p className="text-muted-foreground text-sm">
+        Each experiment's uploads and results, by season. Deleting an experiment
+        removes everything it owns.
+      </p>
 
       <Input
         placeholder="Filter by experiment name"

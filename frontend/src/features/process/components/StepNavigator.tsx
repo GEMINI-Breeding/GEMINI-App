@@ -138,59 +138,60 @@ export function StepNavigator({
     <div className="space-y-3" data-testid="step-navigator">
       {/* One map of the run: its steps grouped by phase, each with its status.
           Click a step to open it; a locked one says what it waits for. */}
-      <div className="flex flex-wrap items-start gap-2" data-testid="step-bar">
+      <div
+        className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
+        data-testid="step-bar"
+      >
         {groups.map((g, gi) => (
           <div
             key={g.name + gi}
-            className="min-w-40 flex-1 rounded-lg border p-2"
+            className="flex flex-wrap items-center gap-1"
             data-testid={`step-phase-${gi + 1}`}
           >
-            <div className="text-muted-foreground mb-1 text-[11px] font-semibold uppercase tracking-wide">
-              {gi + 1} · {g.name}
-            </div>
-            <div className="flex flex-col gap-0.5">
-              {g.steps.map(({ s }) => {
-                const st = statusOf(s.key)
-                const locked = st === "locked"
-                const waits = locked ? waitingOn(steps, s.key, statusOf) : []
-                const here = s.key === cur.key
-                const optional = s.kind === "optional"
-                return (
-                  <button
-                    key={s.key}
-                    type="button"
-                    disabled={locked}
-                    aria-current={here ? "step" : undefined}
-                    aria-label={`${s.label}: ${STATUS_LABEL[st]}${locked ? " (locked)" : ""}`}
-                    title={
-                      locked
-                        ? `${s.label} is locked${waits.length ? `: it needs ${waits.join(", ")} first` : ""}`
-                        : `${s.label}: ${STATUS_LABEL[st]}${here ? " (shown)" : " · click to open"}`
-                    }
-                    data-testid={`step-bar-${s.key}`}
-                    onClick={() => onShow(s.key)}
-                    className={`flex items-center gap-1.5 rounded px-1.5 py-1 text-left text-sm disabled:cursor-not-allowed disabled:opacity-60 ${
-                      here
-                        ? "bg-primary/10 font-medium"
+            {gi > 0 && (
+              <ChevronRight className="text-muted-foreground mx-0.5 size-3.5" />
+            )}
+            <span className="text-muted-foreground mr-0.5 text-[11px] font-semibold uppercase tracking-wide">
+              {g.name}
+            </span>
+            {g.steps.map(({ s }) => {
+              const st = statusOf(s.key)
+              const locked = st === "locked"
+              const waits = locked ? waitingOn(steps, s.key, statusOf) : []
+              const here = s.key === cur.key
+              const optional = s.kind === "optional"
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  disabled={locked}
+                  aria-current={here ? "step" : undefined}
+                  aria-label={`${s.label}: ${STATUS_LABEL[st]}${locked ? " (locked)" : ""}`}
+                  title={
+                    locked
+                      ? `${s.label} is locked${waits.length ? `: it needs ${waits.join(", ")} first` : ""}`
+                      : `${s.label}: ${STATUS_LABEL[st]}${optional ? " (optional)" : ""}${here ? " (shown)" : " · click to open"}`
+                  }
+                  data-testid={`step-bar-${s.key}`}
+                  onClick={() => onShow(s.key)}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
+                    here
+                      ? "border-primary bg-primary text-primary-foreground font-medium"
+                      : st === "skipped"
+                        ? "text-muted-foreground border-dashed enabled:hover:bg-muted"
                         : "enabled:hover:bg-muted"
-                    }`}
-                  >
-                    <StatusIcon status={st} className="size-3.5 shrink-0" />
-                    <span className="truncate">{s.label}</span>
-                    {optional && (
-                      <span className="text-muted-foreground text-[11px]">
-                        optional
-                      </span>
-                    )}
-                    {s.key === nextKey && st !== "running" && !here && (
-                      <span className="text-primary ml-auto text-[11px]">
-                        to do
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
+                  }`}
+                >
+                  {!here && (
+                    <StatusIcon status={st} className="size-3 shrink-0" />
+                  )}
+                  <span className="truncate">{s.label}</span>
+                  {s.key === nextKey && st !== "running" && !here && (
+                    <span className="text-primary text-[10px]">to do</span>
+                  )}
+                </button>
+              )
+            })}
           </div>
         ))}
       </div>

@@ -521,6 +521,17 @@ export function SeasonCurve({
           {(shape ? suggested : curves.slice(0, 3)).map((c) => (
             <CurveOption key={c.key} c={c} curve={curve} setCurve={setCurve} />
           ))}
+          {/* A chosen shape from "More shapes" stays in view, so the fold can stay closed. */}
+          {(shape ? others : curves.slice(3))
+            .filter((c) => c.key === curve)
+            .map((c) => (
+              <CurveOption
+                key={c.key}
+                c={c}
+                curve={curve}
+                setCurve={setCurve}
+              />
+            ))}
         </div>
         {score?.negated && (
           <p
@@ -539,7 +550,7 @@ export function SeasonCurve({
           </p>
         )}
         <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
-          <details open={others.some((c) => c.key === curve)}>
+          <details data-testid="season-curve-more-shapes">
             <summary className="text-muted-foreground cursor-pointer">
               More shapes (
               {shape ? others.length : Math.max(curves.length - 3, 0)})

@@ -11,15 +11,7 @@ export function ViewData() {
   const navigate = useNavigate()
   const tab = search.tab ?? "traits"
   return (
-    <div className="flex flex-col gap-6 p-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">View Data</h1>
-        <p className="text-muted-foreground">
-          Browse tabular trait records, uploaded images and weather, scoped to
-          an experiment.
-        </p>
-      </div>
-
+    <div className="flex flex-col gap-3">
       <StatsDashboard />
 
       <Tabs

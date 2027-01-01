@@ -549,13 +549,24 @@ export function ClassifierLoop({
               />
             ))}
           </div>
-          <Button
-            size="sm"
-            onClick={() => void confirmPage()}
-            data-testid={`classifier-loop-confirm-${object}`}
+          {/* Stays in view while clicking tiles. */}
+          <div
+            className="bg-background/95 sticky bottom-0 z-10 flex flex-wrap items-center gap-3 border-t py-2"
+            data-testid={`classifier-loop-bar-${object}`}
           >
-            <Check className="mr-1 h-3.5 w-3.5" /> Confirm page
-          </Button>
+            <span className="text-muted-foreground text-xs">
+              {Object.keys(saved?.answers ?? {}).length} answers so far ·{" "}
+              {yes.size} of {page.length} on this page marked yes
+            </span>
+            <Button
+              size="sm"
+              className="ml-auto"
+              onClick={() => void confirmPage()}
+              data-testid={`classifier-loop-confirm-${object}`}
+            >
+              <Check className="mr-1 h-3.5 w-3.5" /> Confirm page
+            </Button>
+          </div>
         </div>
       )}
     </div>

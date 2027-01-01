@@ -21,6 +21,7 @@ import {
 } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
+import { PageHeader } from "@/components/Common/PageHeader"
 import { LabelsView } from "../components/LabelsView"
 import { ModelsView } from "../components/ModelsView"
 import { PerformanceView } from "../components/PerformanceView"
@@ -141,36 +142,36 @@ export function TrainingDashboard() {
 
   return (
     <div className="flex flex-col" style={{ height: "calc(100vh - 64px)" }}>
-      <div className="flex-shrink-0 space-y-3 border-b px-6 pt-5 pb-3">
-        <div>
-          <h1 className="text-xl font-semibold">Training</h1>
-          <p className="text-muted-foreground text-sm">
-            Label with the app's proposals, train models from your labels, and
-            see how well they count, across experiments.
-          </p>
-        </div>
-        {steps.some((x) => x.n > 0) && (
-          <ol
-            className="flex flex-wrap items-center gap-1.5 text-xs"
-            data-testid="training-flow"
-          >
-            {steps.map((s, i) => (
-              <li
-                key={s.text}
-                className="flex items-center gap-1.5"
-                title={s.hint}
-              >
-                <span className="bg-muted/60 rounded-md px-2 py-1">
-                  <span className="font-semibold">{s.n.toLocaleString()}</span>{" "}
-                  {s.text}
-                </span>
-                {i < steps.length - 1 && (
-                  <ArrowRight className="text-muted-foreground h-3.5 w-3.5" />
-                )}
-              </li>
-            ))}
-          </ol>
-        )}
+      <div className="flex-shrink-0 space-y-2 border-b px-6 pt-3 pb-2">
+        <PageHeader
+          title="Training"
+          help="Label with the app's proposals, train models from your labels, and see how well they count, across experiments."
+        >
+          {steps.some((x) => x.n > 0) && (
+            <ol
+              className="flex flex-wrap items-center gap-1.5 text-xs"
+              data-testid="training-flow"
+            >
+              {steps.map((s, i) => (
+                <li
+                  key={s.text}
+                  className="flex items-center gap-1.5"
+                  title={s.hint}
+                >
+                  <span className="bg-muted/60 rounded-md px-2 py-1">
+                    <span className="font-semibold">
+                      {s.n.toLocaleString()}
+                    </span>{" "}
+                    {s.text}
+                  </span>
+                  {i < steps.length - 1 && (
+                    <ArrowRight className="text-muted-foreground h-3.5 w-3.5" />
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </PageHeader>
         <div className="flex items-center gap-1" role="tablist">
           {TABS.map((t) => (
             <span key={t.id} className="contents">

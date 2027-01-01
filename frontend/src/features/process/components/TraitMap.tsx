@@ -124,6 +124,8 @@ export type TraitMapProps = {
   onPlotClick?: (plot: number, props: Record<string, unknown>) => void
   /** 0–1 multiplier on polygon fill alpha, so the ortho shows through. */
   fillOpacity?: number
+  /** CSS height of the map (default 480px). */
+  height?: string
   /** 0–1 opacity of the ortho underlay. */
   orthoOpacity?: number
   /** The trait's readable name and units for the legend (else the column). */
@@ -169,6 +171,7 @@ export function TraitMap({
   basemap = "esri",
   onPlotClick,
   fillOpacity = 1,
+  height = "480px",
   orthoOpacity = 1,
   traitTitle,
 }: TraitMapProps) {
@@ -272,7 +275,8 @@ export function TraitMap({
   return (
     <div
       ref={box}
-      className="relative h-[480px] w-full overflow-hidden rounded-md border"
+      className="relative w-full overflow-hidden rounded-md border"
+      style={{ height }}
       data-testid="trait-map-container"
     >
       <DeckGL

@@ -404,7 +404,9 @@ export function ValidatePlan({
   const [busy, setBusy] = useState<Set<string>>(new Set())
   // The lower part of the page shows one section at a time; the loop shows
   // one object at a time (the one model health recommends it for first).
-  const [section, setSection] = useState<"loop" | "checks" | "help">("loop")
+  // The counting track's steps are tabs: one step on screen at a time.
+  const [track, setTrack] = useState<TrackKey>("validate")
+  const [showHelp, setShowHelp] = useState(false)
   const [loopPick, setLoopPick] = useState<string>()
   const prepare = async (
     o: string,
@@ -629,12 +631,9 @@ export function ValidatePlan({
 
       {exp && rows.length > 0 && (
         <TrackStrip
-          onGo={(k) => {
-            if (k === "improve") setSection("loop")
-            if (k === "check") setSection("checks")
-            const id = k === "check" ? "track-improve" : `track-${k}`
-            document.getElementById(id)?.scrollIntoView({ behavior: "smooth" })
-          }}
+          active={track}
+          onGo={setTrack}
+          onHelp={() => setShowHelp((h) => !h)}
         />
       )}
       {!exp ? (
@@ -643,7 +642,7 @@ export function ValidatePlan({
           plot images of a Process run: upload the flights or rover passes in
           Files, make plot images in Process, then come back here.
         </p>
-      ) : (
+      ) : rows.length > 0 && track !== "validate" ? null : (
         <div className="overflow-x-auto rounded-lg border" id="track-validate">
           <p className="text-muted-foreground border-b px-2 py-1 text-xs">
             1 · Validate: on each date, say yes or no to a model's boxes on a
@@ -834,7 +833,7 @@ export function ValidatePlan({
         </div>
       )}
 
-      {exp && rows.length > 0 && (
+      {exp && rows.length > 0 && track === "health" && (
         <div className="overflow-x-auto rounded-lg border" id="track-health">
           <p className="text-muted-foreground border-b px-2 py-1 text-xs">
             2 · Model health: what to do with each model, from the plots you
@@ -913,153 +912,140 @@ export function ValidatePlan({
           </table>
         </div>
       )}
-      {rows.length > 0 && (
-        <div
-          className="space-y-3"
-          data-testid="validate-sections"
-          id="track-improve"
+      {rows.length > 0 && track === "use" && (
+        <p
+          className="text-muted-foreground rounded-lg border p-3 text-sm"
+          data-testid="track-use"
         >
-          <div className="flex flex-wrap items-center gap-1 border-b">
-            {(
-              [
-                ["loop", "3 · Improve (crop classifier)"],
-                ["checks", "4 · Model check (count error per date)"],
-                ["help", "How validating works"],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setSection(k)}
-                className={`-mb-px border-b-2 px-3 py-1.5 text-sm ${
-                  section === k
-                    ? "border-primary text-foreground font-medium"
-                    : "text-muted-foreground border-transparent hover:text-foreground"
-                }`}
-                data-testid={`validate-section-${k}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {section === "loop" && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-muted-foreground">Object:</span>
-                {rows
-                  .filter((row) => row.plan.model)
-                  .map((row) => (
-                    <Button
-                      key={`loop-pick:${row.object}`}
-                      size="sm"
-                      variant={
-                        loopRow?.object === row.object ? "default" : "outline"
-                      }
-                      className="h-8 first-letter:uppercase"
-                      onClick={() => setLoopPick(row.object)}
-                      data-testid={`classifier-loop-open-${row.object}`}
-                    >
-                      {row.object.replace(/_/g, " ")}
-                      {row.health.route === "classifier" && (
-                        <span className="ml-1.5 rounded bg-amber-500/20 px-1 text-[10px] text-amber-700 dark:text-amber-400">
-                          recommended
-                        </span>
-                      )}
-                    </Button>
-                  ))}
+          Run the chosen model on every plot in Process → the run → Models; its
+          counts go to Analyze. Model check (step 4) says which model and
+          threshold to use.
+        </p>
+      )}
+      {rows.length > 0 &&
+        (track === "improve" || track === "check" || showHelp) && (
+          <div
+            className="space-y-3"
+            data-testid="validate-sections"
+            id="track-improve"
+          >
+            {track === "improve" && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-muted-foreground">Object:</span>
+                  {rows
+                    .filter((row) => row.plan.model)
+                    .map((row) => (
+                      <Button
+                        key={`loop-pick:${row.object}`}
+                        size="sm"
+                        variant={
+                          loopRow?.object === row.object ? "default" : "outline"
+                        }
+                        className="h-8 first-letter:uppercase"
+                        onClick={() => setLoopPick(row.object)}
+                        data-testid={`classifier-loop-open-${row.object}`}
+                      >
+                        {row.object.replace(/_/g, " ")}
+                        {row.health.route === "classifier" && (
+                          <span className="ml-1.5 rounded bg-amber-500/20 px-1 text-[10px] text-amber-700 dark:text-amber-400">
+                            recommended
+                          </span>
+                        )}
+                      </Button>
+                    ))}
+                </div>
+                {loopRow &&
+                  (() => {
+                    const row = loopRow
+                    return (
+                      <ClassifierLoop
+                        key={`loop:${row.object}`}
+                        expKey={expKey}
+                        object={row.object}
+                        entry={
+                          row.plan.model
+                            ? entryByKey.get(row.plan.model)
+                            : undefined
+                        }
+                        dates={cols.map((c) => ({
+                          date: c.date,
+                          imagesPrefix: c.imagesPrefix,
+                          experimentId: c.run.uploadScope?.experimentId,
+                        }))}
+                        sets={families
+                          .filter(
+                            (f) => scopeKey(f) === expKey && f.name === row.set,
+                          )
+                          .flatMap((f) => f.parts.map((p) => p.set))}
+                        fmt={fmt}
+                      />
+                    )
+                  })()}
               </div>
-              {loopRow &&
-                (() => {
-                  const row = loopRow
-                  return (
-                    <ClassifierLoop
-                      key={`loop:${row.object}`}
-                      expKey={expKey}
+            )}
+
+            {track === "check" &&
+              rows.map((row) => (
+                <details
+                  key={`check:${row.object}`}
+                  className="rounded-md border px-3 py-2"
+                  data-testid={`model-check-section-${row.object}`}
+                >
+                  <summary className="cursor-pointer text-sm font-medium first-letter:uppercase">
+                    {row.object.replace(/_/g, " ")}
+                    <span className="text-muted-foreground ml-2 text-xs font-normal">
+                      models compared on validated plots, count error per date,
+                      thresholds
+                    </span>
+                  </summary>
+                  <div className="pt-2">
+                    <ModelCheck
+                      key={`check:${row.object}`}
                       object={row.object}
-                      entry={
-                        row.plan.model
-                          ? entryByKey.get(row.plan.model)
-                          : undefined
-                      }
-                      dates={cols.map((c) => ({
+                      setName={row.set}
+                      planModel={row.plan.model}
+                      entries={entries}
+                      families={families.filter((f) => scopeKey(f) === expKey)}
+                      cols={cols.map((c) => ({
                         date: c.date,
+                        base: c.base,
                         imagesPrefix: c.imagesPrefix,
+                        jobs: c.jobs,
                         experimentId: c.run.uploadScope?.experimentId,
                       }))}
-                      sets={families
-                        .filter(
-                          (f) => scopeKey(f) === expKey && f.name === row.set,
-                        )
-                        .flatMap((f) => f.parts.map((p) => p.set))}
-                      fmt={fmt}
+                      onUse={(k) => setObject(row.object, { model: k })}
                     />
-                  )
-                })()}
-            </div>
-          )}
+                  </div>
+                </details>
+              ))}
 
-          {section === "checks" &&
-            rows.map((row) => (
-              <details
-                key={`check:${row.object}`}
-                className="rounded-md border px-3 py-2"
-                data-testid={`model-check-section-${row.object}`}
-              >
-                <summary className="cursor-pointer text-sm font-medium first-letter:uppercase">
-                  {row.object.replace(/_/g, " ")}
-                  <span className="text-muted-foreground ml-2 text-xs font-normal">
-                    models compared on validated plots, count error per date,
-                    thresholds
-                  </span>
-                </summary>
-                <div className="pt-2">
-                  <ModelCheck
-                    key={`check:${row.object}`}
-                    object={row.object}
-                    setName={row.set}
-                    planModel={row.plan.model}
-                    entries={entries}
-                    families={families.filter((f) => scopeKey(f) === expKey)}
-                    cols={cols.map((c) => ({
-                      date: c.date,
-                      base: c.base,
-                      imagesPrefix: c.imagesPrefix,
-                      jobs: c.jobs,
-                      experimentId: c.run.uploadScope?.experimentId,
-                    }))}
-                    onUse={(k) => setObject(row.object, { model: k })}
-                  />
-                </div>
-              </details>
-            ))}
-
-          {section === "help" && (
-            <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
-              <li>
-                <span className="text-foreground">Prepare</span> runs the model
-                on a random sample of a date&rsquo;s plots (the same sample for
-                everyone). It saves no counts to Analyze.
-              </li>
-              <li>
-                <span className="text-foreground">Validate</span> opens those
-                plots one at a time: answer yes, no or not sure on each box,
-                draw any the model missed, then{" "}
-                <span className="text-foreground">Plot validated →</span>.
-              </li>
-              <li>
-                Validated plots train with nothing missed. A set held out for
-                testing scores models and is never trained on.
-              </li>
-              <li>
-                The <span className="text-foreground">classifier loop</span>{" "}
-                ranks plots across dates from yes/no answers on single boxes, a
-                page of 25 at a time.
-              </li>
-            </ul>
-          )}
-        </div>
-      )}
+            {showHelp && (
+              <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
+                <li>
+                  <span className="text-foreground">Prepare</span> runs the
+                  model on a random sample of a date&rsquo;s plots (the same
+                  sample for everyone). It saves no counts to Analyze.
+                </li>
+                <li>
+                  <span className="text-foreground">Validate</span> opens those
+                  plots one at a time: answer yes, no or not sure on each box,
+                  draw any the model missed, then{" "}
+                  <span className="text-foreground">Plot validated →</span>.
+                </li>
+                <li>
+                  Validated plots train with nothing missed. A set held out for
+                  testing scores models and is never trained on.
+                </li>
+                <li>
+                  The <span className="text-foreground">classifier loop</span>{" "}
+                  ranks plots across dates from yes/no answers on single boxes,
+                  a page of 25 at a time.
+                </li>
+              </ul>
+            )}
+          </div>
+        )}
     </div>
   )
 }
@@ -1176,40 +1162,50 @@ const TRACK = [
   ["use", "Use", "run it on every plot; counts go to Analyze"],
 ] as const
 
-/** The counting track for an object, in the paper's order. */
-function TrackStrip({ onGo }: { onGo: (k: string) => void }) {
+type TrackKey = (typeof TRACK)[number][0]
+
+/** The counting track's steps as tabs, in the paper's order. */
+function TrackStrip({
+  active,
+  onGo,
+  onHelp,
+}: {
+  active: TrackKey
+  onGo: (k: TrackKey) => void
+  onHelp: () => void
+}) {
   return (
-    <ol
-      className="flex flex-wrap items-stretch gap-1.5 text-xs"
+    <div
+      className="flex flex-wrap items-center gap-1 border-b"
+      role="tablist"
       data-testid="training-track"
     >
       {TRACK.map(([k, label, hint], i) => (
-        <li key={k}>
-          {k === "use" ? (
-            <span
-              className="bg-muted/50 block rounded-md border px-2 py-1"
-              title="Process → run → Models runs the chosen model on every plot"
-            >
-              <span className="font-medium">
-                {i + 1} · {label}
-              </span>
-              <span className="text-muted-foreground block">{hint}</span>
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onGo(k)}
-              className="hover:bg-muted block rounded-md border px-2 py-1 text-left"
-              data-testid={`training-track-${k}`}
-            >
-              <span className="font-medium">
-                {i + 1} · {label}
-              </span>
-              <span className="text-muted-foreground block">{hint}</span>
-            </button>
-          )}
-        </li>
+        <button
+          key={k}
+          type="button"
+          role="tab"
+          aria-selected={active === k}
+          onClick={() => onGo(k)}
+          title={hint}
+          className={`-mb-px border-b-2 px-3 py-1.5 text-sm ${
+            active === k
+              ? "border-primary text-foreground font-medium"
+              : "text-muted-foreground border-transparent hover:text-foreground"
+          }`}
+          data-testid={`training-track-${k}`}
+        >
+          {i + 1} · {label}
+        </button>
       ))}
-    </ol>
+      <button
+        type="button"
+        className="text-muted-foreground hover:text-foreground ml-auto px-2 text-xs"
+        onClick={onHelp}
+        data-testid="validate-section-help"
+      >
+        How validating works ⓘ
+      </button>
+    </div>
   )
 }

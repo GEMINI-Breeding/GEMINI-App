@@ -120,6 +120,11 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
   } | null>(null)
   const [pcaResult, setPcaResult] = useState<PCAResponse | null>(null)
   const [manovaResult, setManovaResult] = useState<ManovaResponse | null>(null)
+  // The scope folds into one line once a result is shown; Edit opens it.
+  const [setupOpen, setSetupOpen] = useState(true)
+  useEffect(() => {
+    if (corrResults || pcaResult || manovaResult) setSetupOpen(false)
+  }, [corrResults, pcaResult, manovaResult])
 
   const [tab, setTab] = useState<AnalysisKind>("correlation")
   const { user } = useAuth()
@@ -388,71 +393,97 @@ export function MultivariateAnalyze({ traits, traitsLoading }: Props) {
     }
   }
 
+  const hasResult = Boolean(corrResults || pcaResult || manovaResult)
+  const folded = hasResult && !setupOpen
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       <RecentAnalyses onOpen={openSaved} />
-      <section className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-end gap-3">
-          <MultiSelectFilter
-            label="Experiment"
-            options={experimentOptions}
-            selected={experiments}
-            onChange={setExperiments}
-            width="w-56"
-            testId="mv-experiment"
-          />
-          <MultiSelectFilter
-            label="Season"
-            options={seasonOptions}
-            selected={seasons}
-            onChange={setSeasons}
-            width="w-44"
-            testId="mv-season"
-          />
-          <MultiSelectFilter
-            label="Site"
-            options={siteOptions}
-            selected={sites}
-            onChange={setSites}
-            width="w-44"
-            testId="mv-site"
-          />
-          <MultiSelectFilter
-            label="Population"
-            options={populationOptions}
-            selected={populations}
-            onChange={setPopulations}
-            width="w-44"
-            testId="mv-population"
-          />
-        </div>
-        <div className="flex flex-col gap-2">
+      {folded ? (
+        <div
+          className="bg-muted/40 flex flex-wrap items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+          data-testid="mv-setup-summary"
+        >
+          <span className="font-medium">
+            {[...experiments].join(", ") || "all experiments"}
+          </span>
+          <span className="text-muted-foreground">
+            · {[...seasons].join(", ") || "all seasons"} ·{" "}
+            {[...sites].join(", ") || "all sites"} ·{" "}
+            {[...populations].join(", ") || "all populations"}
+          </span>
           <button
             type="button"
-            className="self-start text-xs text-muted-foreground underline-offset-2 hover:underline"
-            onClick={() => setShowTimeAgg((v) => !v)}
-            data-testid="mv-show-time-agg"
+            className="hover:bg-muted ml-auto rounded border px-2 py-0.5"
+            onClick={() => setSetupOpen(true)}
+            data-testid="mv-setup-edit"
           >
-            {showTimeAgg ? "Hide" : "Show"} time-aggregation options
+            Edit
           </button>
-          {showTimeAgg && (
-            <div className="rounded-md border bg-muted/40 p-3">
-              <p className="mb-2 text-xs text-muted-foreground">
-                How to collapse multiple measurements of the same plot across
-                different dates. Defaults to Mean. Has no effect when each plot
-                has one measurement.
-              </p>
-              <AggregationControl
-                value={aggregation}
-                onChange={setAggregation}
-                date={aggregationDate}
-                onDateChange={setAggregationDate}
-                dates={scopeData?.dates}
-              />
-            </div>
-          )}
         </div>
-      </section>
+      ) : (
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <MultiSelectFilter
+              label="Experiment"
+              options={experimentOptions}
+              selected={experiments}
+              onChange={setExperiments}
+              width="w-56"
+              testId="mv-experiment"
+            />
+            <MultiSelectFilter
+              label="Season"
+              options={seasonOptions}
+              selected={seasons}
+              onChange={setSeasons}
+              width="w-44"
+              testId="mv-season"
+            />
+            <MultiSelectFilter
+              label="Site"
+              options={siteOptions}
+              selected={sites}
+              onChange={setSites}
+              width="w-44"
+              testId="mv-site"
+            />
+            <MultiSelectFilter
+              label="Population"
+              options={populationOptions}
+              selected={populations}
+              onChange={setPopulations}
+              width="w-44"
+              testId="mv-population"
+            />
+          </div>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              className="self-start text-xs text-muted-foreground underline-offset-2 hover:underline"
+              onClick={() => setShowTimeAgg((v) => !v)}
+              data-testid="mv-show-time-agg"
+            >
+              {showTimeAgg ? "Hide" : "Show"} time-aggregation options
+            </button>
+            {showTimeAgg && (
+              <div className="rounded-md border bg-muted/40 p-3">
+                <p className="mb-2 text-xs text-muted-foreground">
+                  How to collapse multiple measurements of the same plot across
+                  different dates. Defaults to Mean. Has no effect when each
+                  plot has one measurement.
+                </p>
+                <AggregationControl
+                  value={aggregation}
+                  onChange={setAggregation}
+                  date={aggregationDate}
+                  onDateChange={setAggregationDate}
+                  dates={scopeData?.dates}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {error && (
         <div

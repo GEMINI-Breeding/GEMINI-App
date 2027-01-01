@@ -1,3 +1,4 @@
+import { PageHeader } from "@/components/Common/PageHeader"
 /**
  * Genotyping landing page, in two parts:
  *   - Marker studies: one card per study (marker data set), with its
@@ -94,15 +95,11 @@ export function StudiesDashboard() {
 
   return (
     <div className="flex flex-col gap-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Genotyping</h1>
-          <p className="text-muted-foreground">
-            Marker data for your lines and genome-wide association (GWAS) of
-            measured traits against it. Heritability and season curves are in
-            Analyze.
-          </p>
-        </div>
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <PageHeader
+          title="Genotyping"
+          help="Marker data for your lines and genome-wide association (GWAS) of measured traits against it. Heritability and season curves are in Analyze."
+        />
         {view === "studies" && (
           <Button
             data-testid="genotyping-add-study"

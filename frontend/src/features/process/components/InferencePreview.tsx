@@ -112,11 +112,14 @@ function Tile({
   pick,
   noun,
   onOpen,
+  TILE,
 }: {
   pick: PreviewPick
   noun: string
   onOpen: () => void
+  TILE: number
 }) {
+  const small = TILE < 80
   const url = useAuthedBlobUrl(`${DEFAULT_BUCKET}/${pick.objectName}`)
   const [size, setSize] = useState<[number, number] | null>(null)
   const boxes = pick.predictions.filter(hasBox)
@@ -185,17 +188,21 @@ function Tile({
             />
           )
         })}
-      <span className="absolute inset-x-0 bottom-0 flex items-end justify-between bg-gradient-to-t from-black/75 to-transparent px-1.5 pt-4 pb-1 text-[11px] text-white">
-        <span className="font-semibold tabular-nums">
-          {boxes.length
-            ? `${pick.count} ${pick.count === 1 ? noun.replace(/s$/, "") : noun}`
-            : (top?.class ?? "–")}
+      {!small && (
+        <span className="absolute inset-x-0 bottom-0 flex items-end justify-between bg-gradient-to-t from-black/75 to-transparent px-1.5 pt-4 pb-1 text-[11px] text-white">
+          <span className="font-semibold tabular-nums">
+            {boxes.length
+              ? `${pick.count} ${pick.count === 1 ? noun.replace(/s$/, "") : noun}`
+              : (top?.class ?? "–")}
+          </span>
+          <span className="opacity-80">plot {plotLabel(pick.plot)}</span>
         </span>
-        <span className="opacity-80">plot {plotLabel(pick.plot)}</span>
-      </span>
-      <span className="absolute left-1 top-1 rounded bg-black/55 px-1 text-[10px] text-white opacity-0 transition group-hover:opacity-100">
-        {pick.role}
-      </span>
+      )}
+      {!small && (
+        <span className="absolute left-1 top-1 rounded bg-black/55 px-1 text-[10px] text-white opacity-0 transition group-hover:opacity-100">
+          {pick.role}
+        </span>
+      )}
     </button>
   )
 }
@@ -203,10 +210,13 @@ function Tile({
 export function InferencePreview({
   job,
   onOpen,
+  tile = TILE,
 }: {
   /** A finished inference job over plot images. */
   job: JobOutput
   onOpen: () => void
+  /** Tile side in px (small strips in the Models table). */
+  tile?: number
 }) {
   const params = (job.parameters ?? {}) as {
     output_predictions_path?: string
@@ -233,12 +243,15 @@ export function InferencePreview({
   if (!path || preds.isError) return null
   if (preds.isLoading)
     return (
-      <div className="mt-2 flex gap-2" data-testid="inference-preview">
+      <div
+        className={`${tile < 80 ? "" : "mt-2 "}flex gap-1`}
+        data-testid="inference-preview"
+      >
         {[0, 1, 2, 3].map((i) => (
           <span
             key={i}
             className="bg-muted animate-pulse rounded-md border"
-            style={{ width: TILE, height: TILE }}
+            style={{ width: tile, height: tile }}
           />
         ))}
       </div>
@@ -257,11 +270,11 @@ export function InferencePreview({
     classes.size === 1 ? `${[...classes][0]}s`.replace(/ss$/, "s") : "objects"
   return (
     <div
-      className="mt-2 flex gap-2 overflow-x-auto pb-1"
+      className={`flex overflow-x-auto ${tile < 80 ? "gap-1" : "mt-2 gap-2 pb-1"}`}
       data-testid="inference-preview"
     >
       {picks.map((p) => (
-        <Tile key={p.plot} pick={p} noun={noun} onOpen={onOpen} />
+        <Tile key={p.plot} pick={p} noun={noun} onOpen={onOpen} TILE={tile} />
       ))}
     </div>
   )

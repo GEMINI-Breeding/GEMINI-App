@@ -109,23 +109,27 @@ export function FlightCameras({
   ) as string[]
 
   return (
-    <div
-      className="rounded-md border px-3 py-2 text-xs"
+    <details
+      className="rounded-md border px-3 py-1.5 text-xs"
       data-testid="flight-cameras"
     >
-      <div
-        className="mb-1.5 flex items-center gap-1.5 font-medium"
+      <summary
+        className="flex cursor-pointer items-center gap-1.5 font-medium"
         title="Processed as one run. The other cameras' frames go into the plot images from the raw frames (matched to these frames by capture time, cut per plot; a thermal camera also gives canopy temperature). An orthomosaic of each is optional."
       >
-        <Camera className="h-3.5 w-3.5" /> Cameras of this flight
+        <Camera className="h-3.5 w-3.5" /> Cameras ({companions.length + 1})
         <span className="font-normal text-muted-foreground">
-          · processed together as this run
+          · {thisSensor}
+          {companions
+            .map((c) => ` + ${c.uploadScope?.sensor ?? "camera"}`)
+            .join("")}{" "}
+          processed together as this run
           {treatments.length > 1
             ? ` · flown in ${treatments.length} parts (${treatments.join(", ")})`
             : ""}
         </span>
-      </div>
-      <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5">
+      </summary>
+      <div className="mt-1.5 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5">
         <span className="font-medium">{thisSensor}</span>
         <span className="text-muted-foreground">
           this run{thisFiles != null ? ` · ${thisFiles} images` : ""} ·
@@ -201,6 +205,6 @@ export function FlightCameras({
           )
         })}
       </div>
-    </div>
+    </details>
   )
 }
