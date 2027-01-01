@@ -19,6 +19,19 @@ export interface Ann {
   confidence?: number
   /** A pseudo-label the person confirmed (a yes in Quick verify). */
   verified?: boolean
+  /** The agent's vision model's answer for this proposal (precheck.py):
+   *  it only sorts the boxes; the person's answer is what counts. */
+  precheck?: Precheck
+}
+
+export interface Precheck {
+  answer: "yes" | "no" | "unsure"
+  reason: string
+  confidence: number | null
+  model: string
+  guide_sha256?: string | null
+  definition?: string
+  at?: number
 }
 
 export interface LabelledImage {
@@ -57,6 +70,11 @@ export interface LabelSet {
   /** "test": held out to score models on, never trained on (Training tab).
    *  Unset: a training set. */
   role?: "train" | "test"
+  /** What each class is, one line each (label_definitions; read by the
+   *  vision pre-check). */
+  definitions?: Record<string, string>
+  /** A labeling guide for the pre-check: its text and hash. */
+  guide?: { name: string; text: string; sha256: string }
 }
 
 export const newId = () => Math.random().toString(36).slice(2, 10)

@@ -717,6 +717,20 @@ class Handler(BaseHTTPRequestHandler):
                 return TOOLS["mark_plots_auto"]["fn"]({**do["args"], "save": True})["result"]
             except (ValueError, RuntimeError) as e:
                 raise HttpError(400, str(e)) from None
+        if route == ["precheck"] and method == "GET" and not user.get("setup"):
+            # Label & train shows the vision pre-check only when this answers ready:
+            # the agent is up (this call) and its model reads images.
+            from .precheck import vision_ready
+            ok, why = vision_ready()
+            return {"ready": ok, **({"model": why} if ok else {"why": why})}
+        if route in (["label_definitions"], ["label_precheck"]) and method == "POST" and not user.get("setup"):
+            # What each class is (and a guide) for a labeled set; then the model's
+            # yes / no on each proposed box. The person still answers every box.
+            use_client(Client(token=token))
+            try:
+                return TOOLS[route[0]]["fn"](self._body())["result"]
+            except (ValueError, RuntimeError) as e:
+                raise HttpError(400, str(e)) from None
         if route == ["vegetation_fraction"] and method == "POST" and not user.get("setup"):
             # A ground run's Trait extraction step: vegetation fraction on each
             # plot image (the agent's vegetation_fraction), saved as a trait.

@@ -54,6 +54,7 @@ import {
 } from "@/features/process/components/GroupGrid"
 import { LabelAcrossDates } from "@/features/process/components/LabelAcrossDates"
 import { LabelingWorker } from "@/features/process/components/LabelingWorker"
+import { PrecheckPanel } from "@/features/process/components/PrecheckPanel"
 import {
   classColour,
   useAuthedBlobUrl,
@@ -1954,6 +1955,19 @@ function LabelingSession({
         </div>
       )}
 
+      {asking && image && (
+        <PrecheckPanel
+          set={set}
+          directory={directory}
+          image={image}
+          dirty={dirty}
+          onChecked={async () => {
+            const fresh = (await saved.refetch()).data
+            if (fresh) setSet((s) => ({ ...fresh, classes: s.classes }))
+          }}
+        />
+      )}
+
       {asking && seededImage === image && grid && (
         <GridVerify
           key={`${image}|${grid}`}
@@ -2041,6 +2055,19 @@ function LabelingSession({
           groups={groups}
           onGroup={answerGroup}
           logKey={directory}
+        />
+      )}
+
+      {verifying && queue[0] && (
+        <PrecheckPanel
+          set={set}
+          directory={directory}
+          image={queue[0].image}
+          dirty={dirty}
+          onChecked={async () => {
+            const fresh = (await saved.refetch()).data
+            if (fresh) setSet((s) => ({ ...fresh, classes: s.classes }))
+          }}
         />
       )}
 

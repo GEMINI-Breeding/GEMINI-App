@@ -804,5 +804,6 @@ from . import analysis_tools  # noqa: E402,F401  (the Analyze tab: trait data an
 from . import genotype_tools  # noqa: E402,F401  (the Genotyping tab: marker studies and GWAS)
 from . import plot_images  # noqa: E402,F401  (photos with no GPS, paired with the field design)
 from . import label_tools  # noqa: E402,F401  (labelled sets and training, as the app's Label & train)
+from . import precheck  # noqa: E402,F401  (the agent's vision model pre-checks proposed boxes)
 from . import loop_tools  # noqa: E402,F401  (model report card and the crop-classifier loop, Training → Validate)
 from . import batch_tools  # noqa: E402,F401  (the Process tab's "Run across dates" queue, shared with the app)

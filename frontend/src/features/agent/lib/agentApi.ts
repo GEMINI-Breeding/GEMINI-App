@@ -734,6 +734,38 @@ export const agentApi = {
       tell_the_person?: string
       saved_version?: number | null
     }>("/automark", post({ run: runId })),
+  /** Is the vision pre-check available: the agent is up and its model reads images. */
+  precheckReady: () =>
+    call<{ ready: boolean; model?: string; why?: string }>("/precheck"),
+  /** What each class of a labeled set is (and a labeling guide), for the pre-check. */
+  labelDefinitions: (body: {
+    images_prefix: string
+    name: string
+    definitions: Record<string, string>
+    guide_text?: string
+    guide_name?: string
+  }) =>
+    call<{
+      set: string
+      definitions: Record<string, string>
+      guide: { name: string; sha256: string; chars: number } | null
+    }>("/label_definitions", post(body)),
+  /** The agent's vision model answers yes / no for each proposed box of a set. */
+  labelPrecheck: (body: {
+    images_prefix: string
+    name: string
+    again?: boolean
+  }) =>
+    call<{
+      set: string
+      model: string
+      boxes: number
+      yes: number
+      no: number
+      unsure: number
+      seconds: number
+      seconds_per_box: number | null
+    }>("/label_precheck", post(body)),
   /** Vegetation fraction on each plot image of a ground run, saved as a trait. */
   vegetationFraction: (imagesPrefix: string) =>
     call<{

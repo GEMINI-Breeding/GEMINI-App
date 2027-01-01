@@ -163,6 +163,18 @@ with different light (counts per plot should agree) before replacing it.
 
 `label_set` shows how far a set is (images done, objects per class).
 
+### Pre-check by the agent's vision model (optional)
+
+With open yes / no questions on a training set and a model that reads images, the agent can sort
+them first: `label_definitions` (`run`, `name`, `definitions` = {class: one line saying what counts},
+optionally `guide_path` or `guide_text` = the person's labeling guide), then `label_precheck`
+(`run`, `name`). The model answers yes / no / unsure for each proposed box with a short reason;
+Quick verify then shows its yes, unsure and no boxes as pages the person confirms at once, clicking
+only the ones it got wrong. It decides nothing: every box is still the person's answer. It refuses
+test sets (held out to score models: draw those by hand, with no proposals) and text-only models.
+It is slow on a laptop model with many boxes (`limit` to try a few first), and weak on tiny objects
+(drone flowers of about 15 px): say so rather than promise time saved.
+
 ### Sets, models and scores across experiments
 
 The app's Training tab shows every labeled set and model; these tools see the same:

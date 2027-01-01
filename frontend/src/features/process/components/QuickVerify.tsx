@@ -322,6 +322,21 @@ export function QuickVerify({
                 ? ` · ${item.image.match(/\/(\d{4}-\d{2}-\d{2})\//)?.[1]}`
                 : ""}
             </p>
+            {!many && item.ann.precheck && (
+              <p className="text-xs" data-testid="quick-verify-precheck">
+                <span className="font-medium">
+                  {item.ann.precheck.model}{" "}
+                  {item.ann.precheck.answer === "yes"
+                    ? "says yes"
+                    : item.ann.precheck.answer === "no"
+                      ? "says no"
+                      : "is unsure"}
+                </span>
+                {item.ann.precheck.reason
+                  ? `: ${item.ann.precheck.reason}`
+                  : ""}
+              </p>
+            )}
             {many && (
               <div className="flex flex-wrap gap-1.5">
                 {members.map((m, i) => (

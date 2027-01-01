@@ -79,3 +79,32 @@ describe("gridBands", () => {
     expect(bandRate(answers, (c) => c >= 0.5)).toEqual({ yes: 2, n: 3 })
   })
 })
+
+describe("gridBands with the vision model's pre-check", () => {
+  const pc = (answer: "yes" | "no" | "unsure", confidence: number) => ({
+    answer,
+    reason: "r",
+    confidence,
+    model: "gemma",
+  })
+  it("bands by the model's answer, least sure of it first", () => {
+    const anns = [
+      { ...prop("a", 0, 0.9), precheck: pc("no", 0.8) },
+      { ...prop("b", 40, 0.1), precheck: pc("yes", 0.95) },
+      { ...prop("c", 80, 0.5), precheck: pc("yes", 0.6) },
+      { ...prop("d", 120, 0.5), precheck: pc("unsure", 0.3) },
+    ]
+    const b = gridBands(setOf(anns), "a")
+    expect(b.likelyYes.map((q) => q.ann.id)).toEqual(["c", "b"])
+    expect(b.likelyNo.map((q) => q.ann.id)).toEqual(["a"])
+    expect(b.unsure.map((q) => q.ann.id)).toEqual(["d"])
+  })
+  it("keeps the detector's bands until every open box is pre-checked", () => {
+    const anns = [
+      { ...prop("a", 0, 0.95), precheck: pc("no", 0.8) },
+      prop("b", 40, 0.05),
+    ]
+    const b = gridBands(setOf(anns), "a")
+    expect(b.likelyYes.map((q) => q.ann.id)).toEqual(["a"])
+  })
+})

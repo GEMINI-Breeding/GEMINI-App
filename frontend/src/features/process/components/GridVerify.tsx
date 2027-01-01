@@ -181,15 +181,23 @@ export function GridVerify({
 
   const changed = flipped.size
   const yesN = page.filter((p) => isYes(p.ann.id)).length
+  // Sorted by the agent's vision model (precheck.py) rather than the detector.
+  const vlm = items.find((p) => p.ann.precheck)?.ann.precheck?.model
   return (
     <div className="space-y-3" data-testid="grid-verify">
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <span className="font-medium">
-          {defaultYes === true
-            ? `Likely ${cls}s`
-            : defaultYes === false
-              ? `Likely not ${cls}s`
-              : `Unsure`}{" "}
+          {vlm
+            ? defaultYes === true
+              ? `${vlm} says ${cls}`
+              : defaultYes === false
+                ? `${vlm} says not ${cls}`
+                : `${vlm} is unsure`
+            : defaultYes === true
+              ? `Likely ${cls}s`
+              : defaultYes === false
+                ? `Likely not ${cls}s`
+                : `Unsure`}{" "}
           · {page.length} of {items.length}
         </span>
         <span className="text-muted-foreground">
@@ -325,6 +333,7 @@ export function GridVerify({
             height={height}
             box={p.ann.box}
             confidence={p.ann.confidence}
+            reason={p.ann.precheck?.reason}
             yes={isYes(p.ann.id)}
             onClick={() => toggle(p.ann.id)}
           />
@@ -344,6 +353,7 @@ function Tile({
   height,
   box,
   confidence,
+  reason,
   yes,
   onClick,
 }: {
@@ -353,6 +363,8 @@ function Tile({
   height: number
   box: [number, number, number, number]
   confidence?: number
+  /** The vision model's reason (pre-check), shown instead of the score. */
+  reason?: string
   yes: boolean
   onClick: () => void
 }) {
@@ -366,7 +378,7 @@ function Tile({
     <button
       type="button"
       onClick={onClick}
-      title={`Confidence ${Math.round((confidence ?? 0) * 100)} % · click to change`}
+      title={`${reason ? `Model: ${reason}` : `Confidence ${Math.round((confidence ?? 0) * 100)} %`} · click to change`}
       className={`relative overflow-hidden rounded border-2 ${
         yes ? "border-green-500" : "border-red-500"
       }`}
@@ -399,7 +411,9 @@ function Tile({
       <span
         className={`absolute bottom-0 left-0 bg-black/60 px-1 text-white ${TILE >= 140 ? "text-[11px]" : "text-[9px]"}`}
       >
-        {Math.round((confidence ?? 0) * 100)}
+        {reason && TILE >= 140
+          ? reason.slice(0, 28)
+          : Math.round((confidence ?? 0) * 100)}
       </span>
     </button>
   )

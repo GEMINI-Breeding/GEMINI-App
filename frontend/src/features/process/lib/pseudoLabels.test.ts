@@ -100,6 +100,51 @@ describe("pseudo-labels", () => {
     expect(set.images.a.rejected).toHaveLength(0)
   })
 
+  it("asks the vision model's yeses first once every box is pre-checked", () => {
+    let set = pseudoLabelSet(
+      { classes: [], images: {} },
+      { a: [det(10, 0.5), det(40, 0.4), det(70, 0.3)] },
+    ).set
+    const pc = (answer: "yes" | "no" | "unsure") => ({
+      answer,
+      reason: "",
+      confidence: 0.9,
+      model: "gemma4",
+      at: 0,
+    })
+    const anns = set.images.a.annotations
+    // Only some boxes answered: the detector's order stays.
+    set = {
+      ...set,
+      images: {
+        a: {
+          ...set.images.a,
+          annotations: anns.map((x, i) =>
+            i === 2 ? { ...x, precheck: pc("yes") } : x,
+          ),
+        },
+      },
+    }
+    expect(verifyQueue(set).map((x) => x.ann.confidence)).toEqual([
+      0.5, 0.4, 0.3,
+    ])
+    const answers = ["no", "unsure", "yes"] as const
+    set = {
+      ...set,
+      images: {
+        a: {
+          ...set.images.a,
+          annotations: anns.map((x, i) => ({ ...x, precheck: pc(answers[i]) })),
+        },
+      },
+    }
+    expect(verifyQueue(set).map((x) => x.ann.precheck?.answer)).toEqual([
+      "yes",
+      "unsure",
+      "no",
+    ])
+  })
+
   it("tells training where each label came from", () => {
     let set = pseudoLabelSet(
       { classes: [], images: {} },

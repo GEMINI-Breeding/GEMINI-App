@@ -111,6 +111,16 @@ export function verifyQueue(set: LabelSet, only?: string[]): QueueItem[] {
     const asked = img.annotations
       .filter((a) => a.status === "proposed")
       .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
+    // Pre-checked by the agent's vision model (every box on the image):
+    // its yeses first, then unsure, then no; the detector's order within each.
+    if (asked.length && asked.every((a) => a.precheck)) {
+      const rank = { yes: 0, unsure: 1, no: 2 } as const
+      asked.sort(
+        (a, b) =>
+          rank[a.precheck?.answer ?? "unsure"] -
+          rank[b.precheck?.answer ?? "unsure"],
+      )
+    }
     for (const ann of asked) out.push({ image, ann })
   }
   return out
@@ -621,6 +631,19 @@ export function gridBands(
   const open = all.filter((a) => a.status === "proposed" && alone(a))
   // Least sure first: the tiles worth a look come before the easy ones.
   const asc = (x: Ann, y: Ann) => (x.confidence ?? 0) - (y.confidence ?? 0)
+  // Pre-checked by the agent's vision model: banded by its answer, least
+  // sure of it first. Boxes without an answer fall back to the detector.
+  if (open.length && open.every((a) => a.precheck)) {
+    const by = (ans: string) =>
+      open
+        .filter((a) => a.precheck?.answer === ans)
+        .sort(
+          (x, y) =>
+            (x.precheck?.confidence ?? 0) - (y.precheck?.confidence ?? 0),
+        )
+        .map((ann) => ({ image, ann }))
+    return { likelyYes: by("yes"), unsure: by("unsure"), likelyNo: by("no") }
+  }
   return {
     likelyYes: open
       .filter((a) => (a.confidence ?? 0) >= yesAt)

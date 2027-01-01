@@ -92,6 +92,9 @@ def _load(directory: str) -> dict:
     out = {"classes": list(snap.get("classes") or []), "images": dict(snap.get("images") or {})}
     if snap.get("role") in ("train", "test"):
         out["role"] = snap["role"]   # a test set stays one when the agent edits it
+    for k in ("definitions", "guide"):   # what each class is, and the labeling guide (precheck.py)
+        if snap.get(k):
+            out[k] = snap[k]
     return out
 
 
